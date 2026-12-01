@@ -1,1 +1,13 @@
-[]
+[
+  {
+    "id": "CUTOVER-20261201-01",
+    "action": "PRODUCTION_DAY_ZERO_CUTOVER",
+    "category": "system",
+    "entity_type": "system_cutover",
+    "entity_id": "CUTOVER-20261201-01",
+    "details": "Production Day-Zero Cutover (2026-12-01) executed. Pre-cutover operational data archived to schema \"archive\" with backup C:\\Users\\Meesala Chinna Sai\\Desktop\\tayi grand\\data\\backups\\cutover-2026-12-01.",
+    "user_name": "Super Admin",
+    "user_role": "Super Admin",
+    "created_at": "2026-12-01T10:45:03.456Z"
+  }
+]

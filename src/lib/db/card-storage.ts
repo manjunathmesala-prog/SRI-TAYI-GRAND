@@ -33,8 +33,18 @@ export function loadPersistedCards(): RFIDCard[] {
   return [];
 }
 
+function isBuildOrTestRuntime(): boolean {
+  return (
+    process.env.NEXT_PHASE === 'phase-production-build' ||
+    process.env.npm_lifecycle_event === 'build' ||
+    Boolean(process.env.NEXT_IS_BUILD) ||
+    Boolean(process.env.VITEST) ||
+    process.env.NODE_ENV === 'test'
+  );
+}
+
 export function savePersistedCards(cards: RFIDCard[]): void {
-  if (!isServerEnvironment() || process.env.VITEST || process.env.NODE_ENV === 'test') return;
+  if (!isServerEnvironment() || isBuildOrTestRuntime()) return;
   const paths = getDataPaths();
   if (!paths) return;
 
@@ -68,7 +78,7 @@ export function loadPersistedEvents(): RFIDAccessEvent[] {
 }
 
 export function savePersistedEvents(events: RFIDAccessEvent[]): void {
-  if (!isServerEnvironment() || process.env.VITEST || process.env.NODE_ENV === 'test') return;
+  if (!isServerEnvironment() || isBuildOrTestRuntime()) return;
   const paths = getDataPaths();
   if (!paths) return;
 

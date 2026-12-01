@@ -40,7 +40,13 @@ export function loadPersistedData<T>(filename: string): T[] {
 }
 
 export function savePersistedData<T>(filename: string, items: T[]): void {
-  if (!isServerEnvironment() || process.env.VITEST || process.env.NODE_ENV === 'test') return;
+  const isBuildOrTest =
+    process.env.NEXT_PHASE === 'phase-production-build' ||
+    process.env.npm_lifecycle_event === 'build' ||
+    Boolean(process.env.NEXT_IS_BUILD) ||
+    Boolean(process.env.VITEST) ||
+    process.env.NODE_ENV === 'test';
+  if (!isServerEnvironment() || isBuildOrTest) return;
   const dir = getDataDir();
   if (!dir) return;
 
