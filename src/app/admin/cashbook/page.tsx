@@ -12,35 +12,18 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Plus,
-  Lock,
-  Unlock,
   RefreshCw,
   Search,
   CheckCircle2,
   AlertCircle,
   Clock,
-  User,
   Receipt,
   X,
   Printer,
-  Sparkles,
   Download,
-  Calculator,
-  ChevronDown,
-  ChevronUp,
   FileSpreadsheet,
   Trash2,
 } from 'lucide-react';
-
-interface DenominationCounts {
-  c500: number;
-  c200: number;
-  c100: number;
-  c50: number;
-  c20: number;
-  c10: number;
-  coins: number;
-}
 
 export default function AdminCashbookPage() {
   const { t, formatCurrency, isTelugu } = useAdminLanguage();
@@ -57,40 +40,9 @@ export default function AdminCashbookPage() {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Modals
-  const [isOpenShiftModalOpen, setIsOpenShiftModalOpen] = useState(false);
-  const [isCloseShiftModalOpen, setIsCloseShiftModalOpen] = useState(false);
+  // Modals (Shift opening & closing handled solely by UnifiedShiftControl)
   const [isAddTxModalOpen, setIsAddTxModalOpen] = useState(false);
   const [selectedShiftForPrint, setSelectedShiftForPrint] = useState<CashShift | null>(null);
-
-  // Denomination toggles & state (zero-initialized; never hardcode float amounts)
-  const [showOpenDenominations, setShowOpenDenominations] = useState(false);
-  const [openDenominations, setOpenDenominations] = useState<DenominationCounts>({
-    c500: 0,
-    c200: 0,
-    c100: 0,
-    c50: 0,
-    c20: 0,
-    c10: 0,
-    coins: 0,
-  });
-
-  const [showCloseDenominations, setShowCloseDenominations] = useState(false);
-  const [closeDenominations, setCloseDenominations] = useState<DenominationCounts>({
-    c500: 0,
-    c200: 0,
-    c100: 0,
-    c50: 0,
-    c20: 0,
-    c10: 0,
-    coins: 0,
-  });
-
-  // Form states
-  const [newOpeningFloat, setNewOpeningFloat] = useState<number>(0);
-  const [openShiftNotes, setOpenShiftNotes] = useState('');
-  const [closingCashCounted, setClosingCashCounted] = useState<number>(0);
-  const [closeShiftNotes, setCloseShiftNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Transaction form states
@@ -100,6 +52,19 @@ export default function AdminCashbookPage() {
   const [txReason, setTxReason] = useState('');
   const [txBookingRef, setTxBookingRef] = useState('');
   const [txReceiptRef, setTxReceiptRef] = useState('');
+
+  // Latest closed shift summary (shown clearly on KPI cards when drawer is locked)
+  const lastClosedShift = useMemo(
+    () =>
+      shifts
+        .filter((s) => s.status === 'closed')
+        .sort(
+          (a, b) =>
+            new Date(b.closed_at || b.opened_at || 0).getTime() -
+            new Date(a.closed_at || a.opened_at || 0).getTime()
+        )[0] || null,
+    [shifts]
+  );
 
   // Helper to build headers with active auth token
   const getAuthHeaders = useCallback((extra: Record<string, string> = {}) => {
@@ -117,19 +82,6 @@ export default function AdminCashbookPage() {
       setFeedback((prev) => (prev?.message === message ? null : prev));
     }, 4500);
   }, []);
-
-  // Compute total from denomination breakdown
-  const calcDenomTotal = (d: DenominationCounts) => {
-    return (
-      (d.c500 || 0) * 500 +
-      (d.c200 || 0) * 200 +
-      (d.c100 || 0) * 100 +
-      (d.c50 || 0) * 50 +
-      (d.c20 || 0) * 20 +
-      (d.c10 || 0) * 10 +
-      (d.coins || 0)
-    );
-  };
 
   const fetchCashbook = useCallback(async () => {
     try {
@@ -181,71 +133,6 @@ export default function AdminCashbookPage() {
     cashbookClient.invalidate();
     fetchCashbook();
   }, [fetchCashbook]);
-
-  const handleOpenShift = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setSubmitting(true);
-      const staffName = authStorage.getUserName() || 'Front Desk Staff';
-      const res = await fetch('/api/admin/cashbook', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          action: 'open_shift',
-          openingFloat: newOpeningFloat,
-          notes: openShiftNotes,
-          performedBy: staffName,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showNotification('success', data.message);
-        setIsOpenShiftModalOpen(false);
-        setOpenShiftNotes('');
-        fetchCashbook();
-      } else {
-        showNotification('error', data.error || 'Failed to open shift.');
-      }
-    } catch {
-      showNotification('error', 'Network error opening cash shift.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleCloseShift = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeShift) return;
-    try {
-      setSubmitting(true);
-      const staffName = authStorage.getUserName() || 'Front Desk Staff';
-      const res = await fetch('/api/admin/cashbook', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          action: 'close_shift',
-          shiftId: activeShift.id,
-          closingCashCounted,
-          notes: closeShiftNotes,
-          performedBy: staffName,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showNotification('success', data.message);
-        setIsCloseShiftModalOpen(false);
-        setCloseShiftNotes('');
-        setSelectedShiftForPrint(data.shift || activeShift);
-        fetchCashbook();
-      } else {
-        showNotification('error', data.error || 'Failed to close shift.');
-      }
-    } catch {
-      showNotification('error', 'Network error closing shift.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const handleRecordTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -415,7 +302,7 @@ export default function AdminCashbookPage() {
             <span>{isTelugu ? 'రీఫ్రెష్' : 'Refresh'}</span>
           </button>
 
-          {activeShift ? (
+          {activeShift && (
             <>
               <button
                 onClick={() => setIsAddTxModalOpen(true)}
@@ -423,16 +310,6 @@ export default function AdminCashbookPage() {
               >
                 <Plus className="w-3.5 h-3.5 text-[#B18A4A]" />
                 <span>{isTelugu ? '+ నగదు నమోదు' : '+ Cash Entry'}</span>
-              </button>
-              <button
-                onClick={() => {
-                  setClosingCashCounted(balance);
-                  setIsCloseShiftModalOpen(true);
-                }}
-                className="px-4 py-2.5 rounded-xl border border-[#E6D9C5] bg-white hover:bg-[#FAF6EE] text-[#8D672F] text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>{isTelugu ? 'షిఫ్ట్ ముగించండి' : 'Close Shift'}</span>
               </button>
               <button
                 onClick={() => setSelectedShiftForPrint(activeShift)}
@@ -443,14 +320,6 @@ export default function AdminCashbookPage() {
                 <span className="hidden sm:inline">{isTelugu ? 'రసీదు' : 'Print Slip'}</span>
               </button>
             </>
-          ) : (
-            <button
-              onClick={() => setIsOpenShiftModalOpen(true)}
-              className="px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-            >
-              <Unlock className="w-3.5 h-3.5 text-[#B18A4A]" />
-              <span>{isTelugu ? 'కొత్త షిఫ్ట్ ప్రారంభించండి' : 'Open Shift'}</span>
-            </button>
           )}
         </div>
       </div>
@@ -459,105 +328,126 @@ export default function AdminCashbookPage() {
       <UnifiedShiftControl onShiftStateChange={fetchCashbook} />
 
       {/* 4 LUXURY FINANCIAL METRIC CARDS */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {/* Drawer Current Cash Balance */}
-        <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
-          <div>
-            <span className="text-[10px] font-semibold text-[#786A5B] block">
-              {isTelugu ? 'కౌంటర్ వద్ద నగదు' : 'Drawer Cash Balance'}
-            </span>
-            <div className="text-2xl sm:text-3xl font-serif font-bold text-[#2A1D13] mt-1">
-              ₹{balance.toLocaleString('en-IN')}
-            </div>
-            <span className={`text-[10px] font-medium ${activeShift ? 'text-emerald-700' : 'text-stone-500'}`}>
-              {activeShift
-                ? isTelugu
-                  ? `షిఫ్ట్ #${activeShift.shift_number} చురుకుగా ఉంది`
-                  : `Shift #${activeShift.shift_number} Active`
-                : isTelugu
-                ? 'షిఫ్ట్ ముగిసింది'
-                : 'Shift Closed'}
-            </span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-[#FAF6EE] text-[#8D672F] border border-[#E6D9C5]/60 flex items-center justify-center font-bold">
-            <Wallet className="w-5 h-5" />
-          </div>
-        </div>
+      {(() => {
+        const displayBalance = activeShift
+          ? balance
+          : lastClosedShift?.closing_cash_counted ?? balance;
+        const displayFloat = activeShift
+          ? openingFloat
+          : lastClosedShift?.opening_float ?? 0;
+        const displayCashIn = activeShift
+          ? totalCashIn
+          : lastClosedShift?.total_cash_in ?? 0;
+        const displayCashOut = activeShift
+          ? totalCashOut
+          : lastClosedShift?.total_cash_out ?? 0;
 
-        {/* Opening Float */}
-        <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
-          <div>
-            <span className="text-[10px] font-semibold text-[#786A5B] block">
-              {isTelugu ? 'ప్రారంభ ఫ్లోట్' : 'Opening Float'}
-            </span>
-            <div className="text-2xl sm:text-3xl font-serif font-bold text-[#2A1D13] mt-1">
-              ₹{openingFloat.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[10px] text-[#786A5B] font-medium">Float at shift start</span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-[#FAF6EE] text-[#8D672F] border border-[#E6D9C5]/60 flex items-center justify-center font-bold">
-            <Clock className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Total Cash In */}
-        <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
-          <div>
-            <span className="text-[10px] font-semibold text-[#786A5B] block">
-              {isTelugu ? 'మొత్తం నగదు జమ' : 'Total Cash In'}
-            </span>
-            <div className="text-2xl sm:text-3xl font-serif font-bold text-emerald-700 mt-1">
-              +₹{totalCashIn.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[10px] text-emerald-700 font-medium">Walk-ins &amp; collections</span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center justify-center font-bold">
-            <ArrowDownLeft className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Total Cash Out */}
-        <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
-          <div>
-            <span className="text-[10px] font-semibold text-[#786A5B] block">
-              {isTelugu ? 'మొత్తం నగదు ఖర్చు' : 'Total Cash Out'}
-            </span>
-            <div className="text-2xl sm:text-3xl font-serif font-bold text-rose-700 mt-1">
-              -₹{totalCashOut.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[10px] text-rose-700 font-medium">Disbursements &amp; payouts</span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 border border-rose-200/60 flex items-center justify-center font-bold">
-            <ArrowUpRight className="w-5 h-5" />
-          </div>
-        </div>
-      </div>
-
-      {/* Active Shift Details Banner */}
-      {activeShift && (
-        <div className="bg-[#FAF7F2] rounded-2xl p-4 border border-[#EFE3D6] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#D8AD56]/20 text-[#241912] flex items-center justify-center font-bold">
-              <User className="w-4 h-4 text-[#D8AD56]" />
-            </div>
-            <div>
-              <div className="font-bold text-[#241912]">
-                {isTelugu ? 'క్యాషియర్:' : 'Cashier:'} {activeShift.cashier_name} &bull; {activeShift.shift_number}
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {/* Drawer Current Cash Balance / Last Closed Drawer */}
+            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-semibold text-[#786A5B] block">
+                  {activeShift
+                    ? isTelugu
+                      ? 'కౌంటర్ వద్ద నగదు'
+                      : 'Drawer Expected Balance'
+                    : isTelugu
+                    ? 'చివరి ముగింపు నగదు'
+                    : 'Last Closed Drawer Count'}
+                </span>
+                <div className="text-2xl sm:text-3xl font-serif font-bold text-[#2A1D13] mt-1">
+                  ₹{displayBalance.toLocaleString('en-IN')}
+                </div>
+                <span className={`text-[10px] font-medium ${activeShift ? 'text-emerald-700' : 'text-stone-500'}`}>
+                  {activeShift
+                    ? isTelugu
+                      ? `షిఫ్ట్ #${activeShift.shift_number} చురుకుగా ఉంది`
+                      : `Shift #${activeShift.shift_number} Active`
+                    : lastClosedShift
+                    ? `Shift #${lastClosedShift.shift_number} Closed`
+                    : isTelugu
+                    ? 'షిఫ్ట్ ముగిసింది'
+                    : 'Shift Closed'}
+                </span>
               </div>
-              <div className="text-[11px] text-[#786B61]">
-                {isTelugu ? 'ప్రారంభ సమయం:' : 'Opened at:'}{' '}
-                {new Date(activeShift.opened_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} &bull;{' '}
-                {new Date(activeShift.opened_at).toLocaleDateString('en-IN')}
+              <div className="w-10 h-10 rounded-xl bg-[#FAF6EE] text-[#8D672F] border border-[#E6D9C5]/60 flex items-center justify-center font-bold">
+                <Wallet className="w-5 h-5" />
               </div>
             </div>
-          </div>
-          {activeShift.notes && (
-            <div className="text-[11px] text-[#786B61] italic max-w-md bg-white px-3 py-1.5 rounded-lg border border-[#EFE3D6]">
-              &ldquo;{activeShift.notes}&rdquo;
+
+            {/* Opening Float */}
+            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-semibold text-[#786A5B] block">
+                  {activeShift
+                    ? isTelugu
+                      ? 'ప్రారంభ ఫ్లోట్'
+                      : 'Opening Float'
+                    : 'Last Shift Opening Float'}
+                </span>
+                <div className="text-2xl sm:text-3xl font-serif font-bold text-[#2A1D13] mt-1">
+                  ₹{displayFloat.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[10px] text-[#786A5B] font-medium">
+                  {activeShift
+                    ? 'Float at shift start'
+                    : lastClosedShift
+                    ? `By ${lastClosedShift.cashier_name}`
+                    : 'No shift started'}
+                </span>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-[#FAF6EE] text-[#8D672F] border border-[#E6D9C5]/60 flex items-center justify-center font-bold">
+                <Clock className="w-5 h-5" />
+              </div>
             </div>
-          )}
-        </div>
-      )}
+
+            {/* Total Cash In */}
+            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-semibold text-[#786A5B] block">
+                  {activeShift
+                    ? isTelugu
+                      ? 'మొత్తం నగదు జమ'
+                      : 'Total Cash In'
+                    : 'Last Shift Cash In'}
+                </span>
+                <div className="text-2xl sm:text-3xl font-serif font-bold text-emerald-700 mt-1">
+                  +₹{displayCashIn.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[10px] text-emerald-700 font-medium">
+                  {activeShift ? 'Walk-ins & collections' : 'Closed shift collections'}
+                </span>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center justify-center font-bold">
+                <ArrowDownLeft className="w-5 h-5" />
+              </div>
+            </div>
+
+            {/* Total Cash Out */}
+            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-semibold text-[#786A5B] block">
+                  {activeShift
+                    ? isTelugu
+                      ? 'మొత్తం నగదు ఖర్చు'
+                      : 'Total Cash Out'
+                    : 'Last Shift Cash Out'}
+                </span>
+                <div className="text-2xl sm:text-3xl font-serif font-bold text-rose-700 mt-1">
+                  -₹{displayCashOut.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[10px] text-rose-700 font-medium">
+                  {activeShift ? 'Disbursements & payouts' : 'Closed shift payouts'}
+                </span>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 border border-rose-200/60 flex items-center justify-center font-bold">
+                <ArrowUpRight className="w-5 h-5" />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Transactions Section */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-4">
@@ -939,312 +829,6 @@ export default function AdminCashbookPage() {
           </table>
         </div>
       </div>
-
-      {/* MODAL: Open Shift */}
-      {isOpenShiftModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp my-8">
-            <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
-              <h3 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
-                <Unlock className="w-5 h-5 text-[#D8AD56]" />
-                <span>{isTelugu ? 'క్యాష్ డ్రాయర్ షిఫ్ట్ ప్రారంభం' : 'Open Cash Drawer Shift'}</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsOpenShiftModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleOpenShift} className="space-y-4 text-xs">
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block font-bold text-[#241912]">
-                    {isTelugu ? 'ప్రారంభ ఫ్లోట్ బ్యాలెన్స్ (₹)' : 'Opening Float Balance (₹)'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowOpenDenominations(!showOpenDenominations)}
-                    className="text-[#D8AD56] hover:text-[#B18A4A] font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Calculator className="w-3.5 h-3.5" />
-                    <span>{showOpenDenominations ? 'Hide Note Counter' : 'Use Note Counter'}</span>
-                    {showOpenDenominations ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
-                </div>
-
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  required
-                  value={newOpeningFloat}
-                  onChange={(e) => setNewOpeningFloat(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE3D6] text-base font-mono font-bold text-[#241912] focus:outline-none focus:ring-2 focus:ring-[#D8AD56]/20 focus:border-[#D8AD56]"
-                />
-
-                {/* Quick Float Selection Chips */}
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[10px] text-gray-500 uppercase font-semibold">Quick Set:</span>
-                  {[2000, 5000, 10000].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setNewOpeningFloat(preset)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-all cursor-pointer ${
-                        newOpeningFloat === preset
-                          ? 'bg-[#43001F] text-white border-[#43001F]'
-                          : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
-                      }`}
-                    >
-                      ₹{preset.toLocaleString('en-IN')}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Denomination Breakdown Accordion */}
-              {showOpenDenominations && (
-                <div className="bg-[#FAF7F2] p-3.5 rounded-xl border border-[#E6D9C5] space-y-2.5">
-                  <div className="font-bold text-[#241912] flex items-center justify-between text-xs">
-                    <span>Indian Currency Denomination Counter</span>
-                    <span className="text-[11px] text-[#B18A4A] font-mono">
-                      Sum: ₹{calcDenomTotal(openDenominations).toLocaleString('en-IN')}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-xs">
-                    {[
-                      { key: 'c500', label: '₹500 notes', mult: 500 },
-                      { key: 'c200', label: '₹200 notes', mult: 200 },
-                      { key: 'c100', label: '₹100 notes', mult: 100 },
-                      { key: 'c50', label: '₹50 notes', mult: 50 },
-                      { key: 'c20', label: '₹20 notes', mult: 20 },
-                      { key: 'c10', label: '₹10 notes', mult: 10 },
-                    ].map(({ key, label, mult }) => (
-                      <div key={key} className="bg-white p-2 rounded-lg border border-[#E6D9C5]">
-                        <span className="block text-[10px] text-gray-500 font-sans">{label}</span>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <input
-                            type="number"
-                            min="0"
-                            value={(openDenominations as any)[key]}
-                            onChange={(e) => {
-                              const val = Math.max(0, parseInt(e.target.value) || 0);
-                              const updated = { ...openDenominations, [key]: val };
-                              setOpenDenominations(updated);
-                              setNewOpeningFloat(calcDenomTotal(updated));
-                            }}
-                            className="w-full text-xs font-bold p-1 rounded border border-gray-200 outline-none"
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label className="block font-bold text-[#241912] mb-1">
-                  {isTelugu ? 'అప్పగింత వివరాలు (ఐచ్ఛికం)' : 'Handover Notes (Optional)'}
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder={
-                    isTelugu
-                      ? 'ఉదా: రాత్రి షిఫ్ట్ క్యాషియర్ నుండి ₹5,000 నగదు ధృవీకరించబడింది.'
-                      : 'e.g. 10x500 notes, verified with outgoing cashier.'
-                  }
-                  value={openShiftNotes}
-                  onChange={(e) => setOpenShiftNotes(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-[#EFE3D6] text-xs text-[#241912] focus:outline-none focus:ring-1 focus:ring-[#D8AD56]"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE3D6]">
-                <button
-                  type="button"
-                  onClick={() => setIsOpenShiftModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#EFE3D6] font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
-                >
-                  {isTelugu ? 'రద్దు' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2 rounded-xl bg-[#43001F] hover:bg-[#2E0015] text-white font-bold shadow-md cursor-pointer disabled:opacity-50"
-                >
-                  {submitting ? 'Opening...' : isTelugu ? 'షిఫ్ట్ ప్రారంభించండి' : 'Confirm & Open Shift'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: Close Shift */}
-      {isCloseShiftModalOpen && activeShift && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp my-8">
-            <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
-              <h3 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
-                <Lock className="w-5 h-5 text-[#D8AD56]" />
-                <span>
-                  {isTelugu ? 'షిఫ్ట్ ముగింపు & ఆడిట్' : 'Close Shift'} #{activeShift.shift_number}
-                </span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsCloseShiftModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCloseShift} className="space-y-4 text-xs">
-              <div className="bg-[#FAF7F2] p-3.5 rounded-xl border border-[#EFE3D6] space-y-1.5">
-                <div className="flex justify-between text-gray-600">
-                  <span>Opening Float:</span>
-                  <span className="font-mono font-semibold">₹{openingFloat.toLocaleString('en-IN')}</span>
-                </div>
-                <div className="flex justify-between text-emerald-700">
-                  <span>Total Cash Collected (+):</span>
-                  <span className="font-mono font-semibold">+₹{totalCashIn.toLocaleString('en-IN')}</span>
-                </div>
-                <div className="flex justify-between text-rose-700">
-                  <span>Total Cash Payouts (-):</span>
-                  <span className="font-mono font-semibold">-₹{totalCashOut.toLocaleString('en-IN')}</span>
-                </div>
-                <div className="border-t border-[#EFE3D6] pt-1.5 flex justify-between font-bold text-[#241912] text-sm">
-                  <span>Expected Drawer Cash:</span>
-                  <span className="font-mono text-[#D8AD56]">₹{balance.toLocaleString('en-IN')}</span>
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block font-bold text-[#241912]">
-                    {isTelugu ? 'డ్రాయర్‌లో లెక్కించిన నగదు (₹)' : 'Physically Counted Cash in Drawer (₹)'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowCloseDenominations(!showCloseDenominations)}
-                    className="text-[#D8AD56] hover:text-[#B18A4A] font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Calculator className="w-3.5 h-3.5" />
-                    <span>{showCloseDenominations ? 'Hide Counter' : 'Count Notes'}</span>
-                    {showCloseDenominations ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
-                </div>
-
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  required
-                  value={closingCashCounted}
-                  onChange={(e) => setClosingCashCounted(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE3D6] text-base font-mono font-bold text-[#241912] focus:outline-none focus:ring-2 focus:ring-[#D8AD56]/20 focus:border-[#D8AD56]"
-                />
-              </div>
-
-              {/* Close Denominations Accordion */}
-              {showCloseDenominations && (
-                <div className="bg-[#FAF7F2] p-3 rounded-xl border border-[#E6D9C5] space-y-2">
-                  <div className="font-bold text-[#241912] flex items-center justify-between text-xs">
-                    <span>Physical Cash Counting Form</span>
-                    <span className="text-[11px] text-[#B18A4A] font-mono">
-                      Total: ₹{calcDenomTotal(closeDenominations).toLocaleString('en-IN')}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-xs">
-                    {[
-                      { key: 'c500', label: '₹500', mult: 500 },
-                      { key: 'c200', label: '₹200', mult: 200 },
-                      { key: 'c100', label: '₹100', mult: 100 },
-                      { key: 'c50', label: '₹50', mult: 50 },
-                      { key: 'c20', label: '₹20', mult: 20 },
-                      { key: 'c10', label: '₹10', mult: 10 },
-                    ].map(({ key, label }) => (
-                      <div key={key} className="bg-white p-2 rounded-lg border border-[#E6D9C5]">
-                        <span className="block text-[10px] text-gray-500 font-sans">{label}</span>
-                        <input
-                          type="number"
-                          min="0"
-                          value={(closeDenominations as any)[key]}
-                          onChange={(e) => {
-                            const val = Math.max(0, parseInt(e.target.value) || 0);
-                            const updated = { ...closeDenominations, [key]: val };
-                            setCloseDenominations(updated);
-                            setClosingCashCounted(calcDenomTotal(updated));
-                          }}
-                          className="w-full text-xs font-bold p-1 rounded border border-gray-200 outline-none"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Discrepancy Live Alert */}
-              <div
-                className={`p-3 rounded-xl border flex items-center justify-between text-xs font-bold ${
-                  closingCashCounted === balance
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : closingCashCounted > balance
-                    ? 'bg-blue-50 border-blue-200 text-blue-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}
-              >
-                <span>Calculated Discrepancy:</span>
-                <span className="font-mono">
-                  {closingCashCounted === balance
-                    ? '₹0 (Exact Match)'
-                    : closingCashCounted > balance
-                    ? `+₹${closingCashCounted - balance} (Over)`
-                    : `-₹${balance - closingCashCounted} (Short)`}
-                </span>
-              </div>
-
-              <div>
-                <label className="block font-bold text-[#241912] mb-1">
-                  {isTelugu ? 'ముగింపు మరియు అప్పగింత వివరాలు' : 'Closing & Handover Remarks'}
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder={
-                    isTelugu
-                      ? 'తదుపరి క్యాషియర్ లేదా మేనేజర్‌కు వివరణ...'
-                      : 'Notes for relieving cashier / duty manager...'
-                  }
-                  value={closeShiftNotes}
-                  onChange={(e) => setCloseShiftNotes(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-[#EFE3D6] text-xs text-[#241912] focus:outline-none focus:ring-1 focus:ring-[#D8AD56]"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE3D6]">
-                <button
-                  type="button"
-                  onClick={() => setIsCloseShiftModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#EFE3D6] font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
-                >
-                  {isTelugu ? 'రద్దు' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2 rounded-xl bg-[#241912] hover:bg-[#382216] text-[#D8AD56] font-bold shadow-md cursor-pointer disabled:opacity-50"
-                >
-                  {submitting ? 'Auditing & Closing...' : isTelugu ? 'ఆడిట్ చేసి ముగించండి' : 'Audit & Close Shift'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* MODAL: Record Transaction */}
       {isAddTxModalOpen && (
