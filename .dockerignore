@@ -2,6 +2,7 @@ node_modules
 .next
 .git
 .gitignore
+.env*
 *.log
 data/backups
 rfid-bridge/bin
