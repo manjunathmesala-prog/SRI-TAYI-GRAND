@@ -164,6 +164,9 @@ import {
 } from './mock-data';
 import { calculateBookingTariff, normalizeCategoryId, calculateBillingPeriods, getAuthoritativeTariff } from '@/lib/pricing';
 
+const IS_TEST_RUNTIME =
+  typeof process !== 'undefined' && (Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test');
+
 // Singleton authoritative repository that persists during server runtime
 export class HotelRepository {
   private settings: HotelSettings = { ...INITIAL_HOTEL_SETTINGS };
@@ -171,32 +174,32 @@ export class HotelRepository {
   private rooms: PhysicalRoom[] = JSON.parse(JSON.stringify(INITIAL_PHYSICAL_ROOMS));
   private amenities: AmenityItem[] = JSON.parse(JSON.stringify(INITIAL_AMENITIES));
   private gallery: GalleryItem[] = JSON.parse(JSON.stringify(INITIAL_GALLERY_IMAGES));
-  private bookings: Booking[] = JSON.parse(JSON.stringify(INITIAL_BOOKINGS));
-  private guests: Guest[] = JSON.parse(JSON.stringify(INITIAL_GUESTS));
-  private hallEnquiries: HallEnquiry[] = JSON.parse(JSON.stringify(INITIAL_HALL_ENQUIRIES));
-  private payments: PaymentRecord[] = JSON.parse(JSON.stringify(INITIAL_PAYMENTS));
+  private bookings: Booking[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_BOOKINGS)) : [];
+  private guests: Guest[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_GUESTS)) : [];
+  private hallEnquiries: HallEnquiry[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_HALL_ENQUIRIES)) : [];
+  private payments: PaymentRecord[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_PAYMENTS)) : [];
   private staff: StaffMember[] = JSON.parse(JSON.stringify(INITIAL_STAFF));
   private rfidDevices: RFIDDevice[] = JSON.parse(JSON.stringify(INITIAL_RFID_DEVICES));
   private rfidCards: RFIDCard[] = [];
   private deletedCardUids: Set<string> = new Set<string>();
   private rfidEvents: RFIDAccessEvent[] = [];
   private recentEventSignatures: Map<string, number> = new Map();
-  private expenses: Expense[] = JSON.parse(JSON.stringify(INITIAL_EXPENSES));
-  private dailyClosings: DailyClosing[] = JSON.parse(JSON.stringify(INITIAL_DAILY_CLOSINGS));
+  private expenses: Expense[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_EXPENSES)) : [];
+  private dailyClosings: DailyClosing[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_DAILY_CLOSINGS)) : [];
   private reviews: GoogleReview[] = [...INITIAL_REVIEWS];
-  private cashShifts: CashShift[] = JSON.parse(JSON.stringify(INITIAL_CASH_SHIFTS));
-  private cashTransactions: CashTransaction[] = JSON.parse(JSON.stringify(INITIAL_CASH_TRANSACTIONS));
-  private maintenanceTickets: MaintenanceTicket[] = JSON.parse(JSON.stringify(INITIAL_MAINTENANCE_TICKETS));
+  private cashShifts: CashShift[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_CASH_SHIFTS)) : [];
+  private cashTransactions: CashTransaction[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_CASH_TRANSACTIONS)) : [];
+  private maintenanceTickets: MaintenanceTicket[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_MAINTENANCE_TICKETS)) : [];
   private otaChannels: OtaChannel[] = JSON.parse(JSON.stringify(INITIAL_OTA_CHANNELS));
-  private channelSyncLogs: ChannelSyncLog[] = JSON.parse(JSON.stringify(INITIAL_CHANNEL_SYNC_LOGS));
+  private channelSyncLogs: ChannelSyncLog[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_CHANNEL_SYNC_LOGS)) : [];
   private pricingRules: PricingRule[] = JSON.parse(JSON.stringify(INITIAL_PRICING_RULES));
   private glAccounts: GLAccount[] = JSON.parse(JSON.stringify(INITIAL_GL_ACCOUNTS));
-  private journalEntries: JournalEntry[] = JSON.parse(JSON.stringify(INITIAL_JOURNAL_ENTRIES));
-  private auditLogs: AuditLogEntry[] = JSON.parse(JSON.stringify(INITIAL_AUDIT_LOGS));
-  private staffAttendance: StaffAttendance[] = JSON.parse(JSON.stringify(INITIAL_STAFF_ATTENDANCE));
-  private folioCharges: FolioCharge[] = JSON.parse(JSON.stringify(INITIAL_FOLIO_CHARGES));
-  private contactEnquiries: ContactEnquiry[] = JSON.parse(JSON.stringify(INITIAL_CONTACT_ENQUIRIES));
-  private conventionQuotes: ConventionQuote[] = JSON.parse(JSON.stringify(INITIAL_CONVENTION_QUOTES));
+  private journalEntries: JournalEntry[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_JOURNAL_ENTRIES)) : [];
+  private auditLogs: AuditLogEntry[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_AUDIT_LOGS)) : [];
+  private staffAttendance: StaffAttendance[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_STAFF_ATTENDANCE)) : [];
+  private folioCharges: FolioCharge[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_FOLIO_CHARGES)) : [];
+  private contactEnquiries: ContactEnquiry[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_CONTACT_ENQUIRIES)) : [];
+  private conventionQuotes: ConventionQuote[] = IS_TEST_RUNTIME ? JSON.parse(JSON.stringify(INITIAL_CONVENTION_QUOTES)) : [];
   private stayExtensions: StayExtensionRecord[] = [];
   private paymentOrders: PaymentOrder[] = [];
   private paymentTransactions: PaymentTransaction[] = [];
@@ -250,9 +253,14 @@ export class HotelRepository {
     if (pContact.length > 0) this.contactEnquiries = pContact;
 
     const loadedCards = loadPersistedCards();
-    this.rfidCards = loadedCards.length > 0 ? loadedCards : JSON.parse(JSON.stringify(INITIAL_RFID_CARDS));
+    this.rfidCards =
+      loadedCards.length > 0
+        ? loadedCards
+        : IS_TEST_RUNTIME
+        ? JSON.parse(JSON.stringify(INITIAL_RFID_CARDS))
+        : [];
     loadCardsFromSupabase().then((pgCards) => {
-      if (pgCards && pgCards.length > 0) {
+      if (pgCards !== null && Array.isArray(pgCards)) {
         this.rfidCards = pgCards.filter(
           (c) => !this.deletedCardUids.has(c.card_uid) && !this.deletedCardUids.has(c.id)
         );
@@ -260,12 +268,24 @@ export class HotelRepository {
       }
     }).catch(() => {});
     const loadedEvents = loadPersistedEvents();
-    this.rfidEvents = loadedEvents.length > 0 ? loadedEvents : JSON.parse(JSON.stringify(INITIAL_RFID_ACCESS_EVENTS));
+    this.rfidEvents =
+      loadedEvents.length > 0
+        ? loadedEvents
+        : IS_TEST_RUNTIME
+        ? JSON.parse(JSON.stringify(INITIAL_RFID_ACCESS_EVENTS))
+        : [];
     // Hydrate all operational state from live Supabase PostgreSQL
     loadBookingsFromSupabase().then((pgBookings) => {
       if (pgBookings !== null && Array.isArray(pgBookings)) {
         this.bookings = pgBookings;
         savePersistedData('bookings.json', this.bookings);
+      }
+    }).catch(() => {});
+
+    loadGuestsFromSupabase().then((pgGuests) => {
+      if (pgGuests !== null && Array.isArray(pgGuests)) {
+        this.guests = pgGuests;
+        savePersistedData('guests.json', this.guests);
       }
     }).catch(() => {});
 
@@ -293,7 +313,7 @@ export class HotelRepository {
           if (r) {
             r.operational_status = pgR.operational_status;
             if (pgR.housekeeping_status) r.housekeeping_status = pgR.housekeeping_status;
-            if (pgR.notes) r.notes = pgR.notes;
+            r.notes = pgR.notes || '';
             if (pgR.category_id) r.category_id = normalizeCategoryId(pgR.category_id);
             if (pgR.floor_number) r.floor_number = pgR.floor_number;
           } else {
@@ -333,15 +353,15 @@ export class HotelRepository {
     }).catch(() => {});
 
     loadHallEnquiriesFromSupabase().then((pgHE: any) => {
-      if (pgHE && pgHE.length > 0) { this.hallEnquiries = pgHE; savePersistedData('hall_enquiries.json', this.hallEnquiries); }
+      if (pgHE !== null && Array.isArray(pgHE)) { this.hallEnquiries = pgHE; savePersistedData('hall_enquiries.json', this.hallEnquiries); }
     }).catch(() => {});
 
     loadConventionQuotesFromSupabase().then((pgCQ: any) => {
-      if (pgCQ && pgCQ.length > 0) { this.conventionQuotes = pgCQ; savePersistedData('convention_quotes.json', this.conventionQuotes); }
+      if (pgCQ !== null && Array.isArray(pgCQ)) { this.conventionQuotes = pgCQ; savePersistedData('convention_quotes.json', this.conventionQuotes); }
     }).catch(() => {});
 
     loadMaintenanceTicketsFromSupabase().then((pgMT: any) => {
-      if (pgMT && pgMT.length > 0) { this.maintenanceTickets = pgMT; savePersistedData('maintenance.json', this.maintenanceTickets); }
+      if (pgMT !== null && Array.isArray(pgMT)) { this.maintenanceTickets = pgMT; savePersistedData('maintenance.json', this.maintenanceTickets); }
     }).catch(() => {});
 
     loadCashShiftsFromSupabase().then((pgCS: any) => {
@@ -369,23 +389,23 @@ export class HotelRepository {
     }).catch(() => {});
 
     loadStaffAttendanceFromSupabase().then((pgSA: any) => {
-      if (pgSA && pgSA.length > 0) { this.staffAttendance = pgSA; savePersistedData('staff_attendance.json', this.staffAttendance); }
+      if (pgSA !== null && Array.isArray(pgSA)) { this.staffAttendance = pgSA; savePersistedData('staff_attendance.json', this.staffAttendance); }
     }).catch(() => {});
 
     loadContactEnquiriesFromSupabase().then((pgCE: any) => {
-      if (pgCE && pgCE.length > 0) this.contactEnquiries = pgCE;
+      if (pgCE !== null && Array.isArray(pgCE)) { this.contactEnquiries = pgCE; savePersistedData('contact_enquiries.json', this.contactEnquiries); }
     }).catch(() => {});
 
     loadFolioChargesFromSupabase().then((pgFC: any) => {
-      if (pgFC && pgFC.length > 0) { this.folioCharges = pgFC; savePersistedData('folio_charges.json', this.folioCharges); }
+      if (pgFC !== null && Array.isArray(pgFC)) { this.folioCharges = pgFC; savePersistedData('folio_charges.json', this.folioCharges); }
     }).catch(() => {});
 
     loadAuditLogsFromSupabase().then((pgAL: any) => {
-      if (pgAL && pgAL.length > 0) { this.auditLogs = pgAL; savePersistedData('audit_logs.json', this.auditLogs); }
+      if (pgAL !== null && Array.isArray(pgAL)) { this.auditLogs = pgAL; savePersistedData('audit_logs.json', this.auditLogs); }
     }).catch(() => {});
 
     loadJournalEntriesFromSupabase().then((pgJE: any) => {
-      if (pgJE && pgJE.length > 0) {
+      if (pgJE !== null && Array.isArray(pgJE)) {
         this.journalEntries = pgJE;
         savePersistedData('journal_entries.json', this.journalEntries);
       }
@@ -396,7 +416,7 @@ export class HotelRepository {
     }).catch(() => {});
 
     loadStayExtensionsFromSupabase().then((pgExt: any) => {
-      if (pgExt && pgExt.length > 0) {
+      if (pgExt !== null && Array.isArray(pgExt)) {
         this.stayExtensions = pgExt;
         savePersistedData('stay_extensions.json', this.stayExtensions);
       }
