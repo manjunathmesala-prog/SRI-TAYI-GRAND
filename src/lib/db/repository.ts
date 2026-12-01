@@ -123,6 +123,7 @@ import {
   loadNightAuditConfigFromSupabase,
   executeStartManagerShiftSupabase,
   executeEndManagerShiftSupabase,
+  executeEmergencyHandoverShiftSupabase,
 } from './supabase-sync';
 import {
   loadPersistedCards,
@@ -2594,10 +2595,14 @@ export class HotelRepository {
       }
     }
     const rand = Math.floor(100 + Math.random() * 900);
+    let candidateRef = record.payment_reference || `PAY-STG-${Date.now().toString().slice(-6)}-${rand}`;
+    if (this.payments.some((p) => p.payment_reference === candidateRef && p.booking_reference !== record.booking_reference)) {
+      candidateRef = `${candidateRef}-${Date.now().toString().slice(-5)}-${rand}`;
+    }
     const newPayment: PaymentRecord = {
       ...record,
       id: `pay-${Date.now()}-${rand}`,
-      payment_reference: record.payment_reference || `PAY-STG-${Date.now().toString().slice(-6)}-${rand}`,
+      payment_reference: candidateRef,
       created_at: new Date().toISOString(),
     };
     this.payments.unshift(newPayment);
@@ -2619,20 +2624,30 @@ export class HotelRepository {
     // Auto-record cash in transaction in cashbook if paid in cash
     if (newPayment.payment_method === 'cash') {
       try {
+        await this.ensureCashbookLoaded();
+        const idemKey = `pay-${newPayment.payment_reference}`;
         const existingTx = this.cashTransactions.find(
-          (t) => t.receipt_ref === newPayment.payment_reference ||
-                 (t.booking_reference === newPayment.booking_reference && t.amount === newPayment.amount && Math.abs(new Date(t.performed_at).getTime() - Date.now()) < 5000)
+          (t) =>
+            t.idempotency_key === idemKey ||
+            t.receipt_ref === newPayment.payment_reference ||
+            (t.booking_reference === newPayment.booking_reference &&
+              t.amount === newPayment.amount &&
+              Math.abs(new Date(t.performed_at).getTime() - Date.now()) < 5000)
         );
         if (!existingTx) {
-          this.recordCashTransaction({
-            type: 'cash_in',
-            category: 'guest_payment',
-            amount: newPayment.amount,
-            reason: `Guest Payment: ${newPayment.guest_name} (${newPayment.booking_reference})`,
-            booking_reference: newPayment.booking_reference,
-            receipt_ref: newPayment.payment_reference,
-            performed_by: actor || 'Front Desk Staff',
-          }, actor);
+          this.recordCashTransaction(
+            {
+              type: 'cash_in',
+              category: 'guest_payment',
+              amount: newPayment.amount,
+              reason: `Guest Payment: ${newPayment.guest_name} (${newPayment.booking_reference})`,
+              booking_reference: newPayment.booking_reference,
+              receipt_ref: newPayment.payment_reference,
+              performed_by: actor || 'Front Desk Staff',
+              idempotency_key: idemKey,
+            },
+            actor
+          );
         }
       } catch {
         // non-blocking if shift not open
@@ -2764,15 +2779,19 @@ export class HotelRepository {
     // Auto-record cash out transaction in cashbook if paid in cash
     if (newExpense.payment_method === 'cash') {
       try {
-        this.recordCashTransaction({
-          type: 'cash_out',
-          category: 'expense_payout',
-          amount: newExpense.amount,
-          reason: `Expense Payout: ${newExpense.title} (${newExpense.category})`,
-          receipt_ref: newExpense.receipt_ref,
-          performed_by: newExpense.recorded_by,
-        }, actor);
-      } catch (e) {
+        this.recordCashTransaction(
+          {
+            type: 'cash_out',
+            category: 'expense_payout',
+            amount: newExpense.amount,
+            reason: `Expense Payout: ${newExpense.title} (${newExpense.category})`,
+            receipt_ref: newExpense.receipt_ref,
+            performed_by: newExpense.recorded_by,
+            idempotency_key: `exp-${newExpense.id}`,
+          },
+          actor
+        );
+      } catch {
         // non-blocking if shift not open
       }
     }
@@ -3037,12 +3056,13 @@ export class HotelRepository {
     shiftType?: ShiftType;
     notes?: string;
     actor?: string;
-  }): Promise<{ attendance: StaffAttendance; shift: CashShift }> {
+    idempotencyKey?: string;
+  }): Promise<{ attendance: StaffAttendance; shift: CashShift; idempotentReplay?: boolean }> {
     await this.ensureStaffLoaded();
     await this.ensureStaffAttendanceLoaded();
     await this.ensureCashbookLoaded();
 
-    // Verify authorized manager (Hari Achari or Sagar, or Super Admin)
+    // Verify authorized manager (Hari Achari or Sagar)
     const staff = this.staff.find(
       (s) =>
         s.id === params.staffId ||
@@ -3066,30 +3086,43 @@ export class HotelRepository {
       shiftType: params.shiftType || 'general',
       notes: params.notes,
       actorName: params.actor || staffName,
+      idempotencyKey: params.idempotencyKey,
     });
 
     // Update repository in-memory state and disk caches
-    this.staffAttendance.unshift(result.attendance);
-    this.cashShifts.unshift(result.shift);
+    const existingAttIdx = this.staffAttendance.findIndex((a) => a.id === result.attendance.id);
+    if (existingAttIdx > -1) {
+      this.staffAttendance[existingAttIdx] = result.attendance;
+    } else {
+      this.staffAttendance.unshift(result.attendance);
+    }
+    const existingShiftIdx = this.cashShifts.findIndex((s) => s.id === result.shift.id);
+    if (existingShiftIdx > -1) {
+      this.cashShifts[existingShiftIdx] = result.shift;
+    } else {
+      this.cashShifts.unshift(result.shift);
+    }
     savePersistedData('staff_attendance.json', this.staffAttendance);
     savePersistedData('cash_shifts.json', this.cashShifts);
 
-    // Broadcast synchronization events
-    this.broadcastEvent('manager_clocked_in', result.attendance, params.actor || staffName);
-    this.broadcastEvent('cash_shift_opened', result.shift, params.actor || staffName);
-    this.broadcastEvent(
-      'shift_lifecycle_changed',
-      { action: 'start', shift: result.shift, attendance: result.attendance },
-      params.actor || staffName
-    );
+    if (!result.idempotentReplay) {
+      // Broadcast synchronization events
+      this.broadcastEvent('manager_clocked_in', result.attendance, params.actor || staffName);
+      this.broadcastEvent('cash_shift_opened', result.shift, params.actor || staffName);
+      this.broadcastEvent(
+        'shift_lifecycle_changed',
+        { action: 'start', shift: result.shift, attendance: result.attendance },
+        params.actor || staffName
+      );
 
-    this.recordAuditLog({
-      action: 'UNIFIED_SHIFT_START',
-      entityType: 'shift',
-      entityId: result.shift.id,
-      details: `${staffName} started unified shift #${result.shift.shift_number} with opening float ₹${result.shift.opening_float}`,
-      userName: params.actor || staffName,
-    });
+      this.recordAuditLog({
+        action: 'UNIFIED_SHIFT_START',
+        entityType: 'shift',
+        entityId: result.shift.id,
+        details: `${staffName} started unified shift #${result.shift.shift_number} with opening float ₹${result.shift.opening_float}`,
+        userName: params.actor || staffName,
+      });
+    }
 
     return result;
   }
@@ -3101,9 +3134,11 @@ export class HotelRepository {
     handoverNotes?: string;
     discrepancyReason?: string;
     actor?: string;
+    idempotencyKey?: string;
   }): Promise<{
     attendance: StaffAttendance | null;
     shift: CashShift;
+    idempotentReplay?: boolean;
     financials: {
       openingFloat: number;
       totalCashIn: number;
@@ -3124,6 +3159,7 @@ export class HotelRepository {
       handoverNotes: params.handoverNotes,
       discrepancyReason: params.discrepancyReason,
       actorName: params.actor || 'Duty Manager',
+      idempotencyKey: params.idempotencyKey,
     });
 
     // Update in-memory caches
@@ -3148,26 +3184,149 @@ export class HotelRepository {
     savePersistedData('cash_shifts.json', this.cashShifts);
     savePersistedData('staff_attendance.json', this.staffAttendance);
 
-    // Broadcast synchronization events
-    this.broadcastEvent('cash_shift_closed', result.shift, params.actor);
+    if (!result.idempotentReplay) {
+      // Broadcast synchronization events
+      this.broadcastEvent('cash_shift_closed', result.shift, params.actor);
+      if (result.attendance) {
+        this.broadcastEvent('manager_clocked_out', result.attendance, params.actor);
+      }
+      this.broadcastEvent(
+        'shift_lifecycle_changed',
+        { action: 'end', shift: result.shift, attendance: result.attendance },
+        params.actor
+      );
+
+      this.recordAuditLog({
+        action: 'UNIFIED_SHIFT_END',
+        entityType: 'shift',
+        entityId: result.shift.id,
+        details: `Unified shift #${result.shift.shift_number} closed with counted cash ₹${params.closingCashCounted} (Discrepancy: ₹${result.financials.discrepancy})`,
+        userName: params.actor || result.shift.closed_by_name || 'Duty Manager',
+      });
+    }
+
+    return result;
+  }
+
+  async emergencyHandoverManagerShift(params: {
+    shiftId: string;
+    closingCashCounted: number;
+    closingDenominations: Record<string, number>;
+    emergencyReason: string;
+    authorizedByName: string;
+    incomingManagerId?: string;
+    incomingManagerName?: string;
+  }) {
+    await this.ensureStaffAttendanceLoaded();
+    await this.ensureCashbookLoaded();
+
+    const result = await executeEmergencyHandoverShiftSupabase(params);
+
+    const sIdx = this.cashShifts.findIndex(
+      (s) => s.id === result.shift.id || s.shift_number === result.shift.shift_number
+    );
+    if (sIdx > -1) {
+      this.cashShifts[sIdx] = result.shift;
+    } else {
+      this.cashShifts.unshift(result.shift);
+    }
+
     if (result.attendance) {
-      this.broadcastEvent('manager_clocked_out', result.attendance, params.actor);
+      const aIdx = this.staffAttendance.findIndex((a) => a.id === result.attendance!.id);
+      if (aIdx > -1) {
+        this.staffAttendance[aIdx] = result.attendance;
+      } else {
+        this.staffAttendance.unshift(result.attendance);
+      }
+    }
+
+    savePersistedData('cash_shifts.json', this.cashShifts);
+    savePersistedData('staff_attendance.json', this.staffAttendance);
+
+    this.broadcastEvent('cash_shift_closed', result.shift, params.authorizedByName);
+    if (result.attendance) {
+      this.broadcastEvent('manager_clocked_out', result.attendance, params.authorizedByName);
     }
     this.broadcastEvent(
+      'manager_handover_completed',
+      { shift: result.shift, attendance: result.attendance, emergencyReason: params.emergencyReason },
+      params.authorizedByName
+    );
+    this.broadcastEvent(
       'shift_lifecycle_changed',
-      { action: 'end', shift: result.shift, attendance: result.attendance },
-      params.actor
+      { action: 'emergency_handover', shift: result.shift, attendance: result.attendance },
+      params.authorizedByName
     );
 
     this.recordAuditLog({
-      action: 'UNIFIED_SHIFT_END',
+      action: 'EMERGENCY_SHIFT_HANDOVER',
       entityType: 'shift',
       entityId: result.shift.id,
-      details: `Unified shift #${result.shift.shift_number} closed with counted cash ₹${params.closingCashCounted} (Discrepancy: ₹${result.financials.discrepancy})`,
-      userName: params.actor || result.shift.closed_by_name || 'Duty Manager',
+      details: `Emergency handover authorized by ${params.authorizedByName} for shift #${result.shift.shift_number}. Reason: ${params.emergencyReason}`,
+      userName: params.authorizedByName,
+      userRole: 'Super Admin',
     });
 
     return result;
+  }
+
+  async authorizeShiftCorrection(params: {
+    shiftId: string;
+    adjustmentType: 'cash_in' | 'cash_out';
+    amount: number;
+    reason: string;
+    authorizedByName: string;
+    idempotencyKey?: string;
+  }) {
+    await this.ensureCashbookLoaded();
+    const shift = this.cashShifts.find((s) => s.id === params.shiftId || s.shift_number === params.shiftId);
+    if (!shift) {
+      throw new Error(`Shift '${params.shiftId}' not found.`);
+    }
+    if (!params.amount || Number(params.amount) <= 0) {
+      throw new Error('Adjustment amount must be positive.');
+    }
+    if (!params.reason || !params.reason.trim()) {
+      throw new Error('Correction reason is required for audit compliance.');
+    }
+
+    const tx = this.recordCashTransaction(
+      {
+        shift_id: shift.id,
+        type: params.adjustmentType,
+        category: 'correction',
+        amount: Number(params.amount),
+        reason: `[ADMIN CORRECTION by ${params.authorizedByName}] ${params.reason.trim()}`,
+        performed_by: params.authorizedByName,
+        idempotency_key: params.idempotencyKey,
+      },
+      params.authorizedByName
+    );
+
+    if (shift.status === 'closed') {
+      const bal = this.getCashBalance(shift.id);
+      shift.total_cash_in = bal.totalCashIn;
+      shift.total_cash_out = bal.totalCashOut;
+      shift.expected_closing_cash = bal.currentBalance;
+      if (shift.closing_cash_counted !== undefined) {
+        shift.discrepancy = shift.closing_cash_counted - bal.currentBalance;
+        shift.closing_discrepancy = shift.discrepancy;
+      }
+      savePersistedData('cash_shifts.json', this.cashShifts);
+      await syncCashShiftToSupabase(shift);
+    }
+
+    this.recordAuditLog({
+      action: 'SHIFT_CASH_CORRECTION',
+      entityType: 'shift',
+      entityId: shift.id,
+      details: `${params.authorizedByName} recorded ${params.adjustmentType} correction of ₹${params.amount} on shift #${shift.shift_number}: ${params.reason}`,
+      userName: params.authorizedByName,
+      userRole: 'Super Admin',
+    });
+
+    this.broadcastEvent('shift_lifecycle_changed', { action: 'correction', shift, transaction: tx }, params.authorizedByName);
+    return { shift, transaction: tx, reconciliation: this.getCashBalance(shift.id) };
   }
 
   async deleteCashShift(id: string, actor?: string): Promise<boolean> {
@@ -3195,7 +3354,12 @@ export class HotelRepository {
   getCashTransactions(shiftId?: string): CashTransaction[] {
     let list = [...this.cashTransactions];
     if (shiftId) {
-      list = list.filter((t) => t.shift_id === shiftId);
+      const targetShift = this.cashShifts.find((s) => s.id === shiftId || s.shift_number === shiftId);
+      list = list.filter(
+        (t) =>
+          t.shift_id === shiftId ||
+          (targetShift && (t.shift_id === targetShift.id || t.shift_id === targetShift.shift_number))
+      );
     }
     return list.sort((a, b) => new Date(b.performed_at).getTime() - new Date(a.performed_at).getTime());
   }
@@ -3206,6 +3370,13 @@ export class HotelRepository {
   ): CashTransaction {
     if (!params.amount || params.amount <= 0) {
       throw new Error('Cash transaction amount must be positive.');
+    }
+
+    if (params.idempotency_key) {
+      const existing = this.cashTransactions.find((t) => t.idempotency_key === params.idempotency_key);
+      if (existing) {
+        return existing;
+      }
     }
 
     const activeShift = this.getActiveCashShift();
@@ -3231,12 +3402,14 @@ export class HotelRepository {
     currentBalance: number;
   } {
     const shift = specificShiftId
-      ? this.cashShifts.find((s) => s.id === specificShiftId) || null
+      ? this.cashShifts.find((s) => s.id === specificShiftId || s.shift_number === specificShiftId) || null
       : this.getActiveCashShift();
 
     if (shift) {
       const openingFloat = shift.opening_float || 0;
-      const txs = this.cashTransactions.filter((t) => t.shift_id === shift.id);
+      const txs = this.cashTransactions.filter(
+        (t) => t.shift_id === shift.id || t.shift_id === shift.shift_number
+      );
 
       const totalCashIn = txs
         .filter((t) => t.type === 'cash_in')
@@ -3246,7 +3419,7 @@ export class HotelRepository {
         .filter((t) => t.type === 'cash_out')
         .reduce((sum, t) => sum + t.amount, 0);
 
-      const currentBalance = Math.max(0, openingFloat + totalCashIn - totalCashOut);
+      const currentBalance = openingFloat + totalCashIn - totalCashOut;
 
       return {
         activeShift: shift,
@@ -3743,9 +3916,25 @@ export class HotelRepository {
   // TIER-3: STAFF ATTENDANCE
   // ==============================================================================
 
+  private getTodayISTDate(): string {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  }
+
   getStaffAttendance(dateStr?: string): StaffAttendance[] {
-    const targetDate = dateStr || new Date().toISOString().split('T')[0];
+    const targetDate = dateStr || this.getTodayISTDate();
     return this.staffAttendance.filter((a) => a.date === targetDate);
+  }
+
+  getActiveDutyManagerAttendance(): StaffAttendance | null {
+    return (
+      this.staffAttendance.find(
+        (a) => Boolean(a.clock_in) && !a.clock_out && (a.role === 'Hotel Manager' || a.staff_name.toLowerCase().includes('hari') || a.staff_name.toLowerCase().includes('sagar'))
+      ) || null
+    );
+  }
+
+  getActiveStaffAttendanceList(): StaffAttendance[] {
+    return this.staffAttendance.filter((a) => Boolean(a.clock_in) && !a.clock_out);
   }
 
   async clockInStaff(params: { staffId: string; shift?: ShiftType; notes?: string }, actor?: string): Promise<StaffAttendance> {
@@ -3762,33 +3951,52 @@ export class HotelRepository {
     if (!staff) throw new Error('Staff member not found.');
 
     const email = staff.email.toLowerCase();
-    const isHari = email.includes('hari');
-    const isSagar = email.includes('sagar');
+    const isSuperAdmin = staff.role === 'Super Admin' || email.includes('admin@sritayigrand.com');
+    const isManager = staff.role === 'Hotel Manager' || email.includes('hari') || email.includes('sagar');
 
-    // Rule 1: Exclusively permitted for Duty Managers (Hari Achari and Sagar)
-    if (!isHari && !isSagar) {
-      throw new Error(`Clock-in is exclusively reserved for Duty Managers (Hari Achari & Sagar). Super Admin and other roles do not track attendance.`);
+    // Rule 1: Super Admin accounts do not track shift attendance
+    if (isSuperAdmin) {
+      throw new Error(`Clock-in is not tracked for Super Admin accounts. Duty Managers (Hari Achari & Sagar) and operational staff track shift attendance.`);
     }
 
-    // Rule 2: Single Active Manager on Duty (MOD) Hospitality Rule
-    // Check if any manager is currently clocked in without a clock_out
-    const activeDutyShift = this.staffAttendance.find((a) => Boolean(a.clock_in) && !a.clock_out);
-    if (activeDutyShift) {
-      const activeIsCurrent =
-        activeDutyShift.staff_id === staff.id ||
-        (isHari && activeDutyShift.staff_name.toLowerCase().includes('hari')) ||
-        (isSagar && activeDutyShift.staff_name.toLowerCase().includes('sagar'));
+    const todayStr = this.getTodayISTDate();
 
-      if (activeIsCurrent) {
-        return activeDutyShift;
+    if (isManager) {
+      // Rule 2: Single Active Manager on Duty (MOD) Hospitality Rule (Exclusively for Hotel Managers)
+      const activeDutyShift = this.getActiveDutyManagerAttendance();
+      if (activeDutyShift) {
+        const activeIsCurrent =
+          activeDutyShift.staff_id === staff.id ||
+          (email.includes('hari') && activeDutyShift.staff_name.toLowerCase().includes('hari')) ||
+          (email.includes('sagar') && activeDutyShift.staff_name.toLowerCase().includes('sagar'));
+
+        if (activeIsCurrent && activeDutyShift.date === todayStr) {
+          return activeDutyShift;
+        }
+
+        if (activeIsCurrent) {
+          throw new Error(
+            `Manager Duty Collision: ${activeDutyShift.staff_name} still has an active unclosed shift from ${activeDutyShift.date}. Please clock out that shift before clocking in for today.`
+          );
+        }
+
+        throw new Error(
+          `Manager Duty Collision: ${activeDutyShift.staff_name} is currently clocked in as Manager on Duty. As per hotel protocol, ${activeDutyShift.staff_name} must clock out before ${staff.full_name} can clock in.`
+        );
       }
-
-      throw new Error(
-        `Manager Duty Collision: ${activeDutyShift.staff_name} is currently clocked in as Manager on Duty. As per hotel protocol, ${activeDutyShift.staff_name} must clock out before ${staff.full_name} can clock in.`
+    } else {
+      // General Staff Attendance: allow multiple general staff concurrently, prevent duplicate open shift for the same employee
+      const ownActive = this.staffAttendance.find(
+        (a) => a.staff_id === staff.id && Boolean(a.clock_in) && !a.clock_out
       );
+      if (ownActive && ownActive.date === todayStr) {
+        return ownActive;
+      }
+      if (ownActive) {
+        throw new Error(`${staff.full_name} already has an active open clock-in from ${ownActive.date}. Please clock out first.`);
+      }
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
     const attendance: StaffAttendance = {
       id: `att-${Date.now()}`,
       staff_id: staff.id,
@@ -3821,6 +4029,8 @@ export class HotelRepository {
     this.staffAttendance.unshift(attendance);
     savePersistedData('staff_attendance.json', this.staffAttendance);
     this.broadcastEvent('attendance_recorded', attendance, actor);
+    this.broadcastEvent('manager_clocked_in', attendance, actor);
+    this.broadcastEvent('shift_lifecycle_changed', { action: 'clock_in', attendance }, actor);
     this.recordAuditLog({
       action: 'STAFF_CLOCK_IN',
       entityType: 'staff',
@@ -3833,19 +4043,34 @@ export class HotelRepository {
 
   async clockOutStaff(attendanceId: string, actor?: string): Promise<StaffAttendance> {
     await this.ensureStaffAttendanceLoaded();
+    await this.ensureCashbookLoaded();
     const record = this.staffAttendance.find((a) => a.id === attendanceId);
     if (!record) throw new Error('Attendance record not found.');
     if (record.clock_out) throw new Error('Staff member is already clocked out.');
+
+    const activeCashShift = this.getActiveCashShift();
+    if (
+      activeCashShift &&
+      (activeCashShift.attendance_id === record.id ||
+        activeCashShift.cashier_id === record.staff_id ||
+        activeCashShift.cashier_name.toLowerCase() === record.staff_name.toLowerCase())
+    ) {
+      throw new Error(
+        `Drawer Open Conflict: Cash drawer shift #${activeCashShift.shift_number} is still open for ${record.staff_name}. Please use "End Shift & Reconcile" to close the cash drawer and clock out.`
+      );
+    }
 
     const clockOutTime = new Date().toISOString();
     record.clock_out = clockOutTime;
     if (record.clock_in) {
       const diffMs = new Date(clockOutTime).getTime() - new Date(record.clock_in).getTime();
-      record.work_hours = Math.round((diffMs / (3600 * 1000)) * 10) / 10;
+      record.work_hours = Math.round((diffMs / (3600 * 1000)) * 100) / 100;
     }
     await syncStaffAttendanceToSupabase(record);
     savePersistedData('staff_attendance.json', this.staffAttendance);
     this.broadcastEvent('attendance_recorded', record, actor);
+    this.broadcastEvent('manager_clocked_out', record, actor);
+    this.broadcastEvent('shift_lifecycle_changed', { action: 'clock_out', attendance: record }, actor);
     this.recordAuditLog({
       action: 'STAFF_CLOCK_OUT',
       entityType: 'staff',
@@ -5228,7 +5453,8 @@ export class HotelRepository {
   public refundPayment(
     paymentId: string,
     amount: number,
-    reason: string
+    reason: string,
+    actor?: string
   ): { success: boolean; payment?: PaymentRecord; error?: string } {
     const payment = this.payments.find((p) => p.id === paymentId);
     if (!payment) return { success: false, error: 'Payment record not found.' };
@@ -5244,7 +5470,28 @@ export class HotelRepository {
     payment.refund_reason = reason;
     payment.refunded_at = new Date().toISOString();
 
-    // Record reverse transaction in Cashbook / GL if applicable
+    // Record reverse physical cash payout in Cashbook if original payment was cash
+    if (payment.payment_method === 'cash') {
+      try {
+        this.recordCashTransaction(
+          {
+            type: 'cash_out',
+            category: 'guest_refund',
+            amount,
+            reason: `Cash Refund (${payment.payment_reference}): ${reason}`,
+            booking_reference: payment.booking_reference,
+            receipt_ref: payment.payment_reference,
+            performed_by: actor || 'Front Desk',
+            idempotency_key: `refund-${payment.id}-${newRefunded}`,
+          },
+          actor || 'Front Desk'
+        );
+      } catch {
+        // non-blocking if no cash drawer open
+      }
+    }
+
+    // Record audit entry
     this.recordAuditLog({
       action: 'REFUND_PAYMENT',
       entityType: 'payment',
@@ -5252,7 +5499,7 @@ export class HotelRepository {
       details: `Processed ${payment.refund_status} refund of ₹${amount} for payment ${payment.payment_reference}. Reason: ${reason}`,
       newValue: payment,
       userId: 'stf-admin',
-      userName: 'Sri Tayi Grand Admin',
+      userName: actor || 'Sri Tayi Grand Admin',
       userRole: 'Super Admin',
     });
 
@@ -6292,15 +6539,14 @@ export class HotelRepository {
   async ensureStaffLoaded(): Promise<void> {
     try {
       const pgStaff = await loadStaffFromSupabase();
-      const ALLOWED = new Set(['admin@sritayigrand.com', 'hari@sritayigrand.com', 'sagar@sritayigrand.com']);
       if (pgStaff && pgStaff.length > 0) {
-        const validPgStaff = pgStaff.filter((s) => s.is_active && ALLOWED.has(s.email.toLowerCase()));
+        const validPgStaff = pgStaff.filter((s) => s.is_active);
         if (validPgStaff.length > 0) {
           this.staff = validPgStaff;
           savePersistedData('staff.json', this.staff);
         }
       } else {
-        this.staff = this.staff.filter((s) => s.is_active && ALLOWED.has(s.email.toLowerCase()));
+        this.staff = this.staff.filter((s) => s.is_active);
         savePersistedData('staff.json', this.staff);
       }
     } catch (err) {

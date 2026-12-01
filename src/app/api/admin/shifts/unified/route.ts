@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
+import { ShiftLifecycleService } from '@/lib/services/shift-lifecycle';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,44 +13,26 @@ export async function GET(req: NextRequest) {
       'Receptionist',
       'Accounts',
     ]);
-    if (!auth.authorized) {
+    if (!auth.authorized || !auth.session) {
       return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
     }
 
-    await repo.ensureCashbookLoaded();
-    await repo.ensureStaffAttendanceLoaded();
-    await repo.ensureStaffLoaded();
+    const { searchParams } = new URL(req.url);
+    const shiftId = searchParams.get('shiftId');
+    const includeHistory = searchParams.get('history') === '1';
 
-    const activeShift = repo.getActiveCashShift();
-    const allAttendance = repo.getStaffAttendance();
-    const activeAttendance = allAttendance.find((a) => Boolean(a.clock_in) && !a.clock_out) || null;
+    if (shiftId) {
+      const reconciliation = await ShiftLifecycleService.getShiftReconciliation(shiftId);
+      return NextResponse.json({ success: true, reconciliation });
+    }
 
-    const balanceData = repo.getCashBalance(activeShift?.id);
-    const recentShifts = repo.getCashShifts().slice(0, 10);
-    const recentTransactions = repo.getCashTransactions(activeShift?.id).slice(0, 25);
-
-    // Eligible managers for duty (Strictly Hari Achari & Sagar)
-    const staff = repo.getStaff();
-    const eligibleManagers = staff.filter(
-      (s) =>
-        s.role === 'Hotel Manager' ||
-        s.email.toLowerCase().includes('hari') ||
-        s.email.toLowerCase().includes('sagar')
-    );
+    const activeState = await ShiftLifecycleService.getActiveManagerShift();
+    const shiftHistory = includeHistory ? await ShiftLifecycleService.getShiftHistory(30) : undefined;
 
     return NextResponse.json({
       success: true,
-      hasActiveShift: Boolean(activeShift),
-      activeShift,
-      activeAttendance,
-      balance: balanceData.currentBalance,
-      openingFloat: balanceData.openingFloat,
-      totalCashIn: balanceData.totalCashIn,
-      totalCashOut: balanceData.totalCashOut,
-      expectedClosingCash: balanceData.currentBalance,
-      recentShifts,
-      recentTransactions,
-      eligibleManagers,
+      ...activeState,
+      ...(shiftHistory ? { shiftHistory } : {}),
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
@@ -62,16 +44,13 @@ export async function POST(req: NextRequest) {
     const auth = verifyStaffRole(req, [
       'Super Admin',
       'Hotel Manager',
-      'Front Desk',
-      'Receptionist',
     ]);
-    if (!auth.authorized) {
+    if (!auth.authorized || !auth.session) {
       return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
     }
 
     const body = await req.json();
     const { action } = body;
-    const actor = auth.session?.name || body.performedBy || 'Duty Manager';
 
     if (action === 'start_shift') {
       const {
@@ -81,34 +60,24 @@ export async function POST(req: NextRequest) {
         openingDenominations,
         shiftType = 'general',
         notes,
+        physicalConfirmed = true,
+        idempotencyKey,
       } = body;
 
-      if (!managerId) {
-        return NextResponse.json(
-          { success: false, error: 'managerId is required to start a shift.' },
-          { status: 400 }
-        );
-      }
-
-      if (openingFloat === undefined || isNaN(Number(openingFloat)) || Number(openingFloat) < 0) {
-        return NextResponse.json(
-          { success: false, error: 'A valid non-negative opening float amount is required.' },
-          { status: 400 }
-        );
-      }
-
-      const result = await repo.startUnifiedManagerShift({
-        staffId: managerId,
-        staffName: managerName,
-        openingFloat: Number(openingFloat),
-        openingDenominations: openingDenominations || {},
+      const result = await ShiftLifecycleService.startManagerShift(auth.session, {
+        managerId,
+        managerName,
+        openingFloat,
+        openingDenominations,
         shiftType,
         notes,
-        actor,
+        physicalConfirmed,
+        idempotencyKey,
       });
 
       return NextResponse.json({
         success: true,
+        idempotentReplay: Boolean(result.idempotentReplay),
         message: `Shift #${result.shift.shift_number} successfully started for ${result.attendance.staff_name}. Cash drawer is open with float ₹${result.shift.opening_float}.`,
         shift: result.shift,
         attendance: result.attendance,
@@ -122,34 +91,23 @@ export async function POST(req: NextRequest) {
         closingDenominations,
         handoverNotes,
         discrepancyReason,
+        physicalConfirmed = true,
+        idempotencyKey,
       } = body;
 
-      const targetShiftId = shiftId || repo.getActiveCashShift()?.id;
-      if (!targetShiftId) {
-        return NextResponse.json(
-          { success: false, error: 'No active cash shift found to close.' },
-          { status: 400 }
-        );
-      }
-
-      if (closingCashCounted === undefined || isNaN(Number(closingCashCounted)) || Number(closingCashCounted) < 0) {
-        return NextResponse.json(
-          { success: false, error: 'A valid counted physical cash amount is required.' },
-          { status: 400 }
-        );
-      }
-
-      const result = await repo.endUnifiedManagerShift({
-        shiftId: targetShiftId,
-        closingCashCounted: Number(closingCashCounted),
-        closingDenominations: closingDenominations || {},
+      const result = await ShiftLifecycleService.endManagerShift(auth.session, {
+        shiftId,
+        closingCashCounted,
+        closingDenominations,
         handoverNotes,
         discrepancyReason,
-        actor,
+        physicalConfirmed,
+        idempotencyKey,
       });
 
       return NextResponse.json({
         success: true,
+        idempotentReplay: Boolean(result.idempotentReplay),
         message: `Shift #${result.shift.shift_number} closed successfully. Attendance clocked out.`,
         shift: result.shift,
         attendance: result.attendance,
@@ -157,12 +115,66 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (action === 'emergency_handover') {
+      const {
+        shiftId,
+        closingCashCounted,
+        closingDenominations,
+        emergencyReason,
+        incomingManagerId,
+      } = body;
+
+      const result = await ShiftLifecycleService.emergencyHandover(auth.session, {
+        shiftId,
+        closingCashCounted,
+        closingDenominations,
+        emergencyReason,
+        incomingManagerId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Emergency handover completed for Shift #${result.shift.shift_number} by ${auth.session.name}.`,
+        shift: result.shift,
+        attendance: result.attendance,
+        financials: result.financials,
+      });
+    }
+
+    if (action === 'authorize_correction') {
+      const {
+        shiftId,
+        adjustmentType,
+        amount,
+        reason,
+        idempotencyKey,
+      } = body;
+
+      const result = await ShiftLifecycleService.authorizeShiftCorrection(auth.session, {
+        shiftId,
+        adjustmentType,
+        amount,
+        reason,
+        idempotencyKey,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Shift #${result.shift.shift_number} adjustment of ₹${amount} recorded by ${auth.session.name}.`,
+        ...result,
+      });
+    }
+
     return NextResponse.json(
-      { success: false, error: `Invalid action: ${action}. Supported: 'start_shift', 'end_shift'` },
+      {
+        success: false,
+        error: `Invalid action: ${action}. Supported: 'start_shift', 'end_shift', 'emergency_handover', 'authorize_correction'`,
+      },
       { status: 400 }
     );
   } catch (err: any) {
     const errorMsg = err?.message || 'Failed to process unified shift operation.';
+    const isForbidden = errorMsg.startsWith('Forbidden') || errorMsg.startsWith('Identity Mismatch') || errorMsg.startsWith('Authorization Conflict');
     const isConflict =
       errorMsg.includes('Collision') ||
       errorMsg.includes('already clocked in') ||
@@ -172,7 +184,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(
       { success: false, error: errorMsg, collision: isConflict },
-      { status: isConflict ? 409 : 400 }
+      { status: isForbidden ? 403 : isConflict ? 409 : 400 }
     );
   }
 }

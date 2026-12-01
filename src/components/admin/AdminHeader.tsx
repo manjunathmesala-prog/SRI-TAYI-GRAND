@@ -70,9 +70,13 @@ export function AdminHeader() {
         event.eventType === 'cash_shift_opened' ||
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'cash_transaction_created' ||
-        event.eventType === 'expense_created'
+        event.eventType === 'expense_created' ||
+        event.eventType === 'manager_clocked_in' ||
+        event.eventType === 'manager_clocked_out' ||
+        event.eventType === 'attendance_recorded' ||
+        event.eventType === 'shift_lifecycle_changed'
       ) {
-        fetchCashBalance();
+        fetchCashBalance(true);
       }
     },
   });

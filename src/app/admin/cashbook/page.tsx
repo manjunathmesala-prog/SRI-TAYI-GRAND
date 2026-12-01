@@ -63,13 +63,13 @@ export default function AdminCashbookPage() {
   const [isAddTxModalOpen, setIsAddTxModalOpen] = useState(false);
   const [selectedShiftForPrint, setSelectedShiftForPrint] = useState<CashShift | null>(null);
 
-  // Denomination toggles & state
+  // Denomination toggles & state (zero-initialized; never hardcode float amounts)
   const [showOpenDenominations, setShowOpenDenominations] = useState(false);
   const [openDenominations, setOpenDenominations] = useState<DenominationCounts>({
-    c500: 6,
-    c200: 5,
-    c100: 8,
-    c50: 4,
+    c500: 0,
+    c200: 0,
+    c100: 0,
+    c50: 0,
     c20: 0,
     c10: 0,
     coins: 0,
@@ -87,7 +87,7 @@ export default function AdminCashbookPage() {
   });
 
   // Form states
-  const [newOpeningFloat, setNewOpeningFloat] = useState<number>(5000);
+  const [newOpeningFloat, setNewOpeningFloat] = useState<number>(0);
   const [openShiftNotes, setOpenShiftNotes] = useState('');
   const [closingCashCounted, setClosingCashCounted] = useState<number>(0);
   const [closeShiftNotes, setCloseShiftNotes] = useState('');
@@ -96,7 +96,7 @@ export default function AdminCashbookPage() {
   // Transaction form states
   const [txType, setTxType] = useState<'cash_in' | 'cash_out'>('cash_in');
   const [txCategory, setTxCategory] = useState<CashTransactionCategory>('guest_payment');
-  const [txAmount, setTxAmount] = useState<number>(1000);
+  const [txAmount, setTxAmount] = useState<number>(0);
   const [txReason, setTxReason] = useState('');
   const [txBookingRef, setTxBookingRef] = useState('');
   const [txReceiptRef, setTxReceiptRef] = useState('');
@@ -165,7 +165,11 @@ export default function AdminCashbookPage() {
         event.eventType === 'cash_shift_opened' ||
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'cash_transaction_created' ||
-        event.eventType === 'expense_created'
+        event.eventType === 'expense_created' ||
+        event.eventType === 'manager_clocked_in' ||
+        event.eventType === 'manager_clocked_out' ||
+        event.eventType === 'attendance_recorded' ||
+        event.eventType === 'shift_lifecycle_changed'
       ) {
         cashbookClient.invalidate();
         fetchCashbook();

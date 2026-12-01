@@ -59,6 +59,8 @@ export async function POST(req: NextRequest) {
 
     const recordedBy = auth.session?.name || 'Staff Member';
 
+    await repo.ensureCashbookLoaded();
+
     const newExpense = await repo.createExpense(
       {
         category: category as ExpenseCategory,

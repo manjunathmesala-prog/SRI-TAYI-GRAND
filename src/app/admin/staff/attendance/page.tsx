@@ -32,9 +32,12 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
+const getTodayISTDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
 export default function AdminStaffAttendancePage() {
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(getTodayISTDate);
   const [attendanceList, setAttendanceList] = useState<StaffAttendance[]>([]);
+  const [globalActiveDutyManager, setGlobalActiveDutyManager] = useState<StaffAttendance | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [stats, setStats] = useState({
     totalStaff: 0,
@@ -59,10 +62,14 @@ export default function AdminStaffAttendancePage() {
   // Clock-out in progress
   const [clockingOutId, setClockingOutId] = useState<string | null>(null);
 
-  // Identify active on-duty manager (Single Active Manager on Duty rule)
+  // Identify active on-duty manager globally across dates (Single Active Manager on Duty rule)
   const activeDutyManager = useMemo(() => {
-    return attendanceList.find((a) => a.clock_in && !a.clock_out);
-  }, [attendanceList]);
+    return (
+      globalActiveDutyManager ||
+      attendanceList.find((a) => a.role === 'Hotel Manager' && a.clock_in && !a.clock_out) ||
+      null
+    );
+  }, [globalActiveDutyManager, attendanceList]);
 
   // Eligible duty managers (Exclusively Hari Achari and Sagar)
   const eligibleManagers = useMemo(() => {
@@ -71,11 +78,25 @@ export default function AdminStaffAttendancePage() {
     );
   }, [staffList]);
 
+  // All non-Super-Admin active staff eligible for general attendance clock-in
+  const clockableStaff = useMemo(() => {
+    return staffList.filter((s) => s.is_active !== false && s.role !== 'Super Admin');
+  }, [staffList]);
+
+  const hasSelectedManagerCollision = useMemo(() => {
+    const selected = staffList.find((s) => s.id === clockInStaffId);
+    const isManager =
+      selected?.role === 'Hotel Manager' ||
+      Boolean(selected?.email?.toLowerCase().includes('hari')) ||
+      Boolean(selected?.email?.toLowerCase().includes('sagar'));
+    return Boolean(isManager && activeDutyManager && activeDutyManager.staff_id !== clockInStaffId);
+  }, [staffList, clockInStaffId, activeDutyManager]);
+
   const showNotification = useCallback((type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
     setTimeout(() => {
       setFeedback((prev) => (prev?.message === message ? null : prev));
-    }, 4500);
+    }, 5500);
   }, []);
 
   const fetchAttendance = useCallback(async () => {
@@ -88,22 +109,26 @@ export default function AdminStaffAttendancePage() {
         const data = await res.json();
         if (data.success) {
           setAttendanceList(data.attendance || []);
+          setGlobalActiveDutyManager(data.activeDutyManager || null);
           setStaffList(data.staff || []);
           setStats(
             data.stats || {
               totalStaff: (data.staff || []).length,
-              onDutyCount: 0,
+              onDutyCount: data.activeDutyManager ? 1 : 0,
               morningShiftCount: 0,
               eveningShiftCount: 0,
               nightShiftCount: 0,
               generalShiftCount: 0,
             }
           );
-          if (data.staff && data.staff.length > 0 && !clockInStaffId) {
-            const managers = (data.staff as StaffMember[]).filter(
-              (s) => s.role === 'Hotel Manager' || s.email.toLowerCase().includes('hari') || s.email.toLowerCase().includes('sagar')
-            );
-            setClockInStaffId(managers[0]?.id || data.staff[0].id);
+          if (data.staff && data.staff.length > 0) {
+            setClockInStaffId((prev) => {
+              if (prev) return prev;
+              const managers = (data.staff as StaffMember[]).filter(
+                (s) => s.role === 'Hotel Manager' || s.email.toLowerCase().includes('hari') || s.email.toLowerCase().includes('sagar')
+              );
+              return managers[0]?.id || data.staff[0].id;
+            });
           }
         }
       } else {
@@ -114,7 +139,7 @@ export default function AdminStaffAttendancePage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedDate, clockInStaffId, showNotification]);
+  }, [selectedDate, showNotification]);
 
   const quickClockInManager = async (staffId: string) => {
     try {
@@ -135,7 +160,7 @@ export default function AdminStaffAttendancePage() {
       const data = await res.json();
       if (res.ok && data.success) {
         showNotification('success', data.message || 'Duty Manager clocked in successfully!');
-        fetchAttendance();
+        await fetchAttendance();
       } else {
         showNotification('error', data.error || 'Failed to clock in Duty Manager.');
       }
@@ -151,6 +176,9 @@ export default function AdminStaffAttendancePage() {
     onEvent: (event) => {
       if (
         event.eventType === 'attendance_recorded' ||
+        event.eventType === 'manager_clocked_in' ||
+        event.eventType === 'manager_clocked_out' ||
+        event.eventType === 'shift_lifecycle_changed' ||
         event.eventType === 'audit_log_created' ||
         event.eventType === 'cash_shift_opened' ||
         event.eventType === 'cash_shift_closed' ||
@@ -167,9 +195,9 @@ export default function AdminStaffAttendancePage() {
 
   // Shift Navigation Helper
   const handleDateChange = (daysDelta: number) => {
-    const current = new Date(selectedDate);
+    const current = new Date(`${selectedDate}T12:00:00+05:30`);
     current.setDate(current.getDate() + daysDelta);
-    setSelectedDate(current.toISOString().split('T')[0]);
+    setSelectedDate(current.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
   };
 
   const handleClockInSubmit = async (e: React.FormEvent) => {
@@ -199,7 +227,7 @@ export default function AdminStaffAttendancePage() {
         showNotification('success', data.message || 'Staff member clocked in successfully!');
         setIsClockInModalOpen(false);
         setClockInNotes('');
-        fetchAttendance();
+        await fetchAttendance();
       } else {
         showNotification('error', data.error || 'Failed to clock in staff member.');
       }
@@ -227,7 +255,7 @@ export default function AdminStaffAttendancePage() {
       const data = await res.json();
       if (res.ok && data.success) {
         showNotification('success', data.message || 'Staff member clocked out successfully!');
-        fetchAttendance();
+        await fetchAttendance();
       } else {
         showNotification('error', data.error || 'Failed to clock out staff member.');
       }
@@ -433,7 +461,7 @@ export default function AdminStaffAttendancePage() {
               <p className="text-xs text-[#786A5B] mt-0.5">
                 {activeDutyManager ? (
                   <span>
-                    Clocked in at <strong className="font-mono text-[#2A1D13]">{formatClockTime(activeDutyManager.clock_in)}</strong>. 
+                    Clocked in {activeDutyManager.date !== selectedDate ? `on ${activeDutyManager.date} ` : ''}at <strong className="font-mono text-[#2A1D13]">{formatClockTime(activeDutyManager.clock_in)}</strong>. 
                     {eligibleManagers.find((m) => m.id !== activeDutyManager.staff_id)?.full_name 
                       ? ` ${eligibleManagers.find((m) => m.id !== activeDutyManager.staff_id)?.full_name} cannot clock in until ${activeDutyManager.staff_name} clocks out.`
                       : ' Outgoing manager must clock out before incoming manager can begin duty.'}
@@ -555,7 +583,7 @@ export default function AdminStaffAttendancePage() {
           </button>
 
           <button
-            onClick={() => setSelectedDate(new Date().toISOString().split('T')[0])}
+            onClick={() => setSelectedDate(getTodayISTDate())}
             className="px-3 py-1.5 rounded-xl text-xs font-medium text-[#8D672F] hover:bg-[#FAF8F5] transition-colors border border-transparent hover:border-[#E6D9C5]"
           >
             Today
@@ -764,8 +792,8 @@ export default function AdminStaffAttendancePage() {
             </div>
 
             <form onSubmit={handleClockInSubmit} className="space-y-4">
-              {/* Active Duty Collision Alert */}
-              {activeDutyManager && activeDutyManager.staff_id !== clockInStaffId && (
+              {/* Active Duty Collision Alert (Only applies when clocking in a Hotel Manager) */}
+              {hasSelectedManagerCollision && activeDutyManager && (
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2 animate-fade-in">
                   <div className="flex items-center gap-2 font-bold text-amber-900">
                     <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
@@ -792,24 +820,24 @@ export default function AdminStaffAttendancePage() {
                 </div>
               )}
 
-              {/* Select Staff Member (Duty Managers Only) */}
+              {/* Select Staff Member */}
               <div>
                 <label className="block text-xs font-semibold text-[#2A1D13] mb-1">
-                  Duty Manager <span className="text-rose-500">*</span>
+                  Staff Member <span className="text-rose-500">*</span>
                 </label>
                 <LuxurySelect
                   size="md"
                   variant="admin"
                   value={clockInStaffId}
                   onChange={(val) => setClockInStaffId(String(val))}
-                  placeholder="Select duty manager..."
-                  options={eligibleManagers.map((stf) => ({
+                  placeholder="Select staff member..."
+                  options={clockableStaff.map((stf) => ({
                     value: stf.id,
-                    label: `${stf.full_name} — Duty Manager`,
+                    label: `${stf.full_name} — ${stf.role}`,
                   }))}
                 />
                 <p className="text-[11px] text-[#786A5B] mt-1">
-                  Clock-in is exclusively reserved for Duty Managers (Hari Achari & Sagar).
+                  Hotel Managers follow single-active-manager handover; general staff can clock in concurrently.
                 </p>
               </div>
 
@@ -866,7 +894,7 @@ export default function AdminStaffAttendancePage() {
               {/* Modal Buttons */}
               <div className="flex items-center justify-between gap-2.5 pt-3 border-t border-[#E6D9C5]/60">
                 <div className="text-[11px] text-[#786A5B]">
-                  {activeDutyManager && activeDutyManager.staff_id !== clockInStaffId && (
+                  {hasSelectedManagerCollision && (
                     <span className="text-amber-700 font-medium">Handover required first</span>
                   )}
                 </div>
@@ -880,10 +908,7 @@ export default function AdminStaffAttendancePage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={
-                      submitting ||
-                      (Boolean(activeDutyManager) && activeDutyManager?.staff_id !== clockInStaffId)
-                    }
+                    disabled={submitting || !clockInStaffId || hasSelectedManagerCollision}
                     className="px-5 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs tracking-wide shadow-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
                   >
                     {submitting ? (

@@ -160,7 +160,14 @@ export default function AdminDashboardPage() {
         event.eventType === 'housekeeping_updated' ||
         event.eventType === 'room_status_changed' ||
         event.eventType === 'payment_recorded' ||
-        event.eventType === 'cash_transaction_created'
+        event.eventType === 'cash_transaction_created' ||
+        event.eventType === 'cash_shift_opened' ||
+        event.eventType === 'cash_shift_closed' ||
+        event.eventType === 'expense_created' ||
+        event.eventType === 'manager_clocked_in' ||
+        event.eventType === 'manager_clocked_out' ||
+        event.eventType === 'attendance_recorded' ||
+        event.eventType === 'shift_lifecycle_changed'
       ) {
         fetchDashboardData(true);
       }

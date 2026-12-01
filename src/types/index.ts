@@ -412,6 +412,14 @@ export interface NightAuditConfig {
   email_enabled: boolean;
   whatsapp_enabled: boolean;
   recipients: NightAuditRecipient[];
+  last_run_at?: string | null;
+  last_success_at?: string | null;
+  last_failed_at?: string | null;
+  last_error?: string | null;
+  last_status?: string | null;
+  next_run_at?: string | null;
+  updated_at?: string | null;
+  updated_by?: string | null;
 }
 
 export interface RFIDDevice {
@@ -594,15 +602,22 @@ export interface CashShift {
   total_cash_out?: number;
   closing_balance_counted?: number;
   closing_discrepancy?: number;
+  idempotency_key?: string;
+  close_idempotency_key?: string;
+  is_emergency_handover?: boolean;
+  emergency_reason?: string;
+  authorized_by_name?: string;
 }
 
 export type CashTransactionCategory =
   | 'guest_payment'
+  | 'guest_refund'
   | 'front_desk_advance'
   | 'petty_cash'
   | 'vendor_payout'
   | 'change_replenishment'
   | 'expense_payout'
+  | 'correction'
   | 'other';
 
 export interface CashTransaction {

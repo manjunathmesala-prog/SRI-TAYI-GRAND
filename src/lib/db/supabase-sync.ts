@@ -844,6 +844,18 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
         if (bRes.rows.length > 0) bookingUuid = bRes.rows[0].id;
       }
 
+      let safePaymentRef = payment.payment_reference;
+      if (safePaymentRef && payment.booking_reference) {
+        const conflictCheck = await client.query(
+          `SELECT booking_reference FROM payments WHERE payment_reference = $1 LIMIT 1;`,
+          [safePaymentRef]
+        );
+        if (conflictCheck.rows.length > 0 && conflictCheck.rows[0].booking_reference !== payment.booking_reference) {
+          safePaymentRef = `${safePaymentRef}-${payment.booking_reference.slice(-4)}-${Date.now().toString().slice(-4)}`;
+          payment.payment_reference = safePaymentRef;
+        }
+      }
+
       await client.query(
         `INSERT INTO payments (
           payment_reference,
@@ -872,7 +884,7 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
           notes = EXCLUDED.notes,
           updated_at = NOW();`,
         [
-          payment.payment_reference,
+          safePaymentRef,
           payment.booking_reference,
           bookingUuid,
           (payment as any).guest_name || null,
@@ -887,7 +899,7 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
             if (st === 'paid' || st === 'completed' || st === 'success') return 'successful';
             return ['pending', 'successful', 'failed', 'refunded'].includes(st) ? st : 'successful';
           })(),
-          (payment as any).notes || payment.payment_reference || null,
+          (payment as any).notes || safePaymentRef || null,
           payment.paid_at || new Date().toISOString(),
         ]
       );
@@ -1823,7 +1835,8 @@ export async function loadCashShiftsFromSupabase(): Promise<CashShift[] | null> 
           attendance_id, opening_denominations, closing_denominations, handover_notes, discrepancy_reason,
           closed_by_name, closed_by_role,
           total_cash_in::float as total_cash_in,
-          total_cash_out::float as total_cash_out
+          total_cash_out::float as total_cash_out,
+          idempotency_key, close_idempotency_key, is_emergency_handover, emergency_reason, authorized_by_name
         FROM cash_shifts
         ORDER BY opened_at DESC;
       `);
@@ -1852,6 +1865,11 @@ export async function loadCashShiftsFromSupabase(): Promise<CashShift[] | null> 
         closed_by_role: row.closed_by_role || undefined,
         total_cash_in: row.total_cash_in !== null ? Number(row.total_cash_in) : undefined,
         total_cash_out: row.total_cash_out !== null ? Number(row.total_cash_out) : undefined,
+        idempotency_key: row.idempotency_key || undefined,
+        close_idempotency_key: row.close_idempotency_key || undefined,
+        is_emergency_handover: Boolean(row.is_emergency_handover),
+        emergency_reason: row.emergency_reason || undefined,
+        authorized_by_name: row.authorized_by_name || undefined,
       }));
     } finally {
       client.release();
@@ -1871,14 +1889,15 @@ export async function executeStartManagerShiftSupabase(params: {
   shiftType?: string;
   notes?: string;
   actorName?: string;
-}): Promise<{ attendance: StaffAttendance; shift: CashShift }> {
+  idempotencyKey?: string;
+}): Promise<{ attendance: StaffAttendance; shift: CashShift; idempotentReplay?: boolean }> {
   const db = getSupabasePgPool();
   if (!db) throw new Error('Database connection pool unavailable.');
 
   const client = await db.connect();
   try {
     const res = await client.query(
-      `SELECT public.start_manager_shift($1, $2, $3, $4, $5, $6, $7, $8) as result;`,
+      `SELECT public.start_manager_shift($1, $2, $3, $4, $5, $6, $7, $8, $9) as result;`,
       [
         params.staffId,
         params.staffName,
@@ -1888,6 +1907,7 @@ export async function executeStartManagerShiftSupabase(params: {
         params.shiftType || 'general',
         params.notes || null,
         params.actorName || params.staffName,
+        params.idempotencyKey || null,
       ]
     );
     const result = res.rows[0]?.result;
@@ -1897,6 +1917,7 @@ export async function executeStartManagerShiftSupabase(params: {
     return {
       attendance: result.attendance,
       shift: result.shift,
+      idempotentReplay: Boolean(result.idempotentReplay),
     };
   } finally {
     client.release();
@@ -1910,6 +1931,61 @@ export async function executeEndManagerShiftSupabase(params: {
   handoverNotes?: string;
   discrepancyReason?: string;
   actorName?: string;
+  idempotencyKey?: string;
+}): Promise<{
+  attendance: StaffAttendance | null;
+  shift: CashShift;
+  idempotentReplay?: boolean;
+  financials: {
+    openingFloat: number;
+    totalCashIn: number;
+    totalCashOut: number;
+    expectedClosingCash: number;
+    closingCashCounted: number;
+    discrepancy: number;
+    workHours: number;
+  };
+}> {
+  const db = getSupabasePgPool();
+  if (!db) throw new Error('Database connection pool unavailable.');
+
+  const client = await db.connect();
+  try {
+    const res = await client.query(
+      `SELECT public.end_manager_shift($1, $2, $3, $4, $5, $6, $7) as result;`,
+      [
+        params.shiftId,
+        params.closingCashCounted,
+        JSON.stringify(params.closingDenominations || {}),
+        params.handoverNotes || null,
+        params.discrepancyReason || null,
+        params.actorName || 'Duty Manager',
+        params.idempotencyKey || null,
+      ]
+    );
+    const result = res.rows[0]?.result;
+    if (!result || !result.success) {
+      throw new Error(result?.error || 'Failed to end unified shift in PostgreSQL.');
+    }
+    return {
+      attendance: result.attendance,
+      shift: result.shift,
+      idempotentReplay: Boolean(result.idempotentReplay),
+      financials: result.financials,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function executeEmergencyHandoverShiftSupabase(params: {
+  shiftId: string;
+  closingCashCounted: number;
+  closingDenominations: Record<string, number>;
+  emergencyReason: string;
+  authorizedByName: string;
+  incomingManagerId?: string;
+  incomingManagerName?: string;
 }): Promise<{
   attendance: StaffAttendance | null;
   shift: CashShift;
@@ -1929,19 +2005,20 @@ export async function executeEndManagerShiftSupabase(params: {
   const client = await db.connect();
   try {
     const res = await client.query(
-      `SELECT public.end_manager_shift($1, $2, $3, $4, $5, $6) as result;`,
+      `SELECT public.emergency_handover_manager_shift($1, $2, $3, $4, $5, $6, $7) as result;`,
       [
         params.shiftId,
         params.closingCashCounted,
         JSON.stringify(params.closingDenominations || {}),
-        params.handoverNotes || null,
-        params.discrepancyReason || null,
-        params.actorName || 'Duty Manager',
+        params.emergencyReason,
+        params.authorizedByName,
+        params.incomingManagerId || null,
+        params.incomingManagerName || null,
       ]
     );
     const result = res.rows[0]?.result;
     if (!result || !result.success) {
-      throw new Error(result?.error || 'Failed to end unified shift in PostgreSQL.');
+      throw new Error(result?.error || 'Failed to perform emergency shift handover in PostgreSQL.');
     }
     return {
       attendance: result.attendance,
@@ -1964,8 +2041,8 @@ export async function syncCashTransactionToSupabase(tx: CashTransaction): Promis
     try {
       await client.query(
         `INSERT INTO cash_transactions (
-          id, shift_id, type, category, amount, reason, booking_reference, receipt_ref, performed_by, performed_at, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          id, shift_id, type, category, amount, reason, booking_reference, receipt_ref, performed_by, performed_at, idempotency_key, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         ON CONFLICT (id) DO UPDATE SET
           amount = EXCLUDED.amount,
           reason = EXCLUDED.reason,
@@ -1982,6 +2059,7 @@ export async function syncCashTransactionToSupabase(tx: CashTransaction): Promis
           tx.receipt_ref || null,
           tx.performed_by,
           tx.performed_at,
+          tx.idempotency_key || null,
           tx.performed_at,
         ]
       );
@@ -2236,23 +2314,16 @@ export async function syncStaffAttendanceToSupabase(attendance: StaffAttendance)
     }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[SUPABASE ATTENDANCE SYNC WARN] (${attendance.id}):`, msg);
-    if (
-      msg.includes('MANAGER_DUTY_COLLISION') ||
-      msg.includes('idx_single_active_duty_manager') ||
-      msg.includes('Duty Manager') ||
-      msg.includes('clock')
-    ) {
-      throw err;
-    }
+    console.error(`[SUPABASE ATTENDANCE SYNC ERROR] (${attendance.id}):`, msg);
+    throw err;
   }
 }
 
-export async function loadStaffAttendanceFromSupabase(): Promise<StaffAttendance[]> {
-  if (typeof window !== 'undefined') return [];
+export async function loadStaffAttendanceFromSupabase(): Promise<StaffAttendance[] | null> {
+  if (typeof window !== 'undefined') return null;
 
   const db = getSupabasePgPool();
-  if (!db) return [];
+  if (!db) return null;
 
   try {
     const client = await db.connect();
@@ -2284,7 +2355,7 @@ export async function loadStaffAttendanceFromSupabase(): Promise<StaffAttendance
     }
   } catch (err: unknown) {
     console.warn('[SUPABASE LOAD ATTENDANCE WARN]', err instanceof Error ? err.message : String(err));
-    return [];
+    return null;
   }
 }
 
@@ -3390,30 +3461,62 @@ export async function loadGuestsFromSupabase(): Promise<Guest[]> {
  * ==============================================================================
  */
 
+export function computeNextRunAtIST(executionTime = '00:00'): Date {
+  const [hhRaw, mmRaw] = String(executionTime || '00:00').split(':');
+  const hh = Math.min(23, Math.max(0, Number(hhRaw) || 0));
+  const mm = Math.min(59, Math.max(0, Number(mmRaw) || 0));
+
+  const now = new Date();
+  const istToday = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+
+  const hhStr = String(hh).padStart(2, '0');
+  const mmStr = String(mm).padStart(2, '0');
+  let candidate = new Date(`${istToday}T${hhStr}:${mmStr}:00+05:30`);
+  if (isNaN(candidate.getTime())) {
+    candidate = new Date(now.getTime() + 86400000);
+  }
+  if (candidate.getTime() <= now.getTime()) {
+    candidate = new Date(candidate.getTime() + 86400000);
+  }
+  return candidate;
+}
+
 export async function syncNightAuditConfigToSupabase(config: NightAuditConfig): Promise<void> {
   const db = getSupabasePgPool();
   if (!db) return;
   const client = await db.connect();
   try {
+    const execTime = config.execution_time || '00:00';
+    const nextRun = config.enabled ? computeNextRunAtIST(execTime) : null;
+
     // 1. Upsert settings
     await client.query(`
-      INSERT INTO night_audit_settings (id, hotel_id, enabled, execution_time, timezone, email_enabled, whatsapp_enabled, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+      INSERT INTO night_audit_settings (id, hotel_id, enabled, execution_time, timezone, email_enabled, whatsapp_enabled, next_run_at, updated_by, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
       ON CONFLICT (id) DO UPDATE SET
         enabled = EXCLUDED.enabled,
         execution_time = EXCLUDED.execution_time,
         timezone = EXCLUDED.timezone,
         email_enabled = EXCLUDED.email_enabled,
         whatsapp_enabled = EXCLUDED.whatsapp_enabled,
+        next_run_at = EXCLUDED.next_run_at,
+        updated_by = COALESCE(EXCLUDED.updated_by, night_audit_settings.updated_by),
         updated_at = NOW();
     `, [
       'stg-audit-settings',
       'sri-tayi-grand',
       Boolean(config.enabled),
-      config.execution_time || '00:00',
+      execTime,
       config.timezone || 'Asia/Kolkata',
       Boolean(config.email_enabled),
-      Boolean(config.whatsapp_enabled)
+      Boolean(config.whatsapp_enabled),
+      nextRun,
+      config.updated_by || 'Authorized Staff'
     ]);
 
     // 2. Upsert recipients and clean up removed ones
@@ -3548,7 +3651,15 @@ export async function loadNightAuditConfigFromSupabase(): Promise<NightAuditConf
       timezone: s.timezone,
       email_enabled: s.email_enabled,
       whatsapp_enabled: s.whatsapp_enabled,
-      recipients
+      recipients,
+      last_run_at: s.last_run_at ? new Date(s.last_run_at).toISOString() : null,
+      last_success_at: s.last_success_at ? new Date(s.last_success_at).toISOString() : null,
+      last_failed_at: s.last_failed_at ? new Date(s.last_failed_at).toISOString() : null,
+      last_error: s.last_error || null,
+      last_status: s.last_status || null,
+      next_run_at: s.next_run_at ? new Date(s.next_run_at).toISOString() : null,
+      updated_at: s.updated_at ? new Date(s.updated_at).toISOString() : null,
+      updated_by: s.updated_by || null,
     };
   } catch (err: any) {
     console.warn('[SUPABASE LOAD NIGHT AUDIT CONFIG WARN]', err.message);
@@ -3743,6 +3854,34 @@ export async function updateDailyAuditRunInSupabase(
     if (fields.length > 0) {
       values.push(runId);
       await client.query(`UPDATE daily_audit_runs SET ${fields.join(', ')} WHERE id = $${idx};`, values);
+    }
+
+    if (updates.status !== undefined) {
+      const nextSettingsStatus =
+        updates.status === 'completed'
+          ? 'completed'
+          : updates.status === 'failed'
+          ? 'failed'
+          : updates.status === 'in_progress'
+          ? 'in_progress'
+          : updates.status;
+
+      const sRow = await client.query(`SELECT execution_time, enabled FROM night_audit_settings WHERE id = 'stg-audit-settings' LIMIT 1;`);
+      const execTime = sRow.rows[0]?.execution_time || '00:00';
+      const isEnabled = sRow.rows[0]?.enabled !== false;
+      const nextRunAt = isEnabled ? computeNextRunAtIST(execTime) : null;
+
+      await client.query(
+        `UPDATE night_audit_settings
+         SET last_status = $1,
+             last_success_at = CASE WHEN $1 = 'completed' THEN NOW() ELSE last_success_at END,
+             last_failed_at = CASE WHEN $1 = 'failed' THEN NOW() ELSE last_failed_at END,
+             last_error = CASE WHEN $1 = 'completed' THEN NULL WHEN $1 = 'failed' THEN $2 ELSE last_error END,
+             next_run_at = COALESCE($3, next_run_at),
+             updated_at = NOW()
+         WHERE id = 'stg-audit-settings';`,
+        [nextSettingsStatus, updates.error_log || null, nextRunAt]
+      );
     }
   } catch (err: any) {
     console.warn('[SUPABASE UPDATE DAILY AUDIT RUN WARN]', err.message);

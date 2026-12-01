@@ -22,11 +22,12 @@ import {
   Sparkles,
   LogOut,
   User,
+  ShieldAlert,
 } from 'lucide-react';
 import { useRealtimeSync } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { getAdminHeaders, authStorage } from '@/lib/auth-storage';
-import { CashShift, StaffAttendance } from '@/types';
+import { CashShift, CashTransaction, StaffAttendance } from '@/types';
 
 interface DenominationCounts {
   c2000: number;
@@ -42,20 +43,6 @@ interface DenominationCounts {
   coins: number;
 }
 
-const DEFAULT_DENOMINATIONS: DenominationCounts = {
-  c2000: 0,
-  c500: 6,
-  c200: 5,
-  c100: 8,
-  c50: 4,
-  c20: 0,
-  c10: 0,
-  c5: 0,
-  c2: 0,
-  c1: 0,
-  coins: 0,
-};
-
 const EMPTY_DENOMINATIONS: DenominationCounts = {
   c2000: 0,
   c500: 0,
@@ -69,6 +56,13 @@ const EMPTY_DENOMINATIONS: DenominationCounts = {
   c1: 0,
   coins: 0,
 };
+
+function createClientIdempotencyKey(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function calculateDenominationTotal(d: DenominationCounts): number {
   return (
@@ -98,6 +92,7 @@ export function UnifiedShiftControl({
   // State
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [hasActiveShift, setHasActiveShift] = useState(false);
   const [activeShift, setActiveShift] = useState<CashShift | null>(null);
   const [activeAttendance, setActiveAttendance] = useState<StaffAttendance | null>(null);
@@ -106,29 +101,81 @@ export function UnifiedShiftControl({
   const [totalCashIn, setTotalCashIn] = useState<number>(0);
   const [totalCashOut, setTotalCashOut] = useState<number>(0);
   const [expectedClosingCash, setExpectedClosingCash] = useState<number>(0);
+  const [recentTransactions, setRecentTransactions] = useState<CashTransaction[]>([]);
   const [eligibleManagers, setEligibleManagers] = useState<Array<{ id: string; full_name: string; email: string; role: string }>>([]);
 
   // Modals
   const [isStartModalOpen, setIsStartModalOpen] = useState(false);
   const [isEndModalOpen, setIsEndModalOpen] = useState(false);
   const [isHandoverReceiptOpen, setIsHandoverReceiptOpen] = useState(false);
+  const [isEmergencyModalOpen, setIsEmergencyModalOpen] = useState(false);
+  const [isCorrectionModalOpen, setIsCorrectionModalOpen] = useState(false);
   const [lastClosedReport, setLastClosedReport] = useState<any>(null);
 
-  // Form states - Start Shift
+  // Form states - Start Shift (dynamic zero-initialized; never hardcoded)
   const [selectedManagerId, setSelectedManagerId] = useState('');
   const [shiftType, setShiftType] = useState<'morning' | 'evening' | 'night' | 'general'>('morning');
   const [startNotes, setStartNotes] = useState('');
-  const [startDenominations, setStartDenominations] = useState<DenominationCounts>(DEFAULT_DENOMINATIONS);
+  const [startDenominations, setStartDenominations] = useState<DenominationCounts>({ ...EMPTY_DENOMINATIONS });
   const [startConfirmed, setStartConfirmed] = useState(false);
+  const [startIdempotencyKey, setStartIdempotencyKey] = useState(() => createClientIdempotencyKey('start-shift'));
 
   // Form states - End Shift
-  const [endDenominations, setEndDenominations] = useState<DenominationCounts>(EMPTY_DENOMINATIONS);
+  const [endDenominations, setEndDenominations] = useState<DenominationCounts>({ ...EMPTY_DENOMINATIONS });
   const [handoverNotes, setHandoverNotes] = useState('');
   const [discrepancyReason, setDiscrepancyReason] = useState('');
   const [endConfirmed, setEndConfirmed] = useState(false);
+  const [endIdempotencyKey, setEndIdempotencyKey] = useState(() => createClientIdempotencyKey('end-shift'));
+
+  // Form states - Super Admin Emergency Handover & Shift Correction
+  const [emergencyDenominations, setEmergencyDenominations] = useState<DenominationCounts>({ ...EMPTY_DENOMINATIONS });
+  const [emergencyReason, setEmergencyReason] = useState('');
+  const [incomingManagerId, setIncomingManagerId] = useState('');
+  const [emergencyConfirmed, setEmergencyConfirmed] = useState(false);
+  const [correctionType, setCorrectionType] = useState<'cash_in' | 'cash_out'>('cash_in');
+  const [correctionAmount, setCorrectionAmount] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [correctionIdempotencyKey, setCorrectionIdempotencyKey] = useState(() => createClientIdempotencyKey('corr'));
 
   // Notification feedback
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  useEffect(() => {
+    setIsSuperAdmin((authStorage.getRole() || '').toLowerCase() === 'super admin');
+  }, []);
+
+  const openStartShiftModal = useCallback(() => {
+    setStartDenominations({ ...EMPTY_DENOMINATIONS });
+    setStartNotes('');
+    setStartConfirmed(false);
+    setStartIdempotencyKey(createClientIdempotencyKey('start-shift'));
+    setIsStartModalOpen(true);
+  }, []);
+
+  const openEndShiftModal = useCallback(() => {
+    setEndDenominations({ ...EMPTY_DENOMINATIONS });
+    setHandoverNotes('');
+    setDiscrepancyReason('');
+    setEndConfirmed(false);
+    setEndIdempotencyKey(createClientIdempotencyKey('end-shift'));
+    setIsEndModalOpen(true);
+  }, []);
+
+  const openEmergencyModal = useCallback(() => {
+    setEmergencyDenominations({ ...EMPTY_DENOMINATIONS });
+    setEmergencyReason('');
+    setIncomingManagerId('');
+    setEmergencyConfirmed(false);
+    setIsEmergencyModalOpen(true);
+  }, []);
+
+  const openCorrectionModal = useCallback(() => {
+    setCorrectionType('cash_in');
+    setCorrectionAmount('');
+    setCorrectionReason('');
+    setCorrectionIdempotencyKey(createClientIdempotencyKey('corr'));
+    setIsCorrectionModalOpen(true);
+  }, []);
 
   const showNotification = useCallback((type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
@@ -155,10 +202,29 @@ export function UnifiedShiftControl({
           setTotalCashIn(data.totalCashIn || 0);
           setTotalCashOut(data.totalCashOut || 0);
           setExpectedClosingCash(data.expectedClosingCash || 0);
+          setRecentTransactions(Array.isArray(data.recentTransactions) ? data.recentTransactions : []);
           setEligibleManagers(data.eligibleManagers || []);
 
-          if (data.eligibleManagers && data.eligibleManagers.length > 0 && !selectedManagerId) {
-            setSelectedManagerId(data.eligibleManagers[0].id);
+          if (data.eligibleManagers && data.eligibleManagers.length > 0) {
+            const roleLower = (authStorage.getRole() || '').toLowerCase();
+            const isAdminUser = roleLower === 'super admin';
+            setSelectedManagerId((prev) => {
+              const userEmail = (authStorage.getUserEmail() || '').toLowerCase();
+              const userName = (authStorage.getUserName() || '').toLowerCase();
+              const loggedInMatch = data.eligibleManagers.find(
+                (m: any) =>
+                  (userEmail && m.email.toLowerCase() === userEmail) ||
+                  (userName && m.full_name.toLowerCase().includes(userName))
+              );
+              // Hotel Managers always lock to their own profile; Super Admin can choose
+              if (!isAdminUser && loggedInMatch) return loggedInMatch.id;
+              if (prev && data.eligibleManagers.some((m: any) => m.id === prev)) return prev;
+              if (data.activeAttendance?.staff_id) {
+                const activeMatch = data.eligibleManagers.find((m: any) => m.id === data.activeAttendance.staff_id);
+                if (activeMatch) return activeMatch.id;
+              }
+              return loggedInMatch?.id || data.eligibleManagers[0].id;
+            });
           }
         }
       }
@@ -167,7 +233,7 @@ export function UnifiedShiftControl({
     } finally {
       setLoading(false);
     }
-  }, [selectedManagerId]);
+  }, []);
 
   useEffect(() => {
     fetchShiftState();
@@ -181,6 +247,7 @@ export function UnifiedShiftControl({
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'manager_clocked_in' ||
         event.eventType === 'manager_clocked_out' ||
+        event.eventType === 'attendance_recorded' ||
         event.eventType === 'cash_transaction_created' ||
         event.eventType === 'shift_lifecycle_changed'
       ) {
@@ -193,7 +260,9 @@ export function UnifiedShiftControl({
   // Calculate live denomination totals
   const calculatedStartFloat = useMemo(() => calculateDenominationTotal(startDenominations), [startDenominations]);
   const calculatedClosingCash = useMemo(() => calculateDenominationTotal(endDenominations), [endDenominations]);
+  const calculatedEmergencyCash = useMemo(() => calculateDenominationTotal(emergencyDenominations), [emergencyDenominations]);
   const liveDiscrepancy = useMemo(() => calculatedClosingCash - expectedClosingCash, [calculatedClosingCash, expectedClosingCash]);
+  const emergencyDiscrepancy = useMemo(() => calculatedEmergencyCash - expectedClosingCash, [calculatedEmergencyCash, expectedClosingCash]);
 
   // Handle Start Shift Submit
   const handleStartShift = async (e: React.FormEvent) => {
@@ -213,7 +282,7 @@ export function UnifiedShiftControl({
       setSubmitting(true);
       const res = await fetch('/api/admin/shifts/unified', {
         method: 'POST',
-        headers: getAdminHeaders(),
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           action: 'start_shift',
           managerId: selectedManagerId,
@@ -222,6 +291,8 @@ export function UnifiedShiftControl({
           openingDenominations: startDenominations,
           shiftType,
           notes: startNotes,
+          physicalConfirmed: startConfirmed,
+          idempotencyKey: startIdempotencyKey,
         }),
       });
 
@@ -234,6 +305,8 @@ export function UnifiedShiftControl({
       setIsStartModalOpen(false);
       setStartNotes('');
       setStartConfirmed(false);
+      setStartDenominations({ ...EMPTY_DENOMINATIONS });
+      setStartIdempotencyKey(createClientIdempotencyKey('start-shift'));
       await fetchShiftState();
       if (onShiftStateChange) onShiftStateChange();
     } catch (err: any) {
@@ -263,7 +336,7 @@ export function UnifiedShiftControl({
       setSubmitting(true);
       const res = await fetch('/api/admin/shifts/unified', {
         method: 'POST',
-        headers: getAdminHeaders(),
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           action: 'end_shift',
           shiftId: activeShift.id,
@@ -271,6 +344,8 @@ export function UnifiedShiftControl({
           closingDenominations: endDenominations,
           handoverNotes,
           discrepancyReason,
+          physicalConfirmed: endConfirmed,
+          idempotencyKey: endIdempotencyKey,
         }),
       });
 
@@ -294,11 +369,110 @@ export function UnifiedShiftControl({
       setHandoverNotes('');
       setDiscrepancyReason('');
       setEndConfirmed(false);
-      setEndDenominations(EMPTY_DENOMINATIONS);
+      setEndDenominations({ ...EMPTY_DENOMINATIONS });
+      setEndIdempotencyKey(createClientIdempotencyKey('end-shift'));
       await fetchShiftState();
       if (onShiftStateChange) onShiftStateChange();
     } catch (err: any) {
       showNotification('error', err?.message || 'Error executing End Shift.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Handle Super Admin Emergency Handover
+  const handleEmergencyHandover = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !activeShift) return;
+    if (!emergencyReason.trim()) {
+      showNotification('error', 'Emergency handover reason is mandatory.');
+      return;
+    }
+    if (!emergencyConfirmed) {
+      showNotification('error', 'Please confirm Super Admin emergency handover audit verification.');
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      const res = await fetch('/api/admin/shifts/unified', {
+        method: 'POST',
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'emergency_handover',
+          shiftId: activeShift.id,
+          closingCashCounted: calculatedEmergencyCash,
+          closingDenominations: emergencyDenominations,
+          emergencyReason: emergencyReason.trim(),
+          incomingManagerId: incomingManagerId || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Emergency handover failed.');
+      }
+
+      showNotification('success', data.message || 'Emergency handover executed!');
+      setIsEmergencyModalOpen(false);
+      setLastClosedReport({
+        shift: data.shift,
+        attendance: data.attendance,
+        financials: data.financials,
+        closingDenominations: emergencyDenominations,
+        handoverNotes: `SUPER ADMIN EMERGENCY HANDOVER: ${emergencyReason.trim()}`,
+        discrepancyReason: emergencyDiscrepancy !== 0 ? emergencyReason.trim() : '',
+      });
+      setIsHandoverReceiptOpen(true);
+      await fetchShiftState();
+      if (onShiftStateChange) onShiftStateChange();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Error during emergency handover.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Handle Super Admin Audited Shift Drawer Adjustment
+  const handleShiftCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !activeShift) return;
+    const amt = Number(correctionAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showNotification('error', 'Adjustment amount must be greater than ₹0.');
+      return;
+    }
+    if (!correctionReason.trim()) {
+      showNotification('error', 'Written audit reason is required for Super Admin drawer adjustment.');
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      const res = await fetch('/api/admin/shifts/unified', {
+        method: 'POST',
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'authorize_correction',
+          shiftId: activeShift.id,
+          adjustmentType: correctionType,
+          amount: amt,
+          reason: correctionReason.trim(),
+          idempotencyKey: correctionIdempotencyKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to record shift drawer adjustment.');
+      }
+      showNotification('success', data.message || 'Audit adjustment recorded.');
+      setIsCorrectionModalOpen(false);
+      setCorrectionAmount('');
+      setCorrectionReason('');
+      setCorrectionIdempotencyKey(createClientIdempotencyKey('corr'));
+      await fetchShiftState();
+      if (onShiftStateChange) onShiftStateChange();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Error applying drawer adjustment.');
     } finally {
       setSubmitting(false);
     }
@@ -342,7 +516,7 @@ export function UnifiedShiftControl({
               <span className="text-emerald-700 font-mono hidden md:inline">({formatCurrency(currentBalance)})</span>
               <button
                 type="button"
-                onClick={() => setIsEndModalOpen(true)}
+                onClick={openEndShiftModal}
                 className="ml-0.5 sm:ml-1 px-1.5 sm:px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] sm:text-[11px] font-medium transition-all shadow-xs cursor-pointer shrink-0"
               >
                 End
@@ -351,7 +525,7 @@ export function UnifiedShiftControl({
           ) : (
             <button
               type="button"
-              onClick={() => setIsStartModalOpen(true)}
+              onClick={openStartShiftModal}
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Unlock className="w-3.5 h-3.5 shrink-0" />
@@ -428,20 +602,42 @@ export function UnifiedShiftControl({
             )}
 
             {/* Right: Primary Action Button */}
-            <div className="flex items-center gap-2 self-end lg:self-center shrink-0">
+            <div className="flex flex-wrap items-center gap-2 self-end lg:self-center shrink-0">
               {hasActiveShift ? (
-                <button
-                  type="button"
-                  onClick={() => setIsEndModalOpen(true)}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs sm:text-sm font-semibold shadow-xs active:scale-95 transition-all cursor-pointer"
-                >
-                  <Lock className="w-4 h-4" />
-                  <span>End Shift & Reconcile</span>
-                </button>
+                <>
+                  {isSuperAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={openCorrectionModal}
+                        className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold shadow-2xs active:scale-95 transition-all cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>Adjust</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openEmergencyModal}
+                        className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-amber-300 text-xs font-semibold shadow-xs active:scale-95 transition-all cursor-pointer"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        <span>Emergency Handover</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openEndShiftModal}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs sm:text-sm font-semibold shadow-xs active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>End Shift & Reconcile</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setIsStartModalOpen(true)}
+                  onClick={openStartShiftModal}
                   className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] text-xs sm:text-sm font-semibold shadow-xs active:scale-95 transition-all cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 text-amber-400" />
@@ -480,6 +676,33 @@ export function UnifiedShiftControl({
             </div>
 
             <form onSubmit={handleStartShift} className="mt-4 space-y-4">
+              {activeAttendance && (
+                <div
+                  className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                    activeAttendance.staff_id === selectedManagerId
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    {activeAttendance.staff_id === selectedManagerId ? (
+                      <span>
+                        <strong>{activeAttendance.staff_name}</strong> is already clocked in since{' '}
+                        {activeAttendance.clock_in
+                          ? new Date(activeAttendance.clock_in).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+                          : '—'}
+                        . Starting this shift will link to your active attendance session and open the cash drawer.
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>{activeAttendance.staff_name}</strong> is currently clocked in on duty ({activeAttendance.date}). They must clock out before another manager can start a shift.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Step 1: Manager Selection & Shift Type */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -489,8 +712,9 @@ export function UnifiedShiftControl({
                   <select
                     value={selectedManagerId}
                     onChange={(e) => setSelectedManagerId(e.target.value)}
+                    disabled={!isSuperAdmin}
                     required
-                    className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-[#E6D9C5] text-[#2A1D13] font-medium focus:ring-1 focus:ring-[#8D672F] outline-none"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-[#E6D9C5] text-[#2A1D13] font-medium focus:ring-1 focus:ring-[#8D672F] outline-none disabled:bg-[#F3ECE1] disabled:cursor-not-allowed"
                   >
                     {eligibleManagers.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -498,6 +722,9 @@ export function UnifiedShiftControl({
                       </option>
                     ))}
                   </select>
+                  {!isSuperAdmin && (
+                    <p className="text-[10px] text-[#786A5B] mt-1">Locked to your authenticated Duty Manager identity.</p>
+                  )}
                 </div>
 
                 <div>
@@ -671,7 +898,12 @@ export function UnifiedShiftControl({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || !startConfirmed || calculatedStartFloat < 0}
+                  disabled={
+                    submitting ||
+                    !startConfirmed ||
+                    calculatedStartFloat < 0 ||
+                    Boolean(activeAttendance && activeAttendance.staff_id !== selectedManagerId)
+                  }
                   className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-[#EAD8B8] bg-[#2A1D13] hover:bg-[#3D2B1D] disabled:opacity-50 rounded-xl shadow-xs transition-all cursor-pointer"
                 >
                   {submitting ? (
@@ -741,6 +973,32 @@ export function UnifiedShiftControl({
                   <span className="font-bold text-[#8D672F] text-sm">{formatCurrency(expectedClosingCash)}</span>
                 </div>
               </div>
+
+              {recentTransactions.length > 0 && (
+                <div className="border border-[#E6D9C5] rounded-xl p-3 bg-white">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-bold text-[#2A1D13] uppercase tracking-wide">
+                      Shift Cash Drawer Ledger ({recentTransactions.length} entries)
+                    </span>
+                    <span className="text-[10px] text-[#786A5B]">Cash-only movements</span>
+                  </div>
+                  <div className="max-h-28 overflow-y-auto divide-y divide-[#F0E8DA] text-[11px]">
+                    {recentTransactions.slice(0, 8).map((tx) => (
+                      <div key={tx.id} className="py-1 flex items-center justify-between gap-2">
+                        <span className="truncate text-[#2A1D13]">{tx.reason}</span>
+                        <span
+                          className={`font-mono font-semibold shrink-0 ${
+                            tx.type === 'cash_in' ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {tx.type === 'cash_in' ? '+' : '-'}
+                          {formatCurrency(tx.amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Step 2: Physical Denomination Count Form */}
               <div className="border border-[#E6D9C5] rounded-xl p-3.5 bg-white">
@@ -1083,6 +1341,231 @@ export function UnifiedShiftControl({
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: SUPER ADMIN EMERGENCY HANDOVER */}
+      {isEmergencyModalOpen && isSuperAdmin && activeShift && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-[#FAF8F5] border border-amber-300 rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#2A1D13] text-amber-300 flex items-center justify-center">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-serif font-bold text-[#2A1D13]">
+                    Super Admin Emergency Handover
+                  </h3>
+                  <p className="text-xs text-[#786A5B]">
+                    Force-close Shift #{activeShift.shift_number} ({activeShift.cashier_name}) with full audit log
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEmergencyModalOpen(false)}
+                className="p-1 rounded-lg text-[#786A5B] hover:bg-[#E6D9C5]/50 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEmergencyHandover} className="mt-4 space-y-4">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
+                Expected closing cash in drawer: <strong className="font-mono">{formatCurrency(expectedClosingCash)}</strong>.
+                Live discrepancy based on counted cash:{' '}
+                <strong className={`font-mono ${emergencyDiscrepancy === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {emergencyDiscrepancy > 0 ? `+${formatCurrency(emergencyDiscrepancy)}` : formatCurrency(emergencyDiscrepancy)}
+                </strong>
+              </div>
+
+              <div className="border border-[#E6D9C5] rounded-xl p-3.5 bg-white">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold text-[#2A1D13] uppercase tracking-wide">
+                    Verified Closing Cash Count
+                  </span>
+                  <span className="text-xs font-mono font-bold text-[#8D672F]">
+                    Total: {formatCurrency(calculatedEmergencyCash)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  {(
+                    [
+                      ['c500', '₹500 Notes'],
+                      ['c200', '₹200 Notes'],
+                      ['c100', '₹100 Notes'],
+                      ['c50', '₹50 Notes'],
+                      ['c20', '₹20 Notes'],
+                      ['c10', '₹10 Notes'],
+                      ['coins', '₹5/₹2/₹1 Coins'],
+                      ['c2000', '₹2000 Notes'],
+                    ] as Array<[keyof DenominationCounts, string]>
+                  ).map(([key, label]) => (
+                    <div key={key}>
+                      <label className="block text-[10px] text-[#786A5B] font-mono">{label}</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={emergencyDenominations[key]}
+                        onChange={(e) =>
+                          setEmergencyDenominations({
+                            ...emergencyDenominations,
+                            [key]: Math.max(0, parseInt(e.target.value, 10) || 0),
+                          })
+                        }
+                        className="w-full px-2 py-1 border border-[#E6D9C5] rounded-lg text-center font-mono font-bold"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#2A1D13] mb-1">
+                  Incoming Replacement Manager (Optional)
+                </label>
+                <select
+                  value={incomingManagerId}
+                  onChange={(e) => setIncomingManagerId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-[#E6D9C5] text-[#2A1D13] font-medium outline-none"
+                >
+                  <option value="">Leave drawer closed until next manager starts shift</option>
+                  {eligibleManagers
+                    .filter((m) => m.id !== activeShift.cashier_id)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.full_name} ({m.role})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#2A1D13] mb-1">
+                  Mandatory Emergency Audit Reason <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={emergencyReason}
+                  onChange={(e) => setEmergencyReason(e.target.value)}
+                  placeholder="e.g., Duty manager departed unexpectedly for medical emergency; drawer verified by Super Admin."
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-amber-300 text-[#2A1D13] outline-none"
+                />
+              </div>
+
+              <div className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF8F5] border border-[#E6D9C5]">
+                <input
+                  type="checkbox"
+                  id="confirmEmergencyHandover"
+                  checked={emergencyConfirmed}
+                  onChange={(e) => setEmergencyConfirmed(e.target.checked)}
+                  className="mt-0.5 rounded border-[#E6D9C5] text-[#8D672F] cursor-pointer"
+                />
+                <label htmlFor="confirmEmergencyHandover" className="text-xs text-[#2A1D13] font-medium cursor-pointer">
+                  I authorize this Super Admin emergency handover, drawer closure, and manager clock-out.
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E6D9C5]">
+                <button
+                  type="button"
+                  onClick={() => setIsEmergencyModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-[#786A5B] hover:bg-[#E6D9C5]/40 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !emergencyConfirmed || !emergencyReason.trim()}
+                  className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-amber-200 bg-[#2A1D13] hover:bg-[#3D2B1D] disabled:opacity-50 rounded-xl shadow-xs cursor-pointer"
+                >
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>{submitting ? 'Executing Handover...' : 'Execute Emergency Handover'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: SUPER ADMIN AUDITED DRAWER ADJUSTMENT */}
+      {isCorrectionModalOpen && isSuperAdmin && activeShift && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-[#8D672F]" />
+                <h3 className="text-base font-serif font-bold text-[#2A1D13]">
+                  Super Admin Drawer Adjustment
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCorrectionModalOpen(false)}
+                className="p-1 rounded-lg text-[#786A5B] hover:bg-[#E6D9C5]/50 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleShiftCorrection} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#2A1D13] mb-1">Adjustment Type</label>
+                <select
+                  value={correctionType}
+                  onChange={(e) => setCorrectionType(e.target.value as 'cash_in' | 'cash_out')}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-[#E6D9C5] text-[#2A1D13]"
+                >
+                  <option value="cash_in">Cash In (+ Add to Drawer)</option>
+                  <option value="cash_out">Cash Out (- Deduct from Drawer)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#2A1D13] mb-1">Amount (₹)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={correctionAmount}
+                  onChange={(e) => setCorrectionAmount(e.target.value)}
+                  placeholder="Enter amount in ₹"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-[#E6D9C5] font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#2A1D13] mb-1">
+                  Mandatory Audit Reason <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={correctionReason}
+                  onChange={(e) => setCorrectionReason(e.target.value)}
+                  placeholder="Specify why this drawer balance adjustment is authorized..."
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-white border border-[#E6D9C5]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E6D9C5]">
+                <button
+                  type="button"
+                  onClick={() => setIsCorrectionModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-[#786A5B] hover:bg-[#E6D9C5]/40 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-4 py-2 text-xs font-semibold bg-[#2A1D13] text-[#EAD8B8] rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {submitting ? 'Recording...' : 'Authorize Adjustment'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
