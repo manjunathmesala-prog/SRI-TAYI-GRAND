@@ -43,6 +43,7 @@ import {
   ArrowRightLeft,
   CalendarPlus,
   Pencil,
+  MoreVertical,
 } from 'lucide-react';
 import TayiBrandIcon from '@/components/anantha/TayiBrandIcon';
 const LotusBrandIcon = TayiBrandIcon;
@@ -137,6 +138,7 @@ export default function BookingsAdminPage() {
 
   // Full Folio / Details inspection modal
   const [selectedRes, setSelectedRes] = useState<Booking | null>(null);
+  const [actionMenuBooking, setActionMenuBooking] = useState<Booking | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [resPayments, setResPayments] = useState<any[]>([]);
   const [loadingResPayments, setLoadingResPayments] = useState(false);
@@ -256,6 +258,7 @@ export default function BookingsAdminPage() {
         setCancelCheckoutTarget(null);
         setChargeTarget(null);
         setSelectedRes(null);
+        setActionMenuBooking(null);
         setEditOtaTarget(null);
         setRfidAuditBooking(null);
         setFolioModalBooking(null);
@@ -455,6 +458,143 @@ export default function BookingsAdminPage() {
               : 'SETTLEMENT PENDING'}
           </span>
         )}
+      </div>
+    );
+  };
+
+  const openCheckInModal = (r: Booking) => {
+    setCheckInTarget(r);
+    const allRooms =
+      r.assigned_room_numbers && r.assigned_room_numbers.length > 0
+        ? r.assigned_room_numbers
+        : r.assigned_room_number
+        ? [r.assigned_room_number]
+        : [];
+    const pendingRooms: string[] =
+      r.booking_rooms && r.booking_rooms.length > 0
+        ? (r.booking_rooms
+            .filter((bm) => bm.status !== 'checked_in' && bm.status !== 'checked_out')
+            .map((bm) => bm.room_number || '')
+            .filter(Boolean) as string[])
+        : allRooms;
+    setCheckInSelectedRooms(pendingRooms.length > 0 ? pendingRooms : allRooms);
+    setSelectedRoomNumber(pendingRooms[0] || allRooms[0] || '');
+    setCheckInIdType(r.id_proof_type || 'aadhaar');
+    setCheckInIdNumber(r.id_proof_number || '');
+  };
+
+  const openCheckOutModal = (r: Booking, balance: number) => {
+    setCheckOutTarget(r);
+    setSettlementAmount(balance.toString());
+    const activeRooms: string[] =
+      r.booking_rooms && r.booking_rooms.length > 0
+        ? (r.booking_rooms
+            .filter((bm) => bm.status !== 'checked_out')
+            .map((bm) => bm.room_number || '')
+            .filter(Boolean) as string[])
+        : r.assigned_room_numbers && r.assigned_room_numbers.length > 0
+        ? r.assigned_room_numbers
+        : r.assigned_room_number
+        ? [r.assigned_room_number]
+        : [];
+    setCheckOutSelectedRooms(activeRooms);
+  };
+
+  const renderRowActions = (r: Booking, balance: number, layout: 'mobile' | 'desktop') => {
+    const isCheckedIn = r.status === 'checked_in';
+    const isConfirmed = r.status === 'confirmed';
+    const isInHouse =
+      isCheckedIn || r.status === 'partially_checked_in' || r.status === 'partially_checked_out';
+    const btnPad = layout === 'mobile' ? 'py-2 px-3 min-h-[40px] text-xs' : 'px-2.5 py-1.5 text-[11px]';
+
+    return (
+      <div
+        className={`flex items-center ${
+          layout === 'mobile' ? 'flex-wrap gap-2 pt-1 border-t border-[#E6D9C5]/50' : 'justify-end space-x-1.5'
+        }`}
+      >
+        {/* Confirmed / Arrival: Check In + Details */}
+        {(isConfirmed || r.status === 'partially_checked_in') && (
+          <button
+            type="button"
+            onClick={() => openCheckInModal(r)}
+            className={`${layout === 'mobile' ? 'flex-1 justify-center' : ''} ${btnPad} rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center space-x-1 shadow-sm cursor-pointer`}
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>{r.status === 'partially_checked_in' ? 'Check In Remaining' : 'Check In'}</span>
+          </button>
+        )}
+
+        {/* In-House: Check Out + Folio */}
+        {isInHouse && (
+          <>
+            <button
+              type="button"
+              onClick={() => setFolioModalBooking(r)}
+              className={`${btnPad} rounded-xl bg-[#382216] hover:bg-[#25150F] text-[#D8AD56] font-bold flex items-center space-x-1 shadow-xs cursor-pointer`}
+              title="Open Guest Folio, Add Incidentals, Extend Stay & Settle"
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              <span>Folio</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCheckOutModal(r, balance)}
+              className={`${layout === 'mobile' ? 'flex-1 justify-center' : ''} ${btnPad} rounded-xl bg-[#21180F] hover:bg-black text-[#B18A4A] font-bold flex items-center space-x-1 shadow-sm cursor-pointer`}
+            >
+              <LogOut className="w-3.5 h-3.5 text-white" />
+              <span>Check Out</span>
+            </button>
+          </>
+        )}
+
+        {/* Completed: Invoice + Folio */}
+        {r.status === 'checked_out' && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setPrintInvoiceBooking(r);
+                setPrintInvoiceCharges([]);
+              }}
+              className={`${btnPad} rounded-xl border border-[#D8AD56]/50 bg-white text-[#382216] hover:bg-[#F8F3E9] font-bold flex items-center space-x-1 cursor-pointer`}
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Invoice</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFolioModalBooking(r)}
+              className={`${btnPad} rounded-xl bg-[#382216] hover:bg-[#25150F] text-[#D8AD56] font-bold flex items-center space-x-1 shadow-xs cursor-pointer`}
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              <span>Folio</span>
+            </button>
+          </>
+        )}
+
+        {/* Confirmed or Cancelled: View Details */}
+        {!isInHouse && r.status !== 'checked_out' && (
+          <button
+            type="button"
+            onClick={() => setSelectedRes(r)}
+            className={`${btnPad} rounded-xl border border-[#E6D9C5] bg-white text-[#6D4E21] hover:bg-[#F8F3E9] font-semibold flex items-center space-x-1 cursor-pointer`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Details</span>
+          </button>
+        )}
+
+        {/* Single Clear More Actions Button */}
+        <button
+          type="button"
+          onClick={() => setActionMenuBooking(r)}
+          className={`${layout === 'mobile' ? 'py-2 px-3 min-h-[40px]' : 'px-2 py-1.5'} rounded-xl border border-[#E6D9C5] bg-[#FAF6EE] hover:bg-[#EFE3D6] text-[#33271D] text-xs font-semibold flex items-center space-x-1 cursor-pointer`}
+          title="All actions for this reservation"
+        >
+          <MoreVertical className="w-3.5 h-3.5 text-[#8D672F]" />
+          <span>More</span>
+        </button>
       </div>
     );
   };
@@ -1297,160 +1437,8 @@ export default function BookingsAdminPage() {
                         {renderOtaPaymentBadges(r)}
                       </div>
 
-                      {/* Action Buttons Toolbar for mobile */}
-                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#E6D9C5]/50">
-                        {/* 1. Add Room */}
-                        {isConfirmed && !r.assigned_room_number && (
-                          <button
-                            onClick={() => {
-                              setAssignRoomTarget(r);
-                              setSelectedAssignRoomId('');
-                            }}
-                            className="py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm min-h-[40px] cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add Room</span>
-                          </button>
-                        )}
-
-                        {/* 2. Check In */}
-                        {(isConfirmed || r.status === 'partially_checked_in') && (
-                          <button
-                            onClick={() => {
-                              setCheckInTarget(r);
-                              const allRooms = r.assigned_room_numbers && r.assigned_room_numbers.length > 0
-                                ? r.assigned_room_numbers
-                                : r.assigned_room_number
-                                ? [r.assigned_room_number]
-                                : [];
-                              const pendingRooms: string[] = r.booking_rooms && r.booking_rooms.length > 0
-                                ? (r.booking_rooms
-                                    .filter((bm) => bm.status !== 'checked_in' && bm.status !== 'checked_out')
-                                    .map((bm) => bm.room_number || '')
-                                    .filter(Boolean) as string[])
-                                : allRooms;
-                              setCheckInSelectedRooms(pendingRooms.length > 0 ? pendingRooms : allRooms);
-                              setSelectedRoomNumber(pendingRooms[0] || allRooms[0] || '');
-                              setCheckInIdType(r.id_proof_type || 'aadhaar');
-                              setCheckInIdNumber(r.id_proof_number || '');
-                            }}
-                            className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm min-h-[40px] cursor-pointer"
-                          >
-                            <LogIn className="w-3.5 h-3.5" />
-                            <span>{r.status === 'partially_checked_in' ? 'Check In Remaining' : 'Check In'}</span>
-                          </button>
-                        )}
-
-                        {/* 3. Check Out */}
-                        {(isCheckedIn || r.status === 'partially_checked_in' || r.status === 'partially_checked_out') && (
-                          <>
-                            <button
-                              onClick={() => setChangeRoomTarget(r)}
-                              className="py-2 px-3 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 font-bold text-xs flex items-center justify-center space-x-1.5 min-h-[40px] cursor-pointer shadow-xs"
-                              title="Change room due to AC, plumbing, or technical dissatisfaction"
-                            >
-                              <ArrowRightLeft className="w-3.5 h-3.5 text-sky-700" />
-                              <span>Change Room</span>
-                            </button>
-                            <button
-                              onClick={() => setExtendStayBooking(r)}
-                              className="py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs flex items-center justify-center space-x-1.5 min-h-[40px] cursor-pointer shadow-xs"
-                              title="Extend guest stay for 1 or more nights"
-                            >
-                              <CalendarPlus className="w-3.5 h-3.5 text-amber-700" />
-                              <span>Extend Stay</span>
-                            </button>
-                            <button
-                              onClick={() => {
-                                setCheckOutTarget(r);
-                                setSettlementAmount(balance.toString());
-                                const activeRooms: string[] = r.booking_rooms && r.booking_rooms.length > 0
-                                  ? (r.booking_rooms
-                                      .filter((bm) => bm.status !== 'checked_out')
-                                      .map((bm) => bm.room_number || '')
-                                      .filter(Boolean) as string[])
-                                  : (r.assigned_room_numbers && r.assigned_room_numbers.length > 0
-                                    ? r.assigned_room_numbers
-                                    : (r.assigned_room_number ? [r.assigned_room_number] : []));
-                                setCheckOutSelectedRooms(activeRooms);
-                              }}
-                              className="flex-1 py-2 px-3 rounded-xl bg-[#21180F] hover:bg-black text-[#B18A4A] font-bold text-xs flex items-center justify-center space-x-1.5 shadow-sm min-h-[40px] cursor-pointer"
-                            >
-                              <LogOut className="w-3.5 h-3.5 text-white" />
-                              <span>Check Out</span>
-                            </button>
-
-                            <button
-                              onClick={() => setChargeTarget(r)}
-                              className="py-2 px-3 rounded-xl border border-[#E6D9C5] bg-white text-[#8D672F] font-semibold text-xs flex items-center justify-center space-x-1 min-h-[40px] cursor-pointer"
-                            >
-                              <PlusCircle className="w-3.5 h-3.5" />
-                              <span>+ Charge</span>
-                            </button>
-                          </>
-                        )}
-
-                        {/* 4. Cancel Checkout */}
-                        {r.status === 'checked_out' && (
-                          <button
-                            onClick={() => setCancelCheckoutTarget(r)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-[#FAF5EB] hover:bg-[#EFE3D6] text-[#8a6a2a] border border-[#D8AD56]/60 font-bold text-xs flex items-center justify-center space-x-1.5 shadow-xs min-h-[40px] cursor-pointer transition-all"
-                            title="Cancel checkout & restore guest to In-House status"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 text-[#9b7a3e]" />
-                            <span>Cancel Checkout</span>
-                          </button>
-                        )}
-
-                        {/* RFID Door Tap History */}
-                        <button
-                          onClick={() => setRfidAuditBooking(r)}
-                          className="py-2 px-3 rounded-xl bg-[#FAF5EB] border border-[#E2D5BE] text-[#8a6a2a] hover:bg-[#E2D5BE]/60 text-xs font-semibold flex items-center justify-center space-x-1 min-h-[40px] cursor-pointer"
-                          title="Physical Door Lock Tap Forensic Logs"
-                        >
-                          <Key className="w-3.5 h-3.5 text-[#9b7a3e]" />
-                          <span>RFID</span>
-                        </button>
-
-                        {/* Guest Folio & Charges */}
-                        <button
-                          onClick={() => setFolioModalBooking(r)}
-                          className="p-2 rounded-xl bg-[#382216] text-[#D8AD56] hover:bg-[#25150F] flex items-center justify-center min-h-[40px] px-3 text-xs font-bold cursor-pointer shadow-xs"
-                          title="Open Folio, Incidentals & Settle"
-                        >
-                          <Receipt className="w-3.5 h-3.5 mr-1" />
-                          <span>Folio</span>
-                        </button>
-
-                        {/* Print Tax Invoice */}
-                        <button
-                          onClick={() => {
-                            setPrintInvoiceBooking(r);
-                            setPrintInvoiceCharges([]);
-                          }}
-                          className="p-2 rounded-xl border border-[#D8AD56]/40 bg-white text-[#382216] hover:bg-[#F8F3E9] flex items-center justify-center min-h-[40px] px-3 text-xs font-semibold cursor-pointer"
-                          title="Print Official GST Tax Invoice"
-                        >
-                          <Printer className="w-3.5 h-3.5 mr-1" />
-                          <span>Invoice</span>
-                        </button>
-
-                        <button
-                          onClick={() => setSelectedRes(r)}
-                          className="p-2 rounded-xl border border-[#E6D9C5] bg-white text-[#8D672F] hover:bg-[#F8F3E9] flex items-center justify-center min-h-[40px] px-2.5 text-xs font-medium cursor-pointer"
-                          title="Inspect Full Folio"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-
-                        <button
-                          onClick={() => handleDeleteBooking(r.booking_reference, r.guest_name)}
-                          className="p-2 rounded-xl border border-stone-200 bg-white text-stone-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center min-h-[40px] px-2.5 text-xs font-medium cursor-pointer transition-colors"
-                          title="Delete Reservation"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      {/* Consolidated Action Buttons Toolbar */}
+                      {renderRowActions(r, balance, 'mobile')}
                     </div>
                   );
                 })
@@ -1619,162 +1607,7 @@ export default function BookingsAdminPage() {
                             </span>
                           </td>
                           <td className="p-3 text-right">
-                            <div className="flex items-center justify-end space-x-1.5">
-                              {/* 1. Quick Add Room if Confirmed and unassigned */}
-                              {isConfirmed && !r.assigned_room_number && (
-                                <button
-                                  onClick={() => {
-                                    setAssignRoomTarget(r);
-                                    setSelectedAssignRoomId('');
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[11px] flex items-center space-x-1 shadow-sm cursor-pointer"
-                                  title="Add / Assign Physical Room to Reservation"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                  <span>Add Room</span>
-                                </button>
-                              )}
-
-                              {/* 2. Quick Check-In if Confirmed or Partially Checked In */}
-                              {(isConfirmed || r.status === 'partially_checked_in') && (
-                                <button
-                                  onClick={() => {
-                                    setCheckInTarget(r);
-                                    const allRooms = r.assigned_room_numbers && r.assigned_room_numbers.length > 0
-                                      ? r.assigned_room_numbers
-                                      : r.assigned_room_number
-                                      ? [r.assigned_room_number]
-                                      : [];
-                                    const pendingRooms: string[] = r.booking_rooms && r.booking_rooms.length > 0
-                                      ? (r.booking_rooms
-                                          .filter((bm) => bm.status !== 'checked_in' && bm.status !== 'checked_out')
-                                          .map((bm) => bm.room_number || '')
-                                          .filter(Boolean) as string[])
-                                      : allRooms;
-                                    setCheckInSelectedRooms(pendingRooms.length > 0 ? pendingRooms : allRooms);
-                                    setSelectedRoomNumber(pendingRooms[0] || allRooms[0] || '');
-                                    setCheckInIdType(r.id_proof_type || 'aadhaar');
-                                    setCheckInIdNumber(r.id_proof_number || '');
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] flex items-center space-x-1 shadow-sm cursor-pointer"
-                                  title="Check In Guest & Assign Room"
-                                >
-                                  <LogIn className="w-3 h-3" />
-                                  <span>{r.status === 'partially_checked_in' ? 'Check In Remaining' : 'Check In'}</span>
-                                </button>
-                              )}
-
-                              {/* 3. Quick Check-Out & Settle if In-House or Partially Checked In/Out */}
-                              {(isCheckedIn || r.status === 'partially_checked_in' || r.status === 'partially_checked_out') && (
-                                <>
-                                  <button
-                                    onClick={() => setChangeRoomTarget(r)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 font-semibold text-[11px] flex items-center space-x-1 shadow-xs cursor-pointer"
-                                    title="Change Room (AC / Water / Dissatisfaction)"
-                                  >
-                                    <ArrowRightLeft className="w-3 h-3 text-sky-700" />
-                                    <span>Change Room</span>
-                                  </button>
-                                  <button
-                                    onClick={() => {
-                                      setCheckOutTarget(r);
-                                      setSettlementAmount(balance.toString());
-                                      const activeRooms: string[] = r.booking_rooms && r.booking_rooms.length > 0
-                                        ? (r.booking_rooms
-                                            .filter((bm) => bm.status !== 'checked_out')
-                                            .map((bm) => bm.room_number || '')
-                                            .filter(Boolean) as string[])
-                                        : (r.assigned_room_numbers && r.assigned_room_numbers.length > 0
-                                          ? r.assigned_room_numbers
-                                          : (r.assigned_room_number ? [r.assigned_room_number] : []));
-                                      setCheckOutSelectedRooms(activeRooms);
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#21180F] hover:bg-black text-[#B18A4A] font-semibold text-[11px] flex items-center space-x-1 shadow-sm cursor-pointer"
-                                    title="Check Out & Settle Folio (Deactivates RFID)"
-                                  >
-                                    <LogOut className="w-3 h-3 text-white" />
-                                    <span>Check Out</span>
-                                  </button>
-
-                                  <button
-                                    onClick={() => setExtendStayBooking(r)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold text-[11px] flex items-center space-x-1 shadow-xs cursor-pointer"
-                                    title="Extend guest stay for 1 or more nights"
-                                  >
-                                    <CalendarPlus className="w-3 h-3 text-amber-700" />
-                                    <span>Extend Stay</span>
-                                  </button>
-
-                                  <button
-                                    onClick={() => setChargeTarget(r)}
-                                    className="p-1.5 rounded-lg border border-[#E6D9C5] text-[#8D672F] hover:bg-[#F8F3E9] cursor-pointer"
-                                    title="Post Folio Incidentals (Room Service, Extra Bed, Laundry)"
-                                  >
-                                    <PlusCircle className="w-4 h-4" />
-                                  </button>
-                                </>
-                              )}
-
-                              {/* 4. Quick Cancel Checkout if Completed / Checked Out */}
-                              {r.status === 'checked_out' && (
-                                <button
-                                  onClick={() => setCancelCheckoutTarget(r)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF5EB] hover:bg-[#EFE3D6] text-[#8a6a2a] border border-[#D8AD56]/60 font-semibold text-[11px] flex items-center space-x-1 shadow-xs cursor-pointer transition-all"
-                                  title="Cancel checkout & revert stay to In-House status"
-                                >
-                                  <RotateCcw className="w-3 h-3 text-[#9b7a3e]" />
-                                  <span>Cancel Checkout</span>
-                                </button>
-                              )}
-
-                              {/* Forensic Door Tap History */}
-                              <button
-                                onClick={() => setRfidAuditBooking(r)}
-                                className="p-1.5 rounded-lg bg-[#FAF5EB] border border-[#E2D5BE] text-[#8a6a2a] hover:bg-[#E2D5BE]/60 cursor-pointer"
-                                title="View Physical RFID Door Lock Audit Trail"
-                              >
-                                <Key className="w-4 h-4 text-[#9b7a3e]" />
-                              </button>
-
-                              {/* Folio / Incidentals Modal */}
-                              <button
-                                onClick={() => setFolioModalBooking(r)}
-                                className="p-1.5 rounded-lg bg-[#382216] text-[#D8AD56] hover:bg-[#25150F] cursor-pointer shadow-xs"
-                                title="Open Guest Folio & Incidentals"
-                              >
-                                <Receipt className="w-4 h-4" />
-                              </button>
-
-                              {/* Print Official GST Tax Invoice */}
-                              <button
-                                onClick={() => {
-                                  setPrintInvoiceBooking(r);
-                                  setPrintInvoiceCharges([]);
-                                }}
-                                className="p-1.5 rounded-lg border border-[#D8AD56]/40 text-[#382216] hover:bg-[#F8F3E9] cursor-pointer"
-                                title="Print Official GST Tax Invoice"
-                              >
-                                <Printer className="w-4 h-4" />
-                              </button>
-
-                              {/* Full Folio Inspector */}
-                              <button
-                                onClick={() => setSelectedRes(r)}
-                                className="p-1.5 rounded-lg border border-[#E6D9C5] text-[#8D672F] hover:bg-[#F8F3E9] cursor-pointer"
-                                title="Inspect Full Folio & Gateway Audit"
-                              >
-                                <Eye className="w-4 h-4" />
-                              </button>
-
-                              {/* Delete Reservation */}
-                              <button
-                                onClick={() => handleDeleteBooking(r.booking_reference, r.guest_name)}
-                                className="p-1.5 rounded-lg border border-stone-200 text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
-                                title="Delete Reservation"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
+                            {renderRowActions(r, balance, 'desktop')}
                           </td>
                         </tr>
                       );
@@ -3360,6 +3193,208 @@ export default function BookingsAdminPage() {
                 {actionLoading ? 'Saving...' : 'Save Changes & Recheck Inventory'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- MODAL 12: CONSOLIDATED RESERVATION QUICK ACTIONS MENU --- */}
+      {actionMenuBooking && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActionMenuBooking(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-[#E6D9C5] space-y-3">
+            <div className="flex items-start justify-between pb-3 border-b border-[#EFE3D6]">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold block">
+                  Reservation Actions
+                </span>
+                <h3 className="font-serif text-base font-bold text-[#2A1D13]">
+                  {actionMenuBooking.guest_name}
+                </h3>
+                <p className="text-[11px] font-mono text-[#786A5B]">
+                  {actionMenuBooking.booking_reference}
+                  {actionMenuBooking.assigned_room_number ? ` • Room #${actionMenuBooking.assigned_room_number}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionMenuBooking(null)}
+                className="text-gray-400 hover:text-gray-700 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const target = actionMenuBooking;
+              const isActive = target.status !== 'cancelled' && target.status !== 'checked_out';
+              const isInHouse =
+                target.status === 'checked_in' ||
+                target.status === 'partially_checked_in' ||
+                target.status === 'partially_checked_out';
+              return (
+                <div className="space-y-1.5 text-xs">
+                  {target.status === 'confirmed' && !target.assigned_room_number && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuBooking(null);
+                        setAssignRoomTarget(target);
+                        setSelectedAssignRoomId('');
+                      }}
+                      className="w-full p-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>Assign Physical Room</span>
+                    </button>
+                  )}
+
+                  {isInHouse && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMenuBooking(null);
+                          setChangeRoomTarget(target);
+                        }}
+                        className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <ArrowRightLeft className="w-4 h-4 text-sky-700 shrink-0" />
+                        <span>Change / Relocate Room</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMenuBooking(null);
+                          setExtendStayBooking(target);
+                        }}
+                        className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <CalendarPlus className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span>Extend Stay Dates</span>
+                      </button>
+                    </>
+                  )}
+
+                  {isActive && isOtaBookingRecord(target) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuBooking(null);
+                        handleOpenEditOta(target);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4 text-[#8D672F] shrink-0" />
+                      <span>Modify OTA Stay Details</span>
+                    </button>
+                  )}
+
+                  {target.status !== 'checked_out' && !isInHouse && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuBooking(null);
+                        setFolioModalBooking(target);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <Receipt className="w-4 h-4 text-[#8D672F] shrink-0" />
+                      <span>Folio, Charges &amp; Payment</span>
+                    </button>
+                  )}
+
+                  {(isInHouse || target.status === 'checked_out') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuBooking(null);
+                        setSelectedRes(target);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4 text-[#8D672F] shrink-0" />
+                      <span>Full Booking Details &amp; Audit</span>
+                    </button>
+                  )}
+
+                  {target.status !== 'checked_out' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuBooking(null);
+                        setPrintInvoiceBooking(target);
+                        setPrintInvoiceCharges([]);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4 text-[#382216] shrink-0" />
+                      <span>Print GST Tax Invoice</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionMenuBooking(null);
+                      setRfidAuditBooking(target);
+                    }}
+                    className="w-full p-2.5 rounded-xl hover:bg-[#FAF6EE] border border-transparent hover:border-[#E6D9C5] text-[#2A1D13] font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                  >
+                    <Key className="w-4 h-4 text-[#9b7a3e] shrink-0" />
+                    <span>RFID Door Tap Audit Logs</span>
+                  </button>
+
+                  {target.status === 'checked_out' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMenuBooking(null);
+                        setCancelCheckoutTarget(target);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-amber-50 border border-transparent hover:border-amber-200 text-amber-900 font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>Cancel Checkout (Revert to In-House)</span>
+                    </button>
+                  )}
+
+                  {isActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ref = target.booking_reference;
+                        setActionMenuBooking(null);
+                        handleCancelBooking(ref);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-rose-50 border border-transparent hover:border-rose-200 text-rose-700 font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span>Cancel Booking</span>
+                    </button>
+                  )}
+
+                  <div className="pt-1.5 mt-1.5 border-t border-[#EFE3D6]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ref = target.booking_reference;
+                        const name = target.guest_name;
+                        setActionMenuBooking(null);
+                        handleDeleteBooking(ref, name);
+                      }}
+                      className="w-full p-2.5 rounded-xl hover:bg-rose-50 text-rose-700 font-semibold flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>Delete Reservation Permanently</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
