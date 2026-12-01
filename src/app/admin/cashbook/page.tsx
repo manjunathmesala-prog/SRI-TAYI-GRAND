@@ -94,7 +94,7 @@ export default function AdminCashbookPage() {
         setActiveShift(data.activeShift);
         const resolvedBalance = typeof data.balance === 'number' ? data.balance : 0;
         setBalance(resolvedBalance);
-        cashbookClient.setBalance(resolvedBalance);
+        cashbookClient.setBalance(resolvedBalance, Boolean(data.activeShift));
         setOpeningFloat(data.openingFloat || 0);
         setTotalCashIn(data.totalCashIn || 0);
         setTotalCashOut(data.totalCashOut || 0);

@@ -275,51 +275,84 @@ const FULL_STATE_TTL_MS = 25000; // 25s TTL, invalidated instantly on SSE events
 let pendingFullStatePromise: Promise<any> | null = null;
 
 // Deduplicated Cashbook Client
+export interface CashbookStatusSummary {
+  balance: number;
+  hasActiveShift: boolean;
+}
+
 let cachedCashBalance: number | null = null;
+let cachedHasActiveShift: boolean | null = null;
 let cachedCashBalanceTimestamp = 0;
-let pendingCashBalancePromise: Promise<number | null> | null = null;
+let pendingCashStatusPromise: Promise<CashbookStatusSummary | null> | null = null;
 
 export const cashbookClient = {
   invalidate() {
     cachedCashBalance = null;
+    cachedHasActiveShift = null;
     cachedCashBalanceTimestamp = 0;
   },
 
-  setBalance(bal: number) {
+  setBalance(bal: number, hasActiveShift?: boolean) {
     cachedCashBalance = typeof bal === 'number' ? bal : 0;
+    if (typeof hasActiveShift === 'boolean') {
+      cachedHasActiveShift = hasActiveShift;
+    }
     cachedCashBalanceTimestamp = Date.now();
   },
 
-  async getBalance(force = false): Promise<number | null> {
+  async getStatus(force = false): Promise<CashbookStatusSummary | null> {
     const now = Date.now();
-    if (!force && cachedCashBalance !== null && (now - cachedCashBalanceTimestamp < 15000)) {
-      return cachedCashBalance;
+    if (
+      !force &&
+      cachedCashBalance !== null &&
+      cachedHasActiveShift !== null &&
+      now - cachedCashBalanceTimestamp < 15000
+    ) {
+      return {
+        balance: cachedCashBalance,
+        hasActiveShift: cachedHasActiveShift,
+      };
     }
 
-    if (pendingCashBalancePromise && !force) {
-      return pendingCashBalancePromise;
+    if (pendingCashStatusPromise && !force) {
+      return pendingCashStatusPromise;
     }
 
-    pendingCashBalancePromise = (async () => {
+    pendingCashStatusPromise = (async (): Promise<CashbookStatusSummary | null> => {
       try {
         const res = await fetch('/api/admin/cashbook', {
           headers: getAdminHeaders({ 'x-staff-role': 'Super Admin' }),
         });
         const data = await res.json();
         if (data.success && typeof data.balance === 'number') {
-          cachedCashBalance = data.balance;
+          const resolvedBalance: number = data.balance;
+          const resolvedActive = Boolean(data.activeShift);
+          cachedCashBalance = resolvedBalance;
+          cachedHasActiveShift = resolvedActive;
           cachedCashBalanceTimestamp = Date.now();
-          return data.balance;
+          return {
+            balance: resolvedBalance,
+            hasActiveShift: resolvedActive,
+          };
         }
-        return cachedCashBalance;
+        return cachedCashBalance !== null && cachedHasActiveShift !== null
+          ? { balance: cachedCashBalance, hasActiveShift: cachedHasActiveShift }
+          : null;
       } catch {
-        return cachedCashBalance;
+        return cachedCashBalance !== null && cachedHasActiveShift !== null
+          ? { balance: cachedCashBalance, hasActiveShift: cachedHasActiveShift }
+          : null;
       } finally {
-        pendingCashBalancePromise = null;
+        pendingCashStatusPromise = null;
       }
     })();
 
-    return pendingCashBalancePromise;
+    return pendingCashStatusPromise;
+  },
+
+  async getBalance(force = false): Promise<number | null> {
+    const status = await this.getStatus(force);
+    return status ? status.balance : cachedCashBalance;
   },
 };
 

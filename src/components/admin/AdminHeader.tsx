@@ -34,6 +34,7 @@ export function AdminHeader() {
   const { t, formatCurrency, isTelugu } = useAdminLanguage();
 
   const [cashBalance, setCashBalance] = useState<number | null>(null);
+  const [hasActiveShift, setHasActiveShift] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<string>('');
   const [userName, setUserName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -57,9 +58,10 @@ export function AdminHeader() {
 
   const fetchCashBalance = async (force = false) => {
     try {
-      const bal = await cashbookClient.getBalance(force);
-      if (typeof bal === 'number') {
-        setCashBalance(bal);
+      const statusData = await cashbookClient.getStatus(force);
+      if (statusData) {
+        setCashBalance(statusData.balance);
+        setHasActiveShift(statusData.hasActiveShift);
       }
     } catch {}
   };
@@ -235,8 +237,8 @@ export function AdminHeader() {
         {/* Unified Shift Quick Controller */}
         <UnifiedShiftControl compact={true} onShiftStateChange={() => fetchCashBalance(true)} />
 
-        {/* Live Cash Drawer Counter */}
-        {cashBalance !== null && (
+        {/* Live Cash Drawer Counter (Shown only when shift is active; compact shift button indicates Closed state) */}
+        {hasActiveShift && cashBalance !== null && (
           <Link
             href="/admin/cashbook"
             prefetch={false}

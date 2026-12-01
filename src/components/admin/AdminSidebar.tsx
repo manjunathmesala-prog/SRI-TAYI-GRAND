@@ -72,14 +72,16 @@ export function AdminSidebar() {
     return 'Staff';
   });
   const [cashBalance, setCashBalance] = useState<number | null>(null);
+  const [hasActiveShift, setHasActiveShift] = useState<boolean>(false);
 
   const { t, formatCurrency, isTelugu } = useAdminLanguage();
 
   const fetchCashBalance = async (force = false) => {
     try {
-      const bal = await cashbookClient.getBalance(force);
-      if (typeof bal === 'number') {
-        setCashBalance(bal);
+      const statusData = await cashbookClient.getStatus(force);
+      if (statusData) {
+        setCashBalance(statusData.balance);
+        setHasActiveShift(statusData.hasActiveShift);
       }
     } catch {}
   };
@@ -90,9 +92,13 @@ export function AdminSidebar() {
         event.eventType === 'cash_shift_opened' ||
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'cash_transaction_created' ||
-        event.eventType === 'expense_created'
+        event.eventType === 'expense_created' ||
+        event.eventType === 'manager_clocked_in' ||
+        event.eventType === 'manager_clocked_out' ||
+        event.eventType === 'attendance_recorded' ||
+        event.eventType === 'shift_lifecycle_changed'
       ) {
-        fetchCashBalance();
+        fetchCashBalance(true);
       }
     },
   });
@@ -337,15 +343,27 @@ export function AdminSidebar() {
               </div>
 
               {cashBalance !== null && (
-                <NextLink
-                  href="/admin/cashbook"
-                  prefetch={false}
-                  className="px-2 py-0.5 rounded-full bg-[#B18A4A]/15 hover:bg-[#B18A4A]/25 border border-[#B18A4A]/30 text-[#E6D9C5] text-[10px] font-mono font-medium flex items-center gap-1 transition-colors"
-                  title={t('header.cashInHand', 'Front Desk Cash Float')}
-                >
-                  <Wallet className="w-3 h-3 text-[#B18A4A]" />
-                  <span>{formatCurrency(cashBalance)}</span>
-                </NextLink>
+                hasActiveShift ? (
+                  <NextLink
+                    href="/admin/cashbook"
+                    prefetch={false}
+                    className="px-2 py-0.5 rounded-full bg-[#B18A4A]/15 hover:bg-[#B18A4A]/25 border border-[#B18A4A]/30 text-[#E6D9C5] text-[10px] font-mono font-medium flex items-center gap-1 transition-colors"
+                    title={t('header.cashInHand', 'Front Desk Cash Float')}
+                  >
+                    <Wallet className="w-3 h-3 text-[#B18A4A]" />
+                    <span>{formatCurrency(cashBalance)}</span>
+                  </NextLink>
+                ) : (
+                  <NextLink
+                    href="/admin/cashbook"
+                    prefetch={false}
+                    className="px-2 py-0.5 rounded-full bg-white/5 hover:bg-white/10 border border-[#B18A4A]/25 text-[#E6D9C5]/75 text-[10px] font-medium flex items-center gap-1 transition-colors"
+                    title={`Cash Drawer Closed (Last closed count: ${formatCurrency(cashBalance)})`}
+                  >
+                    <Lock className="w-3 h-3 text-[#B18A4A]/80" />
+                    <span>{isTelugu ? 'మూసివేత' : 'Closed'}</span>
+                  </NextLink>
+                )
               )}
             </div>
           </div>
@@ -499,14 +517,26 @@ export function AdminSidebar() {
           <AdminLanguageSwitcher showIcon={false} className="p-0.5" />
 
           {cashBalance !== null && (
-            <NextLink
-              href="/admin/cashbook"
-              prefetch={false}
-              className="px-2 py-1 rounded-lg bg-black/40 text-amber-300 border border-amber-400/20 text-[10px] font-mono font-semibold max-w-[85px] truncate"
-              title={t('header.cashInHand', 'Front Desk Cash Float')}
-            >
-              {formatCurrency(cashBalance)}
-            </NextLink>
+            hasActiveShift ? (
+              <NextLink
+                href="/admin/cashbook"
+                prefetch={false}
+                className="px-2 py-1 rounded-lg bg-black/40 text-amber-300 border border-amber-400/20 text-[10px] font-mono font-semibold max-w-[85px] truncate"
+                title={t('header.cashInHand', 'Front Desk Cash Float')}
+              >
+                {formatCurrency(cashBalance)}
+              </NextLink>
+            ) : (
+              <NextLink
+                href="/admin/cashbook"
+                prefetch={false}
+                className="px-2 py-1 rounded-lg bg-black/30 text-[#E6D9C5]/75 border border-amber-400/15 text-[10px] font-medium flex items-center gap-1"
+                title={`Cash Drawer Closed (Last closed count: ${formatCurrency(cashBalance)})`}
+              >
+                <Lock className="w-3 h-3 text-amber-300/75" />
+                <span>{isTelugu ? 'మూసివేత' : 'Closed'}</span>
+              </NextLink>
+            )
           )}
           <NextLink
             href="/admin/front-desk"

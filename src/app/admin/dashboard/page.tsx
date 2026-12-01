@@ -75,6 +75,7 @@ export default function AdminDashboardPage() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [cashBalance, setCashBalance] = useState<number | null>(null);
+  const [hasActiveCashShift, setHasActiveCashShift] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
 
@@ -127,15 +128,19 @@ export default function AdminDashboardPage() {
         setCategories(state.categories || []);
         setBookings(state.bookings || []);
         setPayments(state.payments || []);
-        if (typeof state.cashBalance === 'number') {
+        if (state.cashBalance && typeof state.cashBalance.currentBalance === 'number') {
+          setCashBalance(state.cashBalance.currentBalance);
+          setHasActiveCashShift(Boolean(state.cashBalance.activeShift));
+        } else if (typeof state.cashBalance === 'number') {
           setCashBalance(state.cashBalance);
         }
       }
 
-      // Also ensure fresh cash drawer count
-      const freshCash = await cashbookClient.getBalance(force);
-      if (typeof freshCash === 'number') {
-        setCashBalance(freshCash);
+      // Also ensure fresh cash drawer count and active shift status
+      const freshCashStatus = await cashbookClient.getStatus(force);
+      if (freshCashStatus) {
+        setCashBalance(freshCashStatus.balance);
+        setHasActiveCashShift(freshCashStatus.hasActiveShift);
       }
     } catch (err: any) {
       showToast(err?.message || 'Failed to sync live metrics', 'error');
@@ -648,20 +653,29 @@ export default function AdminDashboardPage() {
             <span className="font-serif text-2xl sm:text-3xl font-bold text-[#2A1D13] tabular-nums truncate">
               {canViewRevenue
                 ? formatCurrency(totalPeriodRevenue)
-                : formatCurrency(cashBalance !== null ? cashBalance : 0)}
+                : hasActiveCashShift
+                ? formatCurrency(cashBalance !== null ? cashBalance : 0)
+                : isTelugu
+                ? 'షిఫ్ట్ మూసివేత'
+                : 'Closed'}
             </span>
           </div>
 
-          <p className="text-[11px] text-[#2E7D32] mt-2 font-semibold truncate">
+          <p className={`text-[11px] mt-2 font-semibold truncate ${canViewRevenue || hasActiveCashShift ? 'text-[#2E7D32]' : 'text-[#8D7D71]'}`}>
             {canViewRevenue ? (
               <>
                 {formatCurrency(totalPeriodCollections)}{' '}
                 {isTelugu ? 'జమ చేయబడింది' : 'settled collections'}
               </>
-            ) : (
+            ) : hasActiveCashShift ? (
               <>
                 {formatCurrency(todayDeskCollections)}{' '}
                 {isTelugu ? 'నేటి వసూళ్లు' : "today's collections"}
+              </>
+            ) : (
+              <>
+                {cashBalance ? `Last closed: ${formatCurrency(cashBalance)} · ` : ''}
+                {isTelugu ? 'డ్రాయర్ మూసివేయబడింది' : 'Drawer locked'}
               </>
             )}
           </p>
