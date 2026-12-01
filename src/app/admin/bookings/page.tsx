@@ -42,6 +42,7 @@ import {
   Trash2,
   ArrowRightLeft,
   CalendarPlus,
+  Pencil,
 } from 'lucide-react';
 import TayiBrandIcon from '@/components/anantha/TayiBrandIcon';
 const LotusBrandIcon = TayiBrandIcon;
@@ -65,6 +66,64 @@ const isCategoryMatch = (c1?: string | null, c2?: string | null) => {
   return normalizeCategoryId(c1) === normalizeCategoryId(c2);
 };
 
+const OTA_SOURCES = new Set([
+  'makemytrip',
+  'goibibo',
+  'booking_com',
+  'agoda',
+  'airbnb',
+  'expedia',
+  'other_ota',
+  'ota',
+]);
+
+const isOtaBookingRecord = (r: Booking): boolean => {
+  const src = (r.booking_source || '').toLowerCase();
+  const notes = (r.internal_notes || '').toLowerCase();
+  return (
+    OTA_SOURCES.has(src) ||
+    Boolean(r.ota_platform) ||
+    Boolean(r.ota_voucher_id) ||
+    notes.includes('ota') ||
+    notes.includes('makemytrip') ||
+    notes.includes('booking.com')
+  );
+};
+
+const getDatesOverlap = (startA: string, endA: string, startB: string, endB: string): boolean => {
+  if (!startA || !endA || !startB || !endB) return false;
+  return startA < endB && endA > startB;
+};
+
+const findConflictingRoomBooking = (
+  roomNumber: string,
+  target: Booking | null,
+  allBookings: Booking[]
+): Booking | null => {
+  if (!target || !roomNumber) return null;
+  for (const b of allBookings) {
+    if (b.booking_reference === target.booking_reference) continue;
+    if (b.status === 'cancelled' || b.status === 'checked_out' || b.status === 'no_show') continue;
+    if (!getDatesOverlap(target.check_in_date, target.check_out_date, b.check_in_date, b.check_out_date)) {
+      continue;
+    }
+    const activeAssigned = b.booking_rooms && b.booking_rooms.length > 0
+      ? b.booking_rooms
+          .filter((rm) => rm.status !== 'checked_out' && rm.status !== 'cancelled')
+          .map((rm) => rm.room_number)
+          .filter(Boolean)
+      : b.assigned_room_numbers && b.assigned_room_numbers.length > 0
+      ? b.assigned_room_numbers
+      : b.assigned_room_number
+      ? [b.assigned_room_number]
+      : [];
+    if (activeAssigned.includes(roomNumber)) {
+      return b;
+    }
+  }
+  return null;
+};
+
 export default function BookingsAdminPage() {
   const { t, formatCurrency, formatDate, translateStatus, isTelugu } = useAdminLanguage();
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -81,6 +140,18 @@ export default function BookingsAdminPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const [resPayments, setResPayments] = useState<any[]>([]);
   const [loadingResPayments, setLoadingResPayments] = useState(false);
+
+  // Edit / Modify OTA Stay modal
+  const [editOtaTarget, setEditOtaTarget] = useState<Booking | null>(null);
+  const [editOtaCheckIn, setEditOtaCheckIn] = useState('');
+  const [editOtaCheckOut, setEditOtaCheckOut] = useState('');
+  const [editOtaCategoryId, setEditOtaCategoryId] = useState('');
+  const [editOtaRoomsCount, setEditOtaRoomsCount] = useState(1);
+  const [editOtaGuestName, setEditOtaGuestName] = useState('');
+  const [editOtaGuestPhone, setEditOtaGuestPhone] = useState('');
+  const [editOtaGuestEmail, setEditOtaGuestEmail] = useState('');
+  const [editOtaSpecialRequests, setEditOtaSpecialRequests] = useState('');
+  const [editOtaReason, setEditOtaReason] = useState('');
 
   // Add / Assign Room modal
   const [assignRoomTarget, setAssignRoomTarget] = useState<Booking | null>(null);
@@ -164,7 +235,11 @@ export default function BookingsAdminPage() {
         event.eventType === 'booking_updated' ||
         event.eventType === 'check_in' ||
         event.eventType === 'check_out' ||
-        event.eventType === 'payment_recorded'
+        event.eventType === 'payment_recorded' ||
+        event.eventType === 'room_assigned' ||
+        event.eventType === 'ota_booking_created' ||
+        event.eventType === 'ota_booking_updated' ||
+        event.eventType === 'ota_settlement_updated'
       ) {
         fetchBookings();
       }
@@ -181,6 +256,7 @@ export default function BookingsAdminPage() {
         setCancelCheckoutTarget(null);
         setChargeTarget(null);
         setSelectedRes(null);
+        setEditOtaTarget(null);
         setRfidAuditBooking(null);
         setFolioModalBooking(null);
         setPrintInvoiceBooking(null);
@@ -232,17 +308,7 @@ export default function BookingsAdminPage() {
       const src = (r.booking_source || '').toLowerCase();
       const notes = (r.internal_notes || '').toLowerCase();
       const isWalkIn = src.includes('walk_in') || src.includes('manual') || notes.includes('walk-in');
-      const isOta =
-        src === 'makemytrip' ||
-        src === 'goibibo' ||
-        src === 'booking_com' ||
-        src === 'agoda' ||
-        src === 'airbnb' ||
-        src === 'expedia' ||
-        src === 'ota' ||
-        notes.includes('ota') ||
-        notes.includes('makemytrip') ||
-        notes.includes('booking.com');
+      const isOta = isOtaBookingRecord(r);
       const isOnline = !isWalkIn && !isOta;
 
       if (sourceFilter === 'walk_in' && !isWalkIn) return false;
@@ -256,7 +322,9 @@ export default function BookingsAdminPage() {
         const matchesName = r.guest_name.toLowerCase().includes(q);
         const matchesPhone = r.guest_phone.includes(q);
         const matchesRoom = (r.assigned_room_number || '').includes(q);
-        if (!matchesRef && !matchesName && !matchesPhone && !matchesRoom) {
+        const matchesVoucher = (r.ota_voucher_id || '').toLowerCase().includes(q);
+        const matchesExtConf = (r.ota_external_confirmation_no || '').toLowerCase().includes(q);
+        if (!matchesRef && !matchesName && !matchesPhone && !matchesRoom && !matchesVoucher && !matchesExtConf) {
           return false;
         }
       }
@@ -268,6 +336,7 @@ export default function BookingsAdminPage() {
   // Source Badge Component
   const renderSourceBadge = (r: Booking) => {
     const src = (r.booking_source || '').toLowerCase();
+    const otaPlat = (r.ota_platform || '').toLowerCase();
     const notes = (r.internal_notes || '').toLowerCase();
 
     if (src.includes('walk_in') || src.includes('manual') || notes.includes('walk-in')) {
@@ -278,7 +347,7 @@ export default function BookingsAdminPage() {
         </span>
       );
     }
-    if (src === 'makemytrip' || notes.includes('makemytrip') || notes.includes('mmt')) {
+    if (otaPlat === 'makemytrip' || src === 'makemytrip' || notes.includes('makemytrip') || notes.includes('mmt')) {
       return (
         <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-red-50 text-red-700 border border-red-300">
           <span className="w-1.5 h-1.5 rounded-full bg-red-600"></span>
@@ -286,7 +355,7 @@ export default function BookingsAdminPage() {
         </span>
       );
     }
-    if (src === 'goibibo' || notes.includes('goibibo')) {
+    if (otaPlat === 'goibibo' || src === 'goibibo' || notes.includes('goibibo')) {
       return (
         <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-orange-50 text-orange-700 border border-orange-300">
           <span className="w-1.5 h-1.5 rounded-full bg-orange-600"></span>
@@ -294,7 +363,7 @@ export default function BookingsAdminPage() {
         </span>
       );
     }
-    if (src === 'booking_com' || notes.includes('booking.com')) {
+    if (otaPlat === 'booking_com' || src === 'booking_com' || notes.includes('booking.com')) {
       return (
         <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-blue-50 text-blue-900 border border-blue-300">
           <span className="w-1.5 h-1.5 rounded-full bg-blue-700"></span>
@@ -302,11 +371,35 @@ export default function BookingsAdminPage() {
         </span>
       );
     }
-    if (src === 'agoda' || src === 'airbnb' || src === 'expedia' || src === 'ota' || notes.includes('ota')) {
+    if (otaPlat === 'agoda' || src === 'agoda') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-indigo-50 text-indigo-800 border border-indigo-300">
+          <Globe className="w-2.5 h-2.5 text-indigo-700" />
+          <span>Agoda</span>
+        </span>
+      );
+    }
+    if (otaPlat === 'airbnb' || src === 'airbnb') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-rose-50 text-rose-800 border border-rose-300">
+          <Globe className="w-2.5 h-2.5 text-rose-600" />
+          <span>Airbnb</span>
+        </span>
+      );
+    }
+    if (otaPlat === 'expedia' || src === 'expedia') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-amber-50 text-amber-900 border border-amber-300">
+          <Globe className="w-2.5 h-2.5 text-amber-700" />
+          <span>Expedia</span>
+        </span>
+      );
+    }
+    if (otaPlat === 'other_ota' || src === 'other_ota' || src === 'ota' || Boolean(r.ota_platform) || notes.includes('ota')) {
       return (
         <span className="inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded font-sans uppercase font-bold tracking-wider bg-purple-50 text-purple-800 border border-purple-300">
           <Globe className="w-2.5 h-2.5 text-purple-700" />
-          <span>OTA</span>
+          <span>{r.ota_platform_name || 'OTA'}</span>
         </span>
       );
     }
@@ -315,6 +408,54 @@ export default function BookingsAdminPage() {
         <Globe className="w-2.5 h-2.5 text-blue-700" />
         <span>Website</span>
       </span>
+    );
+  };
+
+  const renderOtaPaymentBadges = (r: Booking) => {
+    if (!isOtaBookingRecord(r)) return null;
+    const isPrepaid = r.ota_payment_responsibility === 'prepaid_by_ota';
+    const isPayAtHotel = r.ota_payment_responsibility === 'pay_at_hotel' || r.payment_status === 'pay_at_hotel';
+    const settlement = r.ota_settlement_status || (isPrepaid ? 'pending' : 'not_applicable');
+
+    return (
+      <div className="flex flex-wrap items-center gap-1 mt-1">
+        {r.ota_voucher_id && (
+          <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#FAF6EE] text-[#6D4E21] border border-[#E6D9C5]">
+            Voucher: {r.ota_voucher_id}
+          </span>
+        )}
+        {isPrepaid && (
+          <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300">
+            PREPAID VIA OTA – DO NOT COLLECT AGAIN
+          </span>
+        )}
+        {isPayAtHotel && (
+          <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300">
+            PAY AT HOTEL – COLLECT FROM GUEST
+          </span>
+        )}
+        {isPrepaid && settlement !== 'not_applicable' && (
+          <span
+            className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+              settlement === 'settled'
+                ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                : settlement === 'partially_settled'
+                ? 'bg-sky-50 text-sky-800 border-sky-300'
+                : settlement === 'disputed'
+                ? 'bg-rose-50 text-rose-800 border-rose-300'
+                : 'bg-amber-50 text-amber-800 border-amber-300'
+            }`}
+          >
+            {settlement === 'settled'
+              ? 'SETTLED'
+              : settlement === 'partially_settled'
+              ? 'PARTIAL SETTLEMENT'
+              : settlement === 'disputed'
+              ? 'DISPUTED'
+              : 'SETTLEMENT PENDING'}
+          </span>
+        )}
+      </div>
     );
   };
 
@@ -738,6 +879,28 @@ export default function BookingsAdminPage() {
 
     setActionLoading(true);
     try {
+      const targetBooking = bookings.find((b) => b.booking_reference === ref);
+      if (targetBooking && isOtaBookingRecord(targetBooking)) {
+        const resp = await fetch('/api/admin/reservations/ota', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'cancel_booking',
+            bookingReference: ref,
+            reason,
+          }),
+        });
+        const res = await resp.json();
+        if (res.success) {
+          toast.success('OTA reservation cancelled and room inventory released.');
+          setSelectedRes(null);
+          await fetchBookings();
+        } else {
+          toast.error(res.error || 'Failed to cancel OTA reservation');
+        }
+        return;
+      }
+
       const res = await adminOperations.updateBookingStatus({
         bookingReference: ref,
         status: 'cancelled',
@@ -753,6 +916,60 @@ export default function BookingsAdminPage() {
       }
     } catch (err: any) {
       toast.error(err.message || 'Network error while cancelling');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Action: Open & Save OTA Stay Modification
+  const handleOpenEditOta = (r: Booking) => {
+    setEditOtaTarget(r);
+    setEditOtaCheckIn(r.check_in_date);
+    setEditOtaCheckOut(r.check_out_date);
+    setEditOtaCategoryId(r.category_id);
+    setEditOtaRoomsCount(Number(r.rooms_count) || 1);
+    setEditOtaGuestName(r.guest_name);
+    setEditOtaGuestPhone(r.guest_phone);
+    setEditOtaGuestEmail(r.guest_email || '');
+    setEditOtaSpecialRequests(r.special_requests || '');
+    setEditOtaReason('');
+  };
+
+  const handleSaveEditOta = async () => {
+    if (!editOtaTarget) return;
+    if (!editOtaCheckIn || !editOtaCheckOut || editOtaCheckOut <= editOtaCheckIn) {
+      toast.error('Checkout date must be later than check-in date.');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const resp = await fetch('/api/admin/reservations/ota', {
+        method: 'PATCH',
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          bookingReference: editOtaTarget.booking_reference,
+          checkInDate: editOtaCheckIn,
+          checkOutDate: editOtaCheckOut,
+          categoryId: editOtaCategoryId,
+          roomsCount: editOtaRoomsCount,
+          guestName: editOtaGuestName,
+          guestPhone: editOtaGuestPhone,
+          guestEmail: editOtaGuestEmail || undefined,
+          specialRequests: editOtaSpecialRequests || undefined,
+          modificationReason: editOtaReason || 'OTA stay updated from Reservations console',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.success) {
+        toast.error(data.error || 'Failed to modify OTA reservation.');
+        return;
+      }
+      toast.success('OTA reservation updated and inventory re-validated.');
+      setEditOtaTarget(null);
+      setSelectedRes(null);
+      await fetchBookings();
+    } catch (err: any) {
+      toast.error(err.message || 'Network error modifying OTA reservation.');
     } finally {
       setActionLoading(false);
     }
@@ -1055,20 +1272,29 @@ export default function BookingsAdminPage() {
                       </div>
 
                       {/* Stay dates & financials */}
-                      <div className="p-2.5 rounded-xl bg-white border border-[#E6D9C5]/60 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-medium text-[#33271D] flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-[#B18A4A]" />
-                            <span>{r.check_in_date} &rarr; {r.check_out_date}</span>
+                      <div className="p-2.5 rounded-xl bg-white border border-[#E6D9C5]/60 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <div className="font-medium text-[#33271D] flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5 text-[#B18A4A]" />
+                              <span>{r.check_in_date} &rarr; {r.check_out_date}</span>
+                            </div>
+                            <div className="text-[10px] text-[#786A5B]">
+                              {numNights} Night(s){Number(r.rooms_count || 1) > 1 ? ` • ${r.rooms_count} Rooms` : ''}
+                            </div>
                           </div>
-                          <div className="text-[10px] text-[#786A5B]">{numNights} Night(s)</div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-bold text-[#33271D]">₹{r.total_amount.toLocaleString('en-IN')}</div>
-                          <div className={`text-[10px] font-bold ${balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                            {balance > 0 ? `Due: ₹${balance.toLocaleString('en-IN')}` : 'Fully Paid'}
+                          <div className="text-right">
+                            <div className="font-bold text-[#33271D]">₹{r.total_amount.toLocaleString('en-IN')}</div>
+                            <div className={`text-[10px] font-bold ${balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                              {balance > 0
+                                ? `Due: ₹${balance.toLocaleString('en-IN')}`
+                                : r.ota_payment_responsibility === 'prepaid_by_ota'
+                                ? 'Room Covered by OTA'
+                                : 'Fully Paid'}
+                            </div>
                           </div>
                         </div>
+                        {renderOtaPaymentBadges(r)}
                       </div>
 
                       {/* Action Buttons Toolbar for mobile */}
@@ -1281,6 +1507,7 @@ export default function BookingsAdminPage() {
                           <td className="p-3 font-mono font-semibold text-[#8D672F]">
                             <div>{r.booking_reference}</div>
                             <div className="mt-1">{renderSourceBadge(r)}</div>
+                            {renderOtaPaymentBadges(r)}
                           </td>
                           <td className="p-3">
                             <div className="font-semibold text-[#33271D]">{r.guest_name}</div>
@@ -1336,7 +1563,11 @@ export default function BookingsAdminPage() {
                                   className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-semibold bg-amber-50 hover:bg-amber-100 hover:border-amber-300 px-2 py-0.5 rounded border border-amber-200 transition-colors cursor-pointer"
                                   title="Click to assign a physical room"
                                 >
-                                  <span>Unassigned</span>
+                                  <span>
+                                    {Number(r.rooms_count || 1) > 1
+                                      ? `Unassigned (${r.rooms_count} Rooms)`
+                                      : 'Unassigned'}
+                                  </span>
                                 </button>
                                 <div className="text-[10px] text-[#786A5B] font-medium">{getCategoryBedSubtitle(r.category_id, r.category_name)}</div>
                               </div>
@@ -1344,12 +1575,18 @@ export default function BookingsAdminPage() {
                           </td>
                           <td className="p-3 text-[#786A5B]">
                             <div className="font-medium text-[#33271D]">{r.check_in_date} &rarr; {r.check_out_date}</div>
-                            <div className="text-[10px]">{numNights} Night(s)</div>
+                            <div className="text-[10px]">
+                              {numNights} Night(s){Number(r.rooms_count || 1) > 1 ? ` • ${r.rooms_count} Rooms` : ''}
+                            </div>
                           </td>
                           <td className="p-3 font-semibold text-[#33271D]">
                             <div>₹{r.total_amount.toLocaleString('en-IN')}</div>
                             <div className={`text-[10px] font-bold ${balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                              {balance > 0 ? `Due: ₹${balance.toLocaleString('en-IN')}` : 'Fully Paid'}
+                              {balance > 0
+                                ? `Due: ₹${balance.toLocaleString('en-IN')}`
+                                : r.ota_payment_responsibility === 'prepaid_by_ota'
+                                ? 'OTA Prepaid'
+                                : 'Fully Paid'}
                             </div>
                           </td>
                           <td className="p-3">
@@ -1596,6 +1833,7 @@ export default function BookingsAdminPage() {
                 <div><b>Booking Reference:</b> {checkInTarget.booking_reference}</div>
                 <div><b>Category:</b> {checkInTarget.category_name}</div>
                 <div><b>Dates:</b> {checkInTarget.check_in_date} to {checkInTarget.check_out_date}</div>
+                {renderOtaPaymentBadges(checkInTarget)}
               </div>
 
               {checkInTarget.assigned_room_numbers && checkInTarget.assigned_room_numbers.length > 1 ? (
@@ -1690,12 +1928,19 @@ export default function BookingsAdminPage() {
                       const roomList = matched.length > 0 ? matched : physicalRooms;
                       return [
                         { value: '', label: '-- Choose Clean Physical Room --' },
-                        ...roomList.map((pr) => ({
-                          value: pr.room_number,
-                          label: `Room #${pr.room_number} (Floor ${pr.floor_number}) — ${
-                            pr.operational_status === 'available' ? 'Available Clean' : pr.operational_status
-                          }`,
-                        })),
+                        ...roomList.map((pr) => {
+                          const conflict = findConflictingRoomBooking(pr.room_number, checkInTarget, bookings);
+                          return {
+                            value: pr.room_number,
+                            label: `Room #${pr.room_number} (Floor ${pr.floor_number}) — ${
+                              conflict
+                                ? `Blocked (${conflict.booking_reference})`
+                                : pr.operational_status === 'available'
+                                ? 'Available Clean'
+                                : pr.operational_status
+                            }`,
+                          };
+                        }),
                       ];
                     })()}
                     className="w-full"
@@ -1801,10 +2046,21 @@ export default function BookingsAdminPage() {
               <div className="p-3 rounded-2xl bg-[#F8F3E9]/50 border border-[#E6D9C5] space-y-1">
                 <div><b>Guest:</b> {checkOutTarget.guest_name}</div>
                 <div><b>Total Folio:</b> ₹{checkOutTarget.total_amount.toLocaleString('en-IN')}</div>
-                <div><b>Amount Paid:</b> ₹{checkOutTarget.paid_amount.toLocaleString('en-IN')}</div>
+                <div><b>Amount Paid / Covered:</b> ₹{checkOutTarget.paid_amount.toLocaleString('en-IN')}</div>
                 <div className="text-sm font-bold text-amber-800 pt-1 border-t border-[#E6D9C5]">
-                  Balance Due: ₹{Math.max(0, checkOutTarget.total_amount - checkOutTarget.paid_amount).toLocaleString('en-IN')}
+                  Balance Due at Reception: ₹{Math.max(0, checkOutTarget.total_amount - checkOutTarget.paid_amount).toLocaleString('en-IN')}
                 </div>
+                {renderOtaPaymentBadges(checkOutTarget)}
+                {(checkOutTarget.ota_payment_responsibility === 'prepaid_by_ota') && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-semibold">
+                    Room tariff is PREPAID VIA OTA – DO NOT COLLECT AGAIN from guest. Collect only incidental extras if Balance Due &gt; ₹0.
+                  </div>
+                )}
+                {(checkOutTarget.ota_payment_responsibility === 'pay_at_hotel' || checkOutTarget.payment_status === 'pay_at_hotel') && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-semibold">
+                    PAY AT HOTEL – COLLECT FROM GUEST directly at front desk.
+                  </div>
+                )}
               </div>
 
               {/* Multi-Room Departure Selector */}
@@ -2009,18 +2265,23 @@ export default function BookingsAdminPage() {
                     ...physicalRooms
                       .filter(
                         (pr) =>
-                          pr.category_id === assignRoomTarget.category_id ||
+                          isCategoryMatch(pr.category_id, assignRoomTarget.category_id) ||
                           pr.room_number === assignRoomTarget.assigned_room_number ||
                           pr.operational_status === 'available'
                       )
                       .map((pr) => {
-                        const isCategoryMatch = pr.category_id === assignRoomTarget.category_id;
+                        const exactCat = isCategoryMatch(pr.category_id, assignRoomTarget.category_id);
+                        const conflict = findConflictingRoomBooking(pr.room_number, assignRoomTarget, bookings);
                         const isAvailable = pr.operational_status === 'available';
-                        const statusTag = isAvailable ? 'Clean & Ready' : pr.operational_status;
-                        const matchTag = isCategoryMatch ? 'Exact Category' : 'Upgrade/Cross-type';
+                        const statusTag = conflict
+                          ? `Blocked (${conflict.booking_reference})`
+                          : isAvailable
+                          ? 'Clean & Ready'
+                          : pr.operational_status;
+                        const matchTag = exactCat ? 'Exact Category' : 'Upgrade/Cross-type';
                         return {
                           value: pr.room_number,
-                          label: `Room #${pr.room_number} (Floor ${pr.floor_number}) â€¢ ${matchTag} [${statusTag}]`,
+                          label: `Room #${pr.room_number} (Floor ${pr.floor_number}) • ${matchTag} [${statusTag}]`,
                         };
                       }),
                   ]}
@@ -2446,6 +2707,24 @@ export default function BookingsAdminPage() {
                   <div><span className="text-[#786A5B]">Check-out Date:</span> <span className="font-semibold text-[#33271D]">{selectedRes.check_out_date}</span></div>
                   <div><span className="text-[#786A5B]">Reservation Status:</span> <span className="font-bold uppercase text-[#8D672F]">{selectedRes.status}</span></div>
                   <div><span className="text-[#786A5B]">Payment Status:</span> <span className="font-bold uppercase text-[#8D672F]">{selectedRes.payment_status}</span></div>
+                  {isOtaBookingRecord(selectedRes) && (
+                    <div className="col-span-1 sm:col-span-2 p-3 rounded-2xl bg-[#FAF6EE] border border-[#E6D9C5] space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#6D4E21]">
+                          OTA Channel & Settlement Tracking
+                        </span>
+                        {renderSourceBadge(selectedRes)}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                        <div><span className="text-[#786A5B]">OTA Voucher ID:</span> <span className="font-mono font-bold text-[#33271D]">{selectedRes.ota_voucher_id || '—'}</span></div>
+                        <div><span className="text-[#786A5B]">External Conf #:</span> <span className="font-mono font-semibold text-[#33271D]">{selectedRes.ota_external_confirmation_no || '—'}</span></div>
+                        {selectedRes.ota_payment_reference && (
+                          <div className="sm:col-span-2"><span className="text-[#786A5B]">OTA Payment Ref:</span> <span className="font-mono font-semibold text-[#33271D]">{selectedRes.ota_payment_reference}</span></div>
+                        )}
+                      </div>
+                      {renderOtaPaymentBadges(selectedRes)}
+                    </div>
+                  )}
 
                   {/* Room Allocation Breakdown */}
                   {((selectedRes.booking_rooms && selectedRes.booking_rooms.length > 0) ||
@@ -2758,6 +3037,17 @@ export default function BookingsAdminPage() {
                     <span>Change Room</span>
                   </button>
                 )}
+                {selectedRes.status !== 'cancelled' && selectedRes.status !== 'checked_out' && isOtaBookingRecord(selectedRes) && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditOta(selectedRes)}
+                    className="px-3 py-1.5 rounded-xl bg-[#FAF6EE] border border-[#8D672F]/40 hover:bg-[#EFE3D6] text-[#6D4E21] text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                    title="Modify OTA stay dates, category, or guest notes"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-[#8D672F]" />
+                    <span>Edit OTA Stay</span>
+                  </button>
+                )}
                 {selectedRes.status !== 'cancelled' && selectedRes.status !== 'checked_out' && (
                   <button
                     type="button"
@@ -2795,15 +3085,25 @@ export default function BookingsAdminPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {selectedRes.payment_status !== 'successful' && selectedRes.status !== 'cancelled' && (
-                  <button
-                    disabled={actionLoading}
-                    onClick={() => handleMarkPaid(selectedRes.booking_reference, selectedRes.total_amount)}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    Mark Paid (Front Desk)
-                  </button>
-                )}
+                {selectedRes.payment_status !== 'successful' &&
+                  selectedRes.status !== 'cancelled' &&
+                  !(
+                    selectedRes.ota_payment_responsibility === 'prepaid_by_ota' &&
+                    Math.max(0, selectedRes.total_amount - selectedRes.paid_amount) <= 0
+                  ) && (
+                    <button
+                      disabled={actionLoading}
+                      onClick={() =>
+                        handleMarkPaid(
+                          selectedRes.booking_reference,
+                          Math.max(0, selectedRes.total_amount - selectedRes.paid_amount) || selectedRes.total_amount
+                        )
+                      }
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Mark Paid (Front Desk)
+                    </button>
+                  )}
 
                 {selectedRes.status !== 'cancelled' && selectedRes.status !== 'checked_out' && (
                   <button
@@ -2917,7 +3217,152 @@ export default function BookingsAdminPage() {
         onSuccess={() => {
           fetchBookings();
         }}
+        onInspectExisting={(existing) => {
+          setShowOtaModal(false);
+          setSelectedRes(existing as Booking);
+        }}
       />
+
+      {/* --- MODAL 11: EDIT / MODIFY OTA STAY MODAL --- */}
+      {editOtaTarget && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditOtaTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3.5 sm:p-4"
+        >
+          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-[#E6D9C5] space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">
+                  Modify OTA Reservation
+                </span>
+                <h3 className="text-lg font-serif text-[#33271D] font-bold">
+                  {editOtaTarget.booking_reference} &bull; {editOtaTarget.ota_voucher_id || editOtaTarget.ota_platform_name || 'OTA'}
+                </h3>
+              </div>
+              <button
+                onClick={() => setEditOtaTarget(null)}
+                className="text-xs text-[#786A5B] hover:text-black cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#33271D] mb-1">Check-in Date</label>
+                  <input
+                    type="date"
+                    value={editOtaCheckIn}
+                    onChange={(e) => setEditOtaCheckIn(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/40"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#33271D] mb-1">Checkout Date</label>
+                  <input
+                    type="date"
+                    value={editOtaCheckOut}
+                    onChange={(e) => setEditOtaCheckOut(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/40"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#33271D] mb-1">Room Category</label>
+                  <select
+                    value={editOtaCategoryId}
+                    onChange={(e) => setEditOtaCategoryId(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-white"
+                  >
+                    {categories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#33271D] mb-1">Rooms Count</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={editOtaRoomsCount}
+                    onChange={(e) => setEditOtaRoomsCount(Math.max(1, parseInt(e.target.value || '1', 10)))}
+                    className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/40 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[#33271D] mb-1">Guest Full Name</label>
+                  <input
+                    type="text"
+                    value={editOtaGuestName}
+                    onChange={(e) => setEditOtaGuestName(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-[#E6D9C5]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#33271D] mb-1">Mobile Number</label>
+                  <input
+                    type="text"
+                    value={editOtaGuestPhone}
+                    onChange={(e) => setEditOtaGuestPhone(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-[#E6D9C5] font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#33271D] mb-1">Special Requests / Remarks</label>
+                <input
+                  type="text"
+                  value={editOtaSpecialRequests}
+                  onChange={(e) => setEditOtaSpecialRequests(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-[#E6D9C5]"
+                  placeholder="Optional guest notes"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#33271D] mb-1">Modification Reason</label>
+                <input
+                  type="text"
+                  value={editOtaReason}
+                  onChange={(e) => setEditOtaReason(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-[#E6D9C5]"
+                  placeholder="e.g. Guest rescheduled dates via OTA"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E6D9C5]">
+              <button
+                type="button"
+                onClick={() => setEditOtaTarget(null)}
+                className="px-4 py-2 rounded-xl border border-[#E6D9C5] text-xs text-[#786A5B] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={handleSaveEditOta}
+                className="px-5 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black disabled:opacity-50 text-[#FAF6EE] font-bold text-xs cursor-pointer"
+              >
+                {actionLoading ? 'Saving...' : 'Save Changes & Recheck Inventory'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

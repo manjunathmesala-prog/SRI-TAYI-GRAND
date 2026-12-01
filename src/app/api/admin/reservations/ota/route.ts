@@ -1,9 +1,153 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
+import { repo } from '@/lib/db/repository';
 import { notifySuperAdmin } from '@/lib/notifications/engine';
+import {
+  DuplicateOtaVoucherError,
+  OtaBookingService,
+  isOtaBookingRecord,
+} from '@/lib/services/ota-booking-service';
 
 export const dynamic = 'force-dynamic';
+
+export async function GET(req: NextRequest) {
+  try {
+    const auth = verifyStaffRole(req, [
+      'Super Admin',
+      'Hotel Manager',
+      'Front Desk',
+      'Receptionist',
+      'Accounts',
+    ]);
+    if (!auth.authorized || !auth.session) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized: Staff session required' },
+        { status: 403 }
+      );
+    }
+
+    const { searchParams } = new URL(req.url);
+
+    // 1. Guest phone lookup
+    const lookupPhone = searchParams.get('lookupPhone');
+    if (lookupPhone !== null) {
+      const guests = await OtaBookingService.findMatchingGuestsByPhone(lookupPhone);
+      return NextResponse.json({ success: true, guests });
+    }
+
+    // 2. Date-range category & physical room availability
+    if (searchParams.get('checkAvailability') === '1') {
+      const categoryId = searchParams.get('categoryId') || '';
+      const checkInDate = searchParams.get('checkIn') || '';
+      const checkOutDate = searchParams.get('checkOut') || '';
+      const roomsCount = Number(searchParams.get('roomsCount') || 1);
+      const excludeBookingReference = searchParams.get('excludeRef') || undefined;
+
+      if (!categoryId || !checkInDate || !checkOutDate) {
+        return NextResponse.json(
+          { success: false, error: 'categoryId, checkIn, and checkOut are required.' },
+          { status: 400 }
+        );
+      }
+
+      const availability = await OtaBookingService.checkRoomAvailability({
+        categoryId,
+        checkInDate,
+        checkOutDate,
+        roomsCount,
+        excludeBookingReference,
+      });
+
+      return NextResponse.json({ success: true, ...availability });
+    }
+
+    // 3. Duplicate voucher check
+    if (searchParams.get('validateVoucher') === '1') {
+      const otaPlatform = searchParams.get('platform') || '';
+      const otaVoucherId = searchParams.get('voucherId') || '';
+      const excludeBookingReference = searchParams.get('excludeRef') || undefined;
+      const result = await OtaBookingService.validateOtaVoucher({
+        otaPlatform,
+        otaVoucherId,
+        excludeBookingReference,
+      });
+      return NextResponse.json({
+        success: true,
+        isDuplicate: result.isDuplicate,
+        existingReservation: result.existingBooking,
+      });
+    }
+
+    // 4. Single OTA reservation details + settlement history
+    const ref = searchParams.get('ref');
+    if (ref) {
+      const details = await OtaBookingService.getOtaBookingDetails(ref);
+      if (!details) {
+        return NextResponse.json({ success: false, error: `OTA reservation '${ref}' not found.` }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, ...details });
+    }
+
+    // 5. Default: List all OTA bookings + configured platforms + settlement summary
+    await Promise.all([repo.ensureBookingsLoaded(), repo.ensurePaymentsLoaded()]);
+    const platforms = await OtaBookingService.listOtaPlatforms();
+
+    const platformFilter = (searchParams.get('platform') || '').toLowerCase().trim();
+    const settlementFilter = (searchParams.get('settlementStatus') || '').toLowerCase().trim();
+    const search = (searchParams.get('search') || '').toLowerCase().trim();
+
+    let reservations = repo.getBookings().filter(isOtaBookingRecord);
+
+    if (platformFilter && platformFilter !== 'all') {
+      reservations = reservations.filter(
+        (b) => (b.ota_platform || b.booking_source || '').toLowerCase() === platformFilter
+      );
+    }
+    if (settlementFilter && settlementFilter !== 'all') {
+      reservations = reservations.filter(
+        (b) => (b.ota_settlement_status || 'not_applicable').toLowerCase() === settlementFilter
+      );
+    }
+    if (search) {
+      reservations = reservations.filter(
+        (b) =>
+          b.booking_reference.toLowerCase().includes(search) ||
+          (b.ota_voucher_id || '').toLowerCase().includes(search) ||
+          b.guest_name.toLowerCase().includes(search) ||
+          b.guest_phone.includes(search)
+      );
+    }
+
+    const activeOtas = repo.getBookings().filter((b) => isOtaBookingRecord(b) && b.status !== 'cancelled');
+    const prepaidBookings = activeOtas.filter(
+      (b) => b.ota_payment_responsibility === 'prepaid_by_ota' || (b.payment_method === 'online' && b.payment_status === 'successful')
+    );
+    const pendingSettlements = prepaidBookings.filter(
+      (b) => (b.ota_settlement_status || 'pending') === 'pending' || b.ota_settlement_status === 'partially_settled'
+    );
+    const settledBookings = prepaidBookings.filter((b) => b.ota_settlement_status === 'settled');
+
+    return NextResponse.json({
+      success: true,
+      platforms,
+      reservations,
+      summary: {
+        totalOtaBookings: activeOtas.length,
+        prepaidCount: prepaidBookings.length,
+        payAtHotelCount: activeOtas.length - prepaidBookings.length,
+        pendingSettlementCount: pendingSettlements.length,
+        pendingSettlementGross: pendingSettlements.reduce((s, b) => s + Number(b.total_amount || 0), 0),
+        settledCount: settledBookings.length,
+        settledNetAmount: settledBookings.reduce((s, b) => s + Number(b.ota_settlement_amount || 0), 0),
+      },
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Failed to load OTA reservations.' },
+      { status: 400 }
+    );
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,130 +158,233 @@ export async function POST(req: NextRequest) {
       'Receptionist',
       'Accounts',
     ]);
-    if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error || 'Unauthorized: Staff session required' }, { status: 403 });
+    if (!auth.authorized || !auth.session) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized: Staff session required' },
+        { status: 403 }
+      );
     }
 
     const body = await req.json();
+    const action = body.action || 'create_ota_booking';
 
-    if (!body.channelId) {
-      return NextResponse.json({ success: false, error: 'Aggregator channel selection is required.' }, { status: 400 });
-    }
-
-    if (!body.otaBookingReference || !body.otaBookingReference.trim()) {
-      return NextResponse.json({ success: false, error: 'OTA Booking Voucher Reference ID is required.' }, { status: 400 });
-    }
-
-    if (!body.guestName || !body.guestName.trim()) {
-      return NextResponse.json({ success: false, error: 'Guest Full Name is required.' }, { status: 400 });
-    }
-
-    if (!body.guestPhone || !body.guestPhone.trim()) {
-      return NextResponse.json({ success: false, error: 'Guest Contact Phone Number is required.' }, { status: 400 });
-    }
-
-    if (!body.checkInDate || !body.checkOutDate) {
-      return NextResponse.json({ success: false, error: 'Check-in and check-out dates are required.' }, { status: 400 });
-    }
-
-    const totalAmount = Number(body.totalAmountInr);
-    if (isNaN(totalAmount) || totalAmount <= 0) {
-      return NextResponse.json({ success: false, error: 'Valid total booking amount is required.' }, { status: 400 });
-    }
-
-    const staffName = auth.session?.name || 'Front Desk Duty Officer';
-
-    // Deduplication check
-    const existing = repo.getBookings().find(
-      (b) =>
-        b.booking_reference === body.otaBookingReference.trim() ||
-        (b.internal_notes && b.internal_notes.includes(body.otaBookingReference.trim()))
-    );
-
-    if (existing) {
+    if (action === 'update_platforms') {
+      const updated = await OtaBookingService.updateOtaPlatforms(auth.session, body.platforms);
       return NextResponse.json({
         success: true,
-        reservation: existing,
-        isExisting: true,
-        message: 'This OTA booking voucher was already recorded previously in PMS.',
+        platforms: updated,
+        message: 'OTA platform configuration updated successfully.',
       });
     }
 
-    // Resolve category
-    const categories = repo.getCategories();
-    const targetCat =
-      categories.find((c) => c.id === body.roomTypeId || c.slug === body.roomTypeId) ||
-      categories[0];
-
-    const isPrepaid = body.paymentCollectionType === 'prepaid_by_ota';
-    const subtotal = Math.round(totalAmount / 1.12);
-    const tax = totalAmount - subtotal;
-
-    const newBooking = await repo.createBooking(
-      {
-        guest_id: `guest_${Date.now()}`,
-        guest_name: body.guestName.trim(),
-        guest_phone: body.guestPhone.trim(),
-        guest_email: body.guestEmail?.trim() || '',
-        check_in_date: body.checkInDate,
-        check_out_date: body.checkOutDate,
-        category_id: targetCat ? targetCat.id : 'cat_deluxe',
-        category_name: targetCat ? targetCat.name : 'Deluxe Room',
-        adults_count: Number(body.numAdults || 2),
-        children_count: Number(body.numChildren || 0),
-        rooms_count: 1,
-        status: body.instantCheckIn ? 'checked_in' : 'confirmed',
-        payment_status: isPrepaid ? 'successful' : 'pay_at_hotel',
-        payment_method: isPrepaid ? 'online' : 'pay_at_hotel',
-        subtotal_amount: subtotal,
-        tax_amount: tax,
-        additional_charges_amount: 0,
-        total_amount: totalAmount,
-        paid_amount: isPrepaid ? totalAmount : 0,
-        booking_source: body.channelId || 'ota',
-        special_requests: body.specialRequests?.trim(),
-        internal_notes: `OTA Channel: ${body.channelName || body.channelId} | Voucher: ${body.otaBookingReference.trim()} | Comm: ${body.commissionPercent || 18}% | Net: ₹${body.netHotelPayoutInr || (totalAmount - Math.round(totalAmount * 0.18))}`,
-      },
-      staffName
-    );
-
-    // If specific physical room assigned
-    if (body.assignedRoomNumber) {
-      try {
-        await repo.assignRoomToBooking(
-          String(body.assignedRoomNumber).trim(),
-          newBooking.booking_reference,
-          newBooking.guest_name,
-          staffName
-        );
-      } catch (assignErr) {
-        console.warn('Physical room auto-assign warning:', assignErr);
-      }
+    if (action === 'reconcile_settlement') {
+      const result = await OtaBookingService.reconcileOtaSettlement(auth.session, body);
+      return NextResponse.json({
+        success: true,
+        ...result,
+        message: `OTA bank settlement reconciled for ${result.booking.booking_reference}.`,
+      });
     }
 
-    notifySuperAdmin({
-      eventType: 'EVENT_NEW_BOOKING',
-      payload: {
-        guestName: newBooking.guest_name,
-        bookingReference: newBooking.booking_reference,
-        categoryName: newBooking.category_name,
-        totalAmount: newBooking.total_amount,
-        source: body.channelName || body.channelId,
-        staffName,
-      },
+    if (action === 'allocate_rooms') {
+      const roomNumbers = Array.isArray(body.roomNumbers)
+        ? body.roomNumbers
+        : body.roomNumber
+        ? [String(body.roomNumber)]
+        : [];
+      const booking = await OtaBookingService.allocateRoomInventory(auth.session, {
+        bookingReference: body.bookingReference,
+        roomNumbers,
+      });
+      return NextResponse.json({
+        success: true,
+        reservation: booking,
+        booking,
+        message: `Room(s) assigned cleanly to ${booking.booking_reference}.`,
+      });
+    }
+
+    if (action === 'modify_booking') {
+      const booking = await OtaBookingService.modifyOtaBooking(auth.session, body);
+      return NextResponse.json({
+        success: true,
+        reservation: booking,
+        booking,
+        message: `OTA reservation ${booking.booking_reference} modified successfully.`,
+      });
+    }
+
+    if (action === 'cancel_booking') {
+      const booking = await OtaBookingService.cancelOtaBooking(auth.session, {
+        bookingReference: body.bookingReference,
+        reason: body.reason,
+        markNoShow: Boolean(body.markNoShow),
+      });
+      return NextResponse.json({
+        success: true,
+        reservation: booking,
+        booking,
+        message: `OTA reservation ${booking.booking_reference} ${booking.status === 'no_show' ? 'marked No-Show' : 'cancelled'} and inventory released.`,
+      });
+    }
+
+    // Default: Create OTA Booking (supports both simplified fields & backward-compatible payload names)
+    const { reservation, isIdempotentReplay } = await OtaBookingService.createOtaBooking(auth.session, {
+      otaPlatform: body.otaPlatform || body.channelId || '',
+      otaPlatformName: body.otaPlatformName || body.channelName,
+      otaVoucherId: body.otaVoucherId || body.otaBookingReference || '',
+      externalConfirmationNo: body.externalConfirmationNo,
+      otaBookingDate: body.otaBookingDate,
+      categoryId: body.categoryId || body.roomTypeId || '',
+      roomsCount: Number(body.roomsCount || 1),
+      assignedRoomNumber: body.assignedRoomNumber,
+      assignedRoomNumbers: body.assignedRoomNumbers,
+      roomPreference: body.roomPreference,
+      checkInDate: body.checkInDate,
+      checkOutDate: body.checkOutDate,
+      adultsCount: Number(body.adultsCount ?? body.numAdults ?? 2),
+      childrenCount: Number(body.childrenCount ?? body.numChildren ?? 0),
+      guestName: body.guestName || '',
+      guestPhone: body.guestPhone || '',
+      guestEmail: body.guestEmail,
+      matchedGuestId: body.matchedGuestId,
+      specialRequests: body.specialRequests,
+      guestRemarks: body.guestRemarks,
+      paymentResponsibility: body.paymentResponsibility || body.paymentCollectionType || 'prepaid_by_ota',
+      otaPaymentReference: body.otaPaymentReference,
+      currency: body.currency || 'INR',
+      grossVoucherAmount: Number(body.grossVoucherAmount ?? body.totalAmountInr),
+      taxAmount: body.taxAmount !== undefined ? Number(body.taxAmount) : undefined,
+      taxSupplied: Boolean(body.taxSupplied),
+      instantCheckIn: Boolean(body.instantCheckIn),
+      idempotencyKey: body.idempotencyKey,
+    });
+
+    if (!isIdempotentReplay) {
+      notifySuperAdmin({
+        eventType: 'EVENT_NEW_BOOKING',
+        payload: {
+          guestName: reservation.guest_name,
+          bookingReference: reservation.booking_reference,
+          categoryName: reservation.category_name,
+          totalAmount: reservation.total_amount,
+          source: reservation.ota_platform_name || reservation.booking_source || 'OTA',
+          staffName: auth.session.name,
+        },
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      reservation,
+      isExisting: false,
+      isIdempotentReplay,
+      message: isIdempotentReplay
+        ? `Idempotent replay: OTA booking #${reservation.booking_reference} already persisted.`
+        : `OTA booking #${reservation.booking_reference} saved and room inventory blocked.`,
+    });
+  } catch (err: any) {
+    if (err instanceof DuplicateOtaVoucherError) {
+      return NextResponse.json(
+        {
+          success: false,
+          duplicateVoucher: true,
+          isExisting: true,
+          error: err.message,
+          existingReservation: err.existingReservation,
+          reservation: err.existingReservation,
+        },
+        { status: 409 }
+      );
+    }
+
+    const msg = String(err?.message || 'Failed to record OTA reservation');
+    const isForbidden = msg.startsWith('Forbidden');
+    const isConflict =
+      msg.includes('Conflict') ||
+      msg.includes('Insufficient') ||
+      msg.includes('Unavailable') ||
+      msg.includes('Duplicate') ||
+      msg.includes('Overbooking') ||
+      msg.includes('Cannot');
+
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: isForbidden ? 403 : isConflict ? 409 : 400 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const auth = verifyStaffRole(req, [
+      'Super Admin',
+      'Hotel Manager',
+      'Front Desk',
+      'Receptionist',
+      'Accounts',
+    ]);
+    if (!auth.authorized || !auth.session) {
+      return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: 403 });
+    }
+
+    const body = await req.json();
+    if (body.action === 'reconcile_settlement') {
+      const result = await OtaBookingService.reconcileOtaSettlement(auth.session, body);
+      return NextResponse.json({ success: true, ...result });
+    }
+    if (body.action === 'allocate_rooms') {
+      const booking = await OtaBookingService.allocateRoomInventory(auth.session, body);
+      return NextResponse.json({ success: true, reservation: booking, booking });
+    }
+
+    const booking = await OtaBookingService.modifyOtaBooking(auth.session, body);
+    return NextResponse.json({
+      success: true,
+      reservation: booking,
+      booking,
+      message: `OTA reservation ${booking.booking_reference} updated.`,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to update OTA reservation');
+    const isForbidden = msg.startsWith('Forbidden');
+    const isConflict = msg.includes('Conflict') || msg.includes('Unavailable') || msg.includes('Cannot');
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: isForbidden ? 403 : isConflict ? 409 : 400 }
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized || !auth.session) {
+      return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: 403 });
+    }
+
+    const { searchParams } = new URL(req.url);
+    const bookingReference = searchParams.get('bookingReference') || '';
+    const reason = searchParams.get('reason') || 'Cancelled by Front Desk Manager';
+    const markNoShow = searchParams.get('noShow') === '1';
+
+    if (!bookingReference) {
+      return NextResponse.json({ success: false, error: 'bookingReference is required.' }, { status: 400 });
+    }
+
+    const booking = await OtaBookingService.cancelOtaBooking(auth.session, {
+      bookingReference,
+      reason,
+      markNoShow,
     });
 
     return NextResponse.json({
       success: true,
-      reservation: newBooking,
-      isExisting: false,
-      message: 'OTA reservation recorded successfully and room inventory blocked.',
+      reservation: booking,
+      booking,
+      message: `Reservation ${booking.booking_reference} ${markNoShow ? 'marked No-Show' : 'cancelled'} and room inventory released.`,
     });
   } catch (err: any) {
-    console.error('Failed to record OTA booking:', err);
-    return NextResponse.json(
-      { success: false, error: err.message || 'Internal error recording OTA reservation' },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: false, error: err?.message || 'Cancellation failed' }, { status: 400 });
   }
 }

@@ -179,7 +179,12 @@ export default function AnanthaWalkInPage() {
         event.eventType === 'room_status_changed' ||
         event.eventType === 'housekeeping_updated' ||
         event.eventType === 'check_in' ||
-        event.eventType === 'check_out'
+        event.eventType === 'check_out' ||
+        event.eventType === 'booking_created' ||
+        event.eventType === 'booking_updated' ||
+        event.eventType === 'ota_booking_created' ||
+        event.eventType === 'ota_booking_updated' ||
+        event.eventType === 'ota_settlement_updated'
       ) {
         fetchData();
         loadWalkInQueue();
@@ -505,12 +510,13 @@ export default function AnanthaWalkInPage() {
     try {
       setSubmitting(true);
 
+      const uniquePayRefSuffix = `${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
       let pMethod: 'cash' | 'upi' | 'card' = paymentMethod;
       let finalPayRef = transactionRef.trim();
       if (!finalPayRef) {
-        if (pMethod === 'cash') finalPayRef = `CASH-DRAWER-₹${paidAmountNum}`;
-        else if (pMethod === 'upi') finalPayRef = upiUtr.trim() ? `UPI-UTR-${upiUtr.trim().toUpperCase()}` : `UPI-VERIFIED-${Date.now().toString().slice(-6)}`;
-        else if (pMethod === 'card') finalPayRef = `POS-${cardNetwork.toUpperCase()}-${cardLast4.trim() ? `****${cardLast4.trim()}` : 'CARD'}-${cardAuthCode.trim() ? cardAuthCode.trim().toUpperCase() : 'AUTH'}`;
+        if (pMethod === 'cash') finalPayRef = `FD-CASH-${uniquePayRefSuffix}-₹${paidAmountNum}`;
+        else if (pMethod === 'upi') finalPayRef = upiUtr.trim() ? `UPI-UTR-${upiUtr.trim().toUpperCase()}-${uniquePayRefSuffix}` : `UPI-VERIFIED-${uniquePayRefSuffix}`;
+        else if (pMethod === 'card') finalPayRef = `POS-${cardNetwork.toUpperCase()}-${cardLast4.trim() ? `****${cardLast4.trim()}` : 'CARD'}-${cardAuthCode.trim() ? cardAuthCode.trim().toUpperCase() : 'AUTH'}-${uniquePayRefSuffix}`;
       }
 
       const notesArr = [
@@ -562,7 +568,7 @@ export default function AnanthaWalkInPage() {
         paymentMethod: pMethod,
         pricingMode,
         amountCollected: paidAmountNum,
-        paymentReference: transactionRef.trim() || `FD-COLLECTED-₹${paidAmountNum}`,
+        paymentReference: finalPayRef,
         issueKeycard: false, // We activate keycard explicitly in post-booking step per user requirement!
         specialRequests: notesArr || undefined,
         staffName: 'Front Desk Lead',

@@ -330,12 +330,22 @@ export function PrintGstInvoiceModal({
                 <span className="font-mono">₹ {grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
               </div>
               <div className="flex justify-between items-center text-xs text-[#2E7D32]">
-                <span>Amount Paid:</span>
+                <span>
+                  {booking.ota_payment_responsibility === 'prepaid_by_ota'
+                    ? 'Paid / Covered via OTA:'
+                    : 'Amount Paid:'}
+                </span>
                 <span className="font-mono font-bold">₹ {totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
               </div>
               <div className="flex justify-between items-center text-xs text-gray-700">
                 <span>Payment Method:</span>
-                <span className="uppercase font-bold">{booking.payment_method || 'CASH'}</span>
+                <span className="uppercase font-bold">
+                  {booking.ota_payment_responsibility === 'prepaid_by_ota'
+                    ? `OTA PREPAID${booking.ota_voucher_id ? ` (${booking.ota_voucher_id})` : ''}`
+                    : booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_status === 'pay_at_hotel'
+                    ? `PAY AT HOTEL${booking.ota_voucher_id ? ` (${booking.ota_voucher_id})` : ''}`
+                    : booking.payment_method || 'CASH'}
+                </span>
               </div>
               <div className="flex justify-between items-center text-sm font-extrabold pt-2 border-t border-[#EFE3D6]">
                 <span>Balance Due:</span>
@@ -346,14 +356,19 @@ export function PrintGstInvoiceModal({
 
               {/* Settlement Stamp Badge */}
               <div className="pt-2 text-center">
-                {isSettled ? (
+                {booking.ota_payment_responsibility === 'prepaid_by_ota' ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold tracking-wider uppercase">
+                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>PREPAID VIA OTA – DO NOT COLLECT AGAIN</span>
+                  </span>
+                ) : isSettled ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-extrabold tracking-wider uppercase">
                     <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                     <span>PAID & SETTLED</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-800 text-[11px] font-extrabold tracking-wider uppercase">
-                    <span>PAY AT HOTEL / DUE</span>
+                    <span>PAY AT HOTEL – COLLECT FROM GUEST</span>
                   </span>
                 )}
               </div>

@@ -311,8 +311,11 @@ export default function AdminChannelsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/60">
         <div>
           <h1 className="text-2xl sm:text-3xl font-serif font-bold text-[#2A1D13] tracking-tight">
-            Channel Manager
+            Channel Manager &amp; Rate Parity Console
           </h1>
+          <p className="text-xs text-[#786A5B] mt-0.5">
+            Track channel rate buffers and test simulated webhook pushes. Reception OTA bookings are recorded manually via Bookings &rarr; + Record OTA Booking (live external OTA API feeds are not connected).
+          </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -332,7 +335,7 @@ export default function AdminChannelsPage() {
             className="px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-semibold text-xs flex items-center gap-2 shadow-sm transition-all cursor-pointer active:scale-98"
           >
             <ArrowRightLeft className={`w-3.5 h-3.5 ${syncAllLoading ? 'animate-spin' : ''}`} />
-            <span>{syncAllLoading ? 'Syncing...' : 'Sync All Channels'}</span>
+            <span>{syncAllLoading ? 'Checking ARI...' : 'Run All ARI Checks'}</span>
           </button>
         </div>
       </div>
@@ -474,7 +477,7 @@ export default function AdminChannelsPage() {
                           ch.isConnected ? 'bg-emerald-500' : 'bg-stone-400'
                         }`}
                       />
-                      {ch.isConnected ? '2-Way Synced' : 'Sync Paused'}
+                      {ch.isConnected ? 'Manual / Sim Active' : 'Paused'}
                     </span>
                   </div>
 
@@ -510,7 +513,7 @@ export default function AdminChannelsPage() {
 
                   {/* Last Sync Info */}
                   <div className="text-[10px] text-stone-500 mb-3 flex items-center justify-between">
-                    <span>Last ARI Sync:</span>
+                    <span>Last ARI Check:</span>
                     <span className="font-mono text-stone-700">
                       {ch.lastSyncAt ? new Date(ch.lastSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Never'}
                     </span>
@@ -528,7 +531,7 @@ export default function AdminChannelsPage() {
                   }`}
                 >
                   <RefreshCw className={`w-3 h-3 ${isCurrentlySyncing ? 'animate-spin' : ''}`} />
-                  <span>{isCurrentlySyncing ? 'Pushing ARI...' : 'Sync Channel Now'}</span>
+                  <span>{isCurrentlySyncing ? 'Checking ARI...' : 'Run ARI Check'}</span>
                 </button>
               </div>
             );

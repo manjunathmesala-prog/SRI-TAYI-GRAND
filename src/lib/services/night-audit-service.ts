@@ -21,6 +21,54 @@ import {
   getSupabasePgPool,
 } from '../db/supabase-sync';
 
+export function getISTDateString(input: Date | string = new Date()): string {
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  const d = typeof input === 'string' ? new Date(input) : input;
+  if (isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+export function getISTTimeParts(now: Date = new Date()): { dateStr: string; hour: number; minute: number; totalMinutes: number } {
+  const dateStr = getISTDateString(now);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value || 0) % 24;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+  return { dateStr, hour, minute, totalMinutes: hour * 60 + minute };
+}
+
+export function getPreviousDateStr(dateStr: string): string {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Resolves the authoritative hotel business date in Asia/Kolkata (IST) for scheduled runs.
+ * Post-midnight runs (00:00 - 05:59 IST) close the just-ended hotel business day (yesterday IST).
+ */
+export function getScheduledBusinessDateIST(now: Date = new Date()): string {
+  const { dateStr, hour } = getISTTimeParts(now);
+  if (hour < 6) {
+    return getPreviousDateStr(dateStr);
+  }
+  return dateStr;
+}
+
 export interface AuditReportData {
   businessDate: string;
   auditId?: string;
@@ -28,8 +76,12 @@ export interface AuditReportData {
   cutoffTime?: string;
   hotelName?: string;
   isTest?: boolean;
+  reconciled?: boolean;
+  reconciliationWarnings?: string[];
+  unavailableIntegrations?: string[];
   outstandingBalancesList?: Array<{
     bookingId: string;
+    bookingReference?: string;
     guestName: string;
     roomNumber?: string;
     totalAmount: number;
@@ -68,6 +120,15 @@ export interface AuditReportData {
     checkIns: number;
     checkouts: number;
   };
+  otaSummary?: {
+    activeOtaCount: number;
+    prepaidOtaCount: number;
+    prepaidOtaVoucherTotal: number;
+    payAtHotelOtaCount: number;
+    pendingSettlementCount: number;
+    pendingSettlementAmount: number;
+    settledAmount: number;
+  };
 
   // Section C: Revenue Summary
   revenue: {
@@ -100,6 +161,7 @@ export interface AuditReportData {
   // Section E: Cash Register Status
   cashRegister?: {
     activeShiftManager: string;
+    shiftStatus?: 'open' | 'closed' | 'none';
     openingBalance: number;
     cashCollections: number;
     cashExpenses: number;
@@ -122,6 +184,7 @@ export interface AuditReportData {
     dailyTotal: number;
     cashExpenses?: number;
     onlineExpenses?: number;
+    pendingExpenses?: number;
     categoryBreakdown?: Array<{ category: string; amount: number }>;
     itemized?: Array<{ description: string; category: string; amount: number; paymentMethod: string }>;
   };
@@ -168,6 +231,8 @@ export interface NightAuditRunResult {
   pdfFilename?: string;
   sha256?: string;
   isIdempotentReplay?: boolean;
+  skipped?: boolean;
+  skipReason?: string;
 }
 
 export class NightAuditService {
@@ -176,9 +241,13 @@ export class NightAuditService {
   private waService = new WhatsAppDeliveryService();
 
   public async generateAuditData(businessDate: string, auditId?: string, isTest?: boolean): Promise<AuditReportData> {
-    await repo.ensureSettingsLoaded();
+    // Hydrate ALL authoritative operational & financial records directly from live Supabase PostgreSQL
+    await repo.ensureAllLoaded();
 
-    const targetDate = parseISO(businessDate);
+    const normalizedBusinessDate = getISTDateString(businessDate) || getISTDateString(new Date());
+    const todayIST = getISTDateString(new Date());
+    const targetDate = parseISO(normalizedBusinessDate);
+
     const bookings = repo.getBookings();
     const payments = repo.getPayments();
     const expenses = repo.getExpenses();
@@ -187,76 +256,143 @@ export class NightAuditService {
     const allReviews = repo.getReviews(true);
     const staffAttendance = repo.getStaffAttendance();
     const dailyClosings = repo.getDailyClosings();
+    const cashShifts = repo.getCashShifts();
+    const cashTransactions = repo.getCashTransactions();
     const auditLogs = repo.getAuditLogs();
-    const hallEnquiries = (repo as any).hallEnquiries || [];
+    const hallEnquiries = repo.getHallEnquiries();
+    const conventionQuotes = repo.getConventionQuotes();
 
     // --- Section A: Room Occupancy & Operational State ---
     const totalRooms = rooms.length;
     const occupiedRooms = rooms.filter((r) => r.operational_status === 'occupied').length;
-    const cleanRooms = rooms.filter((r) => r.operational_status === 'available').length;
-    const dirtyRooms = rooms.filter((r) => r.operational_status === 'cleaning').length;
-    const maintenanceRooms = rooms.filter((r) => r.operational_status === 'maintenance').length;
-    const availableRooms = Math.max(0, totalRooms - occupiedRooms - maintenanceRooms);
-    const occupancyRate = totalRooms > 0 ? (occupiedRooms / totalRooms) * 100 : 0;
+    const maintenanceRooms = rooms.filter(
+      (r) => r.operational_status === 'maintenance' || r.operational_status === 'out_of_service'
+    ).length;
+    const dirtyRooms = rooms.filter(
+      (r) =>
+        r.operational_status === 'cleaning' ||
+        (r.operational_status === 'available' && r.housekeeping_status === 'dirty')
+    ).length;
+    const cleanRooms = rooms.filter(
+      (r) => r.operational_status === 'available' && r.housekeeping_status !== 'dirty'
+    ).length;
+    // Policy: Do not count maintenance or dirty/uncleaned rooms as ready-for-sale available inventory
+    const availableRooms = cleanRooms;
+    const occupancyRate = totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 1000) / 10 : 0;
 
     // --- Section B: Booking & Reservation Summary ---
-    const activeBookings = bookings.filter((b) => {
+    // 1. Night-stay bookings (used for nightly tariff accrual without double-counting checkout day)
+    const stayNightBookings = bookings.filter((b) => {
       if (b.status === 'cancelled' || b.status === 'no_show') return false;
-      if (!b.check_in_date || !b.check_out_date) return false;
-      try {
-        const inDate = parseISO(b.check_in_date);
-        const outDate = parseISO(b.check_out_date);
-        return inDate <= targetDate && outDate >= targetDate;
-      } catch {
-        return false;
-      }
+      const inStr = getISTDateString(b.check_in_date);
+      const outStr = getISTDateString(b.check_out_date);
+      if (!inStr || !outStr) return false;
+      return (inStr <= normalizedBusinessDate && outStr > normalizedBusinessDate) ||
+        (inStr === normalizedBusinessDate && outStr === normalizedBusinessDate);
     });
 
-    const walkInBookings = activeBookings.filter((b) => (b as any).source === 'walk_in' || (b as any).booking_type === 'walk-in').length;
-    const websiteBookings = activeBookings.filter((b) => (b as any).source === 'website' || (b as any).source === 'online').length;
-    const otaBookings = Math.max(0, activeBookings.length - walkInBookings - websiteBookings);
-    const checkIns = bookings.filter((b) => b.check_in_date === businessDate && b.status !== 'cancelled').length;
-    const checkouts = bookings.filter((b) => b.check_out_date === businessDate && b.status !== 'cancelled').length;
-    const cancelledBookings = bookings.filter((b) => b.status === 'cancelled' && (b.cancelled_at?.startsWith(businessDate) || b.created_at?.startsWith(businessDate))).length;
+    // 2. Active / In-house reservations (includes current checked-in stays on live todayIST even prior to checkout)
+    const activeReservations = bookings.filter((b) => {
+      if (b.status === 'cancelled' || b.status === 'no_show') return false;
+      const inStr = getISTDateString(b.check_in_date);
+      const outStr = getISTDateString(b.check_out_date);
+      if (!inStr || !outStr) return false;
+      if (inStr <= normalizedBusinessDate && outStr > normalizedBusinessDate) return true;
+      if (normalizedBusinessDate === todayIST && b.status === 'checked_in' && inStr <= normalizedBusinessDate) return true;
+      return false;
+    });
+
+    const classifySource = (b: Booking): 'walk_in' | 'website' | 'ota' => {
+      const src = String(b.booking_source || (b as any).source || '').toLowerCase();
+      if (src === 'front_desk_manual' || src === 'walk_in_qr' || src === 'walk_in' || src === 'walk-in') {
+        return 'walk_in';
+      }
+      if (src === 'online' || src === 'website' || src === 'direct') {
+        return 'website';
+      }
+      return 'ota';
+    };
+
+    const walkInBookings = activeReservations.filter((b) => classifySource(b) === 'walk_in').length;
+    const websiteBookings = activeReservations.filter((b) => classifySource(b) === 'website').length;
+    const otaBookings = activeReservations.filter((b) => classifySource(b) === 'ota').length;
+
+    const checkIns = bookings.filter(
+      (b) => getISTDateString(b.check_in_date) === normalizedBusinessDate && b.status !== 'cancelled'
+    ).length;
+    const checkouts = bookings.filter(
+      (b) => getISTDateString(b.check_out_date) === normalizedBusinessDate && b.status !== 'cancelled'
+    ).length;
+    const cancelledBookings = bookings.filter(
+      (b) =>
+        b.status === 'cancelled' &&
+        (getISTDateString(b.cancelled_at || '') === normalizedBusinessDate ||
+          getISTDateString(b.created_at || '') === normalizedBusinessDate)
+    ).length;
 
     // --- Section C: Revenue Summary ---
-    const roomRevenue = activeBookings.reduce((sum, b) => {
-      try {
-        const inDate = parseISO(b.check_in_date);
-        const outDate = parseISO(b.check_out_date);
-        const diffMs = outDate.getTime() - inDate.getTime();
-        const nights = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24)));
-        const amount = Number(b.subtotal_amount) || Number(b.total_amount) || 0;
-        return sum + amount / nights;
-      } catch {
-        return sum;
-      }
-    }, 0);
+    let roomGrossRevenue = 0;
+    let roomTaxableRevenue = 0;
+    let roomGstTotal = 0;
+    let totalDiscounts = 0;
 
-    const hallRevenue = 0; // Convention hall direct revenue
+    for (const b of stayNightBookings) {
+      const inStr = getISTDateString(b.check_in_date);
+      const outStr = getISTDateString(b.check_out_date);
+      const nights = Math.max(
+        1,
+        Math.round((parseISO(outStr).getTime() - parseISO(inStr).getTime()) / (1000 * 60 * 60 * 24))
+      );
+      const totalAmt = Number(b.total_amount) || 0;
+      const subAmt = Number(b.subtotal_amount) || 0;
+      const taxAmt = Number(b.tax_amount) || 0;
+
+      const grossPerNight = totalAmt > 0 ? totalAmt / nights : (subAmt + taxAmt) / nights;
+      const netPerNight = subAmt > 0 ? subAmt / nights : Math.round(grossPerNight / 1.05);
+      const taxPerNight = taxAmt > 0 ? taxAmt / nights : Math.max(0, grossPerNight - netPerNight);
+
+      roomGrossRevenue += grossPerNight;
+      roomTaxableRevenue += netPerNight;
+      roomGstTotal += taxPerNight;
+      const discountMatch = String(b.special_requests || '').match(/Discount\s*[₹Rs.\s]*(\d+(?:\.\d+)?)/i);
+      const bDiscount = Number((b as any).discount_amount || (discountMatch ? discountMatch[1] : 0));
+      totalDiscounts += bDiscount / nights;
+    }
+
+    roomGrossRevenue = Math.round(roomGrossRevenue);
+    roomTaxableRevenue = Math.round(roomTaxableRevenue);
+    roomGstTotal = Math.round(roomGstTotal);
+    totalDiscounts = Math.round(totalDiscounts);
+
+    const acceptedHallQuotes = (conventionQuotes || []).filter(
+      (q) =>
+        q.status === 'approved' &&
+        getISTDateString(q.event_date || q.created_at) === normalizedBusinessDate
+    );
+    const hallRevenue = acceptedHallQuotes.reduce((sum, q) => sum + (Number(q.total_amount) || 0), 0);
 
     const extraCharges = (folioCharges || [])
       .filter((f) => {
         if (!f || !f.created_at) return false;
-        try {
-          return isSameDay(parseISO(f.created_at), targetDate);
-        } catch {
-          return false;
-        }
+        return getISTDateString(f.created_at) === normalizedBusinessDate;
       })
       .reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
 
-    const grossRevenue = roomRevenue + hallRevenue + extraCharges;
-    // GST statutory calculations (5% standard room slab)
-    const netTaxableRevenue = Math.round(grossRevenue / 1.05);
-    const totalGst = grossRevenue - netTaxableRevenue;
+    const grossRevenue = Math.round(roomGrossRevenue + hallRevenue + extraCharges);
+    const extraChargesTaxable = Math.round(extraCharges / 1.05);
+    const extraChargesGst = extraCharges - extraChargesTaxable;
+    const netTaxableRevenue = roomTaxableRevenue + hallRevenue + extraChargesTaxable;
+    const totalGst = roomGstTotal + extraChargesGst;
     const cgst = Math.round(totalGst / 2);
     const sgst = totalGst - cgst;
 
     // --- Section D: Collections & Payment Reconciliation ---
+    const isSuccessfulPayment = (status?: string) =>
+      status === 'successful' || status === 'paid' || status === 'completed';
+
     const dailyPayments = (payments || []).filter((p) => {
-      const pDate = p.paid_at ? p.paid_at.split('T')[0] : p.created_at ? p.created_at.split('T')[0] : null;
-      return pDate === businessDate && p.status === 'successful';
+      const pDate = getISTDateString(p.paid_at || p.created_at);
+      return pDate === normalizedBusinessDate && isSuccessfulPayment(p.status);
     });
 
     const cashCollections = dailyPayments
@@ -266,14 +402,16 @@ export class NightAuditService {
       .filter((p) => p.payment_method === 'upi')
       .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const cardCollections = dailyPayments
-      .filter((p) => (p.payment_method as string) === 'card' || (p.payment_method as string) === 'razorpay')
+      .filter((p) => (p.payment_method as string) === 'card')
       .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const onlineCollections = dailyPayments
-      .filter((p) => p.payment_method === 'online')
+      .filter((p) => (p.payment_method as string) === 'online' || (p.payment_method as string) === 'razorpay')
       .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const totalCollections = cashCollections + upiCollections + cardCollections + onlineCollections;
 
-    const refunds = payments.filter((p) => p.refunded_at?.startsWith(businessDate)).reduce((sum, p) => sum + (Number(p.refund_amount) || 0), 0);
+    const refunds = payments
+      .filter((p) => p.refunded_at && getISTDateString(p.refunded_at) === normalizedBusinessDate)
+      .reduce((sum, p) => sum + (Number(p.refund_amount) || 0), 0);
 
     const outstandingBookings = bookings
       .filter((b) => b.status !== 'cancelled' && b.status !== 'checked_out')
@@ -283,8 +421,13 @@ export class NightAuditService {
         const bal = Math.max(0, total - paid);
         return {
           bookingId: b.id,
+          bookingReference: b.booking_reference,
           guestName: b.guest_name || 'Guest',
-          roomNumber: (b as any).room_number || (b as any).assigned_room || 'N/A',
+          roomNumber:
+            b.assigned_room_number ||
+            (Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0
+              ? b.assigned_room_numbers.join(', ')
+              : 'Unassigned'),
           totalAmount: total,
           paidAmount: paid,
           balance: bal,
@@ -294,41 +437,68 @@ export class NightAuditService {
 
     const outstanding = outstandingBookings.reduce((sum, b) => sum + b.balance, 0);
 
-    // --- Section E: Cash Register & Shifts ---
-    const dailyExpensesList = (expenses || []).filter((e) => {
+    // --- Section E & G: Expenses, Cashbook & Cash Register ---
+    const dailyExpensesAll = (expenses || []).filter((e) => {
+      if (e.status === 'rejected') return false;
       const dateVal = e.expense_date || e.created_at;
       if (!dateVal) return false;
-      try {
-        return isSameDay(parseISO(dateVal), targetDate);
-      } catch {
-        return false;
-      }
+      return getISTDateString(dateVal) === normalizedBusinessDate;
     });
 
-    const expenseTotal = dailyExpensesList.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-    const cashExpenses = dailyExpensesList
+    const approvedExpenses = dailyExpensesAll.filter((e) => e.status !== 'pending');
+    const pendingExpensesTotal = dailyExpensesAll
+      .filter((e) => e.status === 'pending')
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+    const expenseTotal = approvedExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    const cashExpenses = approvedExpenses
       .filter((e) => e.payment_method === 'cash')
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const onlineExpenses = expenseTotal - cashExpenses;
 
-    const openingDrawerFloat = 5000;
-    const expectedCashInDrawer = openingDrawerFloat + cashCollections - cashExpenses;
+    // Locate authoritative shift(s) for businessDate
+    const shiftsForDate = cashShifts.filter(
+      (s) =>
+        getISTDateString(s.opened_at) === normalizedBusinessDate ||
+        (s.closed_at && getISTDateString(s.closed_at) === normalizedBusinessDate) ||
+        (normalizedBusinessDate === todayIST && s.status === 'open')
+    );
+    const primaryShift = shiftsForDate.find((s) => s.status === 'open') || shiftsForDate[0] || null;
 
-    const existingClosing = dailyClosings.find((c) => c.closing_date === businessDate);
-    const actualCashCounted = existingClosing ? Number(existingClosing.actual_cash_counted || expectedCashInDrawer) : expectedCashInDrawer;
+    const dailyCashbookIn = cashTransactions
+      .filter((tx) => tx.type === 'cash_in' && getISTDateString(tx.performed_at || tx.created_at || '') === normalizedBusinessDate)
+      .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const dailyCashbookOut = cashTransactions
+      .filter((tx) => tx.type === 'cash_out' && getISTDateString(tx.performed_at || tx.created_at || '') === normalizedBusinessDate)
+      .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+
+    const openingDrawerFloat = primaryShift ? Number(primaryShift.opening_float) || 0 : 0;
+    const effectiveCashIn = Math.max(cashCollections, dailyCashbookIn);
+    const effectiveCashOut = Math.max(cashExpenses, dailyCashbookOut);
+    const expectedCashInDrawer = openingDrawerFloat + effectiveCashIn - effectiveCashOut;
+
+    const existingClosing = dailyClosings.find((c) => getISTDateString(c.closing_date) === normalizedBusinessDate);
+    const shiftCounted = primaryShift?.closing_cash_counted ?? primaryShift?.closing_balance_counted;
+    const actualCashCounted = existingClosing
+      ? Number(existingClosing.actual_cash_counted ?? expectedCashInDrawer)
+      : primaryShift && primaryShift.status === 'closed' && shiftCounted !== undefined
+      ? Number(shiftCounted)
+      : expectedCashInDrawer;
     const cashDiscrepancy = actualCashCounted - expectedCashInDrawer;
 
     // --- Section F: Convention Hall Summary ---
-    const hallEnquiriesCount = (hallEnquiries || []).filter((h: any) => h.created_at?.startsWith(businessDate)).length;
+    const hallEnquiriesCount = (hallEnquiries || []).filter(
+      (h: any) => getISTDateString(h.created_at || '') === normalizedBusinessDate
+    ).length;
 
     // --- Section G: Expenses Breakdown ---
     const byCategory: Record<string, number> = {};
-    for (const exp of dailyExpensesList) {
+    for (const exp of approvedExpenses) {
       const cat = exp.category || 'General Operations';
       byCategory[cat] = (byCategory[cat] || 0) + (Number(exp.amount) || 0);
     }
     const categoryBreakdown = Object.entries(byCategory).map(([category, amount]) => ({ category, amount }));
-    const itemizedExpenses = dailyExpensesList.slice(0, 10).map((e) => ({
+    const itemizedExpenses = approvedExpenses.slice(0, 10).map((e) => ({
       description: e.title || e.category || 'Expense voucher',
       category: e.category,
       amount: Number(e.amount) || 0,
@@ -336,32 +506,116 @@ export class NightAuditService {
     }));
 
     // --- Section H: Operational Audit & MOD ---
-    const dutyManagers = staffAttendance.filter((s) => s.role === 'Hotel Manager' && s.date === businessDate && !s.clock_out);
-    const activeMODName = dutyManagers.length > 0 ? dutyManagers[0].staff_name : 'Hari Achari (Hotel Manager on Duty)';
-    const clockedInStaff = Array.from(new Set(staffAttendance.filter((s) => s.date === businessDate).map((s) => s.staff_name)));
-    const todayLogsCount = auditLogs.filter((l) => (l.timestamp || (l as any).created_at || '').startsWith(businessDate)).length;
+    const attendanceToday = staffAttendance.filter(
+      (s) => getISTDateString(s.date || s.clock_in) === normalizedBusinessDate
+    );
+    const dutyManagers = attendanceToday.filter((s) => s.role === 'Hotel Manager' && !s.clock_out);
+    const activeMODName =
+      primaryShift?.cashier_name ||
+      (dutyManagers.length > 0 ? dutyManagers[0].staff_name : null) ||
+      (attendanceToday.length > 0 ? attendanceToday[0].staff_name : null) ||
+      'No Active Manager Clocked In';
+    const clockedInStaff = Array.from(new Set(attendanceToday.map((s) => s.staff_name).filter(Boolean)));
+    const todayLogsCount = auditLogs.filter(
+      (l) => getISTDateString(l.timestamp || (l as any).created_at || '') === normalizedBusinessDate
+    ).length;
 
-    // --- Section I: Exceptional Events & Reviews ---
+    // --- Section I: Financial Integrity & Exception Checks ---
+    const reconciliationWarnings: string[] = [];
     const exceptionalEvents: string[] = [];
+
+    // Check 1: Cash drawer physical vs expected variance
     if (cashDiscrepancy !== 0) {
-      exceptionalEvents.push(`Cash variance of Rs. ${Math.abs(cashDiscrepancy)} ${cashDiscrepancy > 0 ? 'overage' : 'shortage'} noted in cash drawer.`);
+      const msg = `Cash drawer variance of Rs. ${Math.abs(cashDiscrepancy).toLocaleString('en-IN')} (${cashDiscrepancy > 0 ? 'overage' : 'shortage'}) detected.`;
+      reconciliationWarnings.push(msg);
+      exceptionalEvents.push(msg);
     }
+
+    // Check 2: Bookings paid_amount vs posted payments table reconciliation
+    for (const b of bookings) {
+      if (b.status === 'cancelled') continue;
+      if (getISTDateString(b.created_at) !== normalizedBusinessDate && getISTDateString(b.check_in_date) !== normalizedBusinessDate) {
+        continue;
+      }
+      const isOtaPrepaid =
+        b.ota_payment_responsibility === 'prepaid_by_ota' ||
+        (classifySource(b) === 'ota' && b.payment_method === 'online' && b.payment_status === 'successful');
+      const folioPaid = Number(b.paid_amount) || 0;
+      const voucherCovered = isOtaPrepaid
+        ? Math.max(0, Number(b.total_amount || 0) - Number(b.additional_charges_amount || 0))
+        : 0;
+      const counterPaidPortion = Math.max(0, folioPaid - voucherCovered);
+
+      if (counterPaidPortion > 0) {
+        const postedSum = payments
+          .filter((p) => p.booking_reference === b.booking_reference && isSuccessfulPayment(p.status))
+          .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        if (Math.abs(counterPaidPortion - postedSum) > 0.5) {
+          const warnMsg = `Unreconciled ledger mismatch for ${b.booking_reference} (Room ${b.assigned_room_number || 'N/A'}): Booking folio shows Rs. ${counterPaidPortion.toLocaleString('en-IN')} counter-paid, but payments ledger has Rs. ${postedSum.toLocaleString('en-IN')} posted.`;
+          reconciliationWarnings.push(warnMsg);
+          exceptionalEvents.push(warnMsg);
+        }
+      }
+    }
+
+    // OTA Financial Summary for the audit date / active OTA settlements
+    const activeOtaList = activeReservations.filter((b) => classifySource(b) === 'ota');
+    const prepaidOtas = activeOtaList.filter(
+      (b) => b.ota_payment_responsibility === 'prepaid_by_ota' || (b.payment_method === 'online' && b.payment_status === 'successful')
+    );
+    const pendingOtas = prepaidOtas.filter(
+      (b) => !b.ota_settlement_status || b.ota_settlement_status === 'pending' || b.ota_settlement_status === 'partially_settled'
+    );
+    const settledOtas = prepaidOtas.filter((b) => b.ota_settlement_status === 'settled');
+
+    if (pendingOtas.length > 0) {
+      exceptionalEvents.push(
+        `${pendingOtas.length} Prepaid OTA stay(s) totaling Rs. ${pendingOtas.reduce((s, b) => s + Number(b.total_amount || 0), 0).toLocaleString('en-IN')} awaiting OTA bank statement settlement.`
+      );
+    }
+
+    // Check 3: Cash payments vs cashbook cash_in parity
+    if (Math.abs(cashCollections - dailyCashbookIn) > 0.5) {
+      const cashbookWarn = `Cash ledger parity discrepancy on ${normalizedBusinessDate}: Payments table cash = Rs. ${cashCollections.toLocaleString('en-IN')} vs Cashbook cash_in = Rs. ${dailyCashbookIn.toLocaleString('en-IN')}.`;
+      reconciliationWarnings.push(cashbookWarn);
+      exceptionalEvents.push(cashbookWarn);
+    }
+
     if (maintenanceRooms > 0) {
-      exceptionalEvents.push(`${maintenanceRooms} room(s) under scheduled maintenance / out of order.`);
+      exceptionalEvents.push(`${maintenanceRooms} room(s) under scheduled maintenance / out of service.`);
     }
+    if (dirtyRooms > 0) {
+      exceptionalEvents.push(`${dirtyRooms} room(s) awaiting housekeeping inspection/cleaning.`);
+    }
+    if (pendingExpensesTotal > 0) {
+      exceptionalEvents.push(`Rs. ${pendingExpensesTotal.toLocaleString('en-IN')} in pending (unapproved) expense vouchers excluded from settled cash.`);
+    }
+
+    const isReconciled = reconciliationWarnings.length === 0;
     if (exceptionalEvents.length === 0) {
-      exceptionalEvents.push('Zero reconciliation anomalies detected. Daily audit fully balanced.');
+      exceptionalEvents.push('All operational, room, folio, and cash drawer ledgers balanced with zero anomalies.');
+    }
+
+    const unavailableIntegrations: string[] = [];
+    if (this.emailService.getServiceHealth() !== 'operational') {
+      unavailableIntegrations.push('Email Delivery (Configuration Required)');
+    }
+    if (this.waService.getServiceHealth() !== 'operational') {
+      unavailableIntegrations.push('WhatsApp Business Cloud API (Configuration Required)');
     }
 
     const featuredReviews = (allReviews || []).filter((r) => r && r.is_featured).slice(0, 3);
 
     return {
-      businessDate,
-      auditId: auditId || `STG-AUDIT-${businessDate.replace(/-/g, '')}`,
+      businessDate: normalizedBusinessDate,
+      auditId: auditId || `STG-AUDIT-${normalizedBusinessDate.replace(/-/g, '')}`,
       generatedAt: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
       cutoffTime: '23:59:59 IST',
       hotelName: 'Sri Tayi Grand',
       isTest: Boolean(isTest),
+      reconciled: isReconciled,
+      reconciliationWarnings,
+      unavailableIntegrations,
       outstandingBalancesList: outstandingBookings,
       occupancy: {
         totalRooms,
@@ -382,17 +636,26 @@ export class NightAuditService {
         occupancyRate,
       },
       bookingSummary: {
-        totalReservations: activeBookings.length,
+        totalReservations: activeReservations.length,
         walkInBookings,
         websiteBookings,
         otaBookings,
-        confirmedBookings: activeBookings.filter((b) => b.status === 'confirmed').length,
+        confirmedBookings: activeReservations.filter((b) => b.status === 'confirmed').length,
         cancelledBookings,
         checkIns,
         checkouts,
       },
+      otaSummary: {
+        activeOtaCount: activeOtaList.length,
+        prepaidOtaCount: prepaidOtas.length,
+        prepaidOtaVoucherTotal: prepaidOtas.reduce((s, b) => s + Number(b.total_amount || 0), 0),
+        payAtHotelOtaCount: activeOtaList.length - prepaidOtas.length,
+        pendingSettlementCount: pendingOtas.length,
+        pendingSettlementAmount: pendingOtas.reduce((s, b) => s + Number(b.total_amount || 0), 0),
+        settledAmount: settledOtas.reduce((s, b) => s + Number(b.ota_settlement_amount || 0), 0),
+      },
       revenue: {
-        roomRevenue,
+        roomRevenue: roomGrossRevenue,
         hallRevenue,
         extraCharges,
         totalRevenue: grossRevenue,
@@ -401,7 +664,7 @@ export class NightAuditService {
         cgst,
         sgst,
         totalGst,
-        discounts: 0,
+        discounts: totalDiscounts,
       },
       collections: {
         cash: cashCollections,
@@ -417,17 +680,18 @@ export class NightAuditService {
       outstanding,
       cashRegister: {
         activeShiftManager: activeMODName,
+        shiftStatus: primaryShift ? primaryShift.status : 'none',
         openingBalance: openingDrawerFloat,
-        cashCollections,
-        cashExpenses,
+        cashCollections: effectiveCashIn,
+        cashExpenses: effectiveCashOut,
         expectedCashInDrawer,
         actualCashCounted,
         discrepancy: cashDiscrepancy,
-        isClosed: Boolean(existingClosing),
+        isClosed: Boolean(existingClosing || (primaryShift && primaryShift.status === 'closed')),
       },
       hallSummary: {
         totalHalls: 2,
-        hallBookingsCount: 0,
+        hallBookingsCount: acceptedHallQuotes.length,
         hallEnquiriesCount,
         hallRevenue,
       },
@@ -435,13 +699,14 @@ export class NightAuditService {
         dailyTotal: expenseTotal,
         cashExpenses,
         onlineExpenses,
+        pendingExpenses: pendingExpensesTotal,
         categoryBreakdown,
         itemized: itemizedExpenses,
       },
       operationalAudit: {
         activeManagerOnDuty: activeMODName,
-        clockedInStaff: clockedInStaff.length > 0 ? clockedInStaff : [activeMODName],
-        handoverEnforced: true,
+        clockedInStaff,
+        handoverEnforced: Boolean(primaryShift || dutyManagers.length > 0),
         auditLogsRecordedToday: todayLogsCount,
       },
       exceptionalEvents,
@@ -464,7 +729,7 @@ export class NightAuditService {
           }
         : arg;
 
-    const businessDate = options.businessDate;
+    const businessDate = getISTDateString(options.businessDate) || getISTDateString(new Date());
     const runType = options.runType || (options.overrideRecipients ? 'manual' : 'scheduled');
     const triggeredBy = options.triggeredBy || 'system';
     const forceReaudit = Boolean(options.forceReaudit);
@@ -483,27 +748,83 @@ export class NightAuditService {
       }
     } catch {}
 
-    // Idempotency check for scheduled executions:
-    // If a scheduled audit for this businessDate has already completed successfully, return the existing record unless forceReaudit is explicitly requested.
-    if (runType === 'scheduled' && !forceReaudit) {
+    // Respect persisted scheduler enabled switch on scheduled executions
+    if (runType === 'scheduled' && !forceReaudit && config && config.enabled === false) {
+      console.log(`[NIGHT AUDIT] Scheduled run skipped because automation is paused in settings (${businessDate}).`);
+      const previewData = await this.generateAuditData(businessDate);
+      return {
+        success: true,
+        businessDate,
+        auditId: `SKIPPED-${businessDate}`,
+        data: previewData,
+        deliveries: [],
+        skipped: true,
+        skipReason: 'Automated Night Audit is disabled in scheduler settings.',
+      };
+    }
+
+    const typePrefix = runType === 'test' ? 'TEST' : runType === 'manual' ? 'MANUAL' : 'AUDIT';
+    const auditId = `STG-${typePrefix}-${businessDate.replace(/-/g, '')}-${Date.now().toString().slice(-4)}`;
+
+    // Database-backed idempotency & atomic lock for scheduled executions
+    const pool = getSupabasePgPool();
+    let pgLockClient: any = null;
+    const lockKey = 89012345; // Dedicated advisory lock ID for Sri Tayi Grand Night Audit
+
+    const releaseLock = async () => {
+      if (pgLockClient) {
+        try {
+          if (runType === 'scheduled') {
+            await pgLockClient.query(`SELECT pg_advisory_unlock($1);`, [lockKey]).catch(() => {});
+          }
+          pgLockClient.release();
+        } catch {}
+        pgLockClient = null;
+      }
+    };
+
+    if (pool) {
       try {
-        const pool = getSupabasePgPool();
-        if (pool) {
-          const directCheck = await pool.query(
+        pgLockClient = await pool.connect();
+        if (runType === 'scheduled') {
+          const lockRes = await pgLockClient.query(`SELECT pg_try_advisory_lock($1) as acquired;`, [lockKey]);
+          if (!lockRes.rows[0]?.acquired) {
+            pgLockClient.release();
+            pgLockClient = null;
+            throw new Error(`Another scheduled Night Audit execution is currently in progress.`);
+          }
+
+          // Mark stale in_progress runs (>10 min old from crashed serverless invocations) as failed so they never deadlock future runs
+          await pgLockClient.query(
+            `UPDATE daily_audit_runs
+             SET status = 'failed',
+                 error_log = COALESCE(error_log, 'Execution timed out or terminated before completion'),
+                 completed_at = NOW()
+             WHERE run_type = 'scheduled'
+               AND status = 'in_progress'
+               AND started_at < NOW() - INTERVAL '10 minutes';`
+          );
+        }
+
+        if (runType === 'scheduled' && !forceReaudit) {
+          const directCheck = await pgLockClient.query(
             `SELECT id, business_date::text as b_date, pdf_path, pdf_filename, status, run_type, summary_json
              FROM daily_audit_runs
-             WHERE business_date = $1::date AND status = 'completed' AND run_type = 'scheduled'
+             WHERE business_date = $1::date AND run_type = 'scheduled' AND status IN ('completed', 'in_progress')
              ORDER BY started_at DESC LIMIT 1`,
             [businessDate]
           );
           if (directCheck.rows.length > 0) {
             const existing = directCheck.rows[0];
-            console.log(`[NIGHT AUDIT] Idempotent guard: Scheduled audit for ${businessDate} already completed (${existing.id}).`);
+            console.log(`[NIGHT AUDIT] Idempotent guard: Scheduled audit for ${businessDate} already ${existing.status} (${existing.id}).`);
+            await releaseLock();
             return {
               success: true,
               businessDate,
               auditId: existing.id,
-              data: existing.summary_json || (await this.generateAuditData(businessDate)),
+              data: existing.summary_json && Object.keys(existing.summary_json).length > 0
+                ? existing.summary_json
+                : await this.generateAuditData(businessDate),
               deliveries: [],
               pdfPath: existing.pdf_path,
               pdfFilename: existing.pdf_filename,
@@ -511,65 +832,66 @@ export class NightAuditService {
               isIdempotentReplay: true,
             };
           }
+        } else if (runType === 'scheduled' && forceReaudit) {
+          // If authorized rerun requested, clear old scheduled index conflict safely by marking prior run archived/manual
+          await pgLockClient.query(
+            `UPDATE daily_audit_runs SET run_type = 'manual' WHERE business_date = $1::date AND run_type = 'scheduled' AND status IN ('completed', 'in_progress');`,
+            [businessDate]
+          );
         }
-
-        const recentRuns = await loadDailyAuditRunsFromSupabase(10);
-        const existingRun = recentRuns.find(
-          (r) => r.business_date === businessDate && r.status === 'completed' && r.run_type === 'scheduled'
-        );
-        if (existingRun && existingRun.summary_json) {
-          console.log(`[NIGHT AUDIT] Idempotent guard: Scheduled audit for ${businessDate} already exists (${existingRun.id}).`);
-          return {
-            success: true,
-            businessDate,
-            auditId: existingRun.id,
-            data: existingRun.summary_json,
-            deliveries: (existingRun.deliveries as any) || [],
-            pdfPath: existingRun.pdf_path,
-            pdfFilename: existingRun.pdf_filename,
-            sha256: (existingRun.summary_json as any)?.sha256 || '',
-            isIdempotentReplay: true,
-          };
+      } catch (lockErr: any) {
+        await releaseLock();
+        if (lockErr.message.includes('currently in progress')) {
+          const recentRuns = await loadDailyAuditRunsFromSupabase(5).catch(() => []);
+          const existingRun = recentRuns.find((r) => r.business_date === businessDate && r.run_type === 'scheduled');
+          if (existingRun) {
+            return {
+              success: true,
+              businessDate,
+              auditId: existingRun.id,
+              data: existingRun.summary_json || (await this.generateAuditData(businessDate)),
+              deliveries: (existingRun.deliveries as any) || [],
+              pdfPath: existingRun.pdf_path,
+              pdfFilename: existingRun.pdf_filename,
+              isIdempotentReplay: true,
+            };
+          }
         }
-      } catch (err: any) {
-        console.warn('[NIGHT AUDIT IDEMPOTENCY CHECK WARN]', err.message);
+        console.warn('[NIGHT AUDIT LOCK WARN]', lockErr.message);
       }
     }
 
-    const typePrefix = runType === 'test' ? 'TEST' : runType === 'manual' ? 'MANUAL' : 'AUDIT';
-    const auditId = `STG-${typePrefix}-${businessDate.replace(/-/g, '')}-${Date.now().toString().slice(-4)}`;
-
-    // 1. Record run as in_progress in Supabase
-    await recordDailyAuditRunToSupabase({
-      id: auditId,
-      business_date: businessDate,
-      run_type: runType,
-      status: 'in_progress',
-      triggered_by: triggeredBy,
-      started_at: new Date().toISOString(),
-    });
-
-    await recordAuditExecutionLogToSupabase({
-      audit_run_id: auditId,
-      event_type: 'AUDIT_INITIATED',
-      event_details: `Execution started for businessDate ${businessDate} (type: ${runType}, triggeredBy: ${triggeredBy}).`,
-    });
-
     try {
-      // 2. Calculate Real-Time Audit Data
+      // 1. Record run as in_progress in Supabase
+      await recordDailyAuditRunToSupabase({
+        id: auditId,
+        business_date: businessDate,
+        run_type: runType,
+        status: 'in_progress',
+        triggered_by: triggeredBy,
+        started_at: new Date().toISOString(),
+      });
+
+      await recordAuditExecutionLogToSupabase({
+        audit_run_id: auditId,
+        event_type: 'AUDIT_INITIATED',
+        event_details: `Execution started for businessDate ${businessDate} (type: ${runType}, triggeredBy: ${triggeredBy}).`,
+      });
+
+      // 2. Calculate Real-Time Authoritative Audit Data
       const data = await this.generateAuditData(businessDate, auditId, isTest);
 
       await recordAuditExecutionLogToSupabase({
         audit_run_id: auditId,
         event_type: 'DATA_EXTRACTED',
-        event_details: `Extracted live PMS metrics: ${data.bookingSummary?.totalReservations || 0} active bookings, Rs. ${(data.revenue?.grossRevenue || 0).toLocaleString('en-IN')} gross rev.`,
+        event_details: `Extracted live PMS metrics: ${data.bookingSummary?.totalReservations || 0} active bookings, ${data.occupancy?.occupiedRooms || 0}/${data.occupancy?.totalRooms || 0} occupied, Rs. ${(data.revenue?.grossRevenue || 0).toLocaleString('en-IN')} gross rev, Rs. ${(data.collections?.totalCollections || 0).toLocaleString('en-IN')} collected, reconciled=${data.reconciled}.`,
       });
 
       // 3. Generate Official Multi-Page PDF
       const pdfBuffer = await this.pdfService.generateReportPdf(data);
       const sha256Checksum = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
 
-      // 4. Save PDF to disk safely (with automatic /tmp fallback and in-memory tolerance for serverless read-only environments)
+      // 4. Save PDF to disk safely (/tmp fallback for Vercel Serverless read-only FS)
       const pdfFilename = `Sri_Tayi_Grand_Night_Audit_${businessDate}_${auditId}.pdf`;
       let savedDiskPath: string | null = null;
 
@@ -586,13 +908,12 @@ export class NightAuditService {
           const fullPath = path.join(dir, pdfFilename);
           fs.writeFileSync(fullPath, pdfBuffer);
           savedDiskPath = fullPath;
-          break; // Successfully written to writable filesystem
+          break;
         } catch (dirErr: any) {
           console.warn(`[NIGHT AUDIT DISK WRITE NOTICE] Directory ${dir} not writable (${dirErr.code || dirErr.message}).`);
         }
       }
 
-      // Consistent secure download URL routed through dynamic download handler
       const publicPdfUrl = `/api/admin/night-audit/download?filename=${encodeURIComponent(pdfFilename)}`;
 
       await recordAuditExecutionLogToSupabase({
@@ -618,14 +939,15 @@ export class NightAuditService {
         sha256_checksum: sha256Checksum,
       });
 
-      // 6. Record exceptions if any discrepancy exists
-      const isReconciled = (data.cashRegister?.discrepancy || 0) === 0;
+      // 6. Record exceptions if any discrepancy or warning exists
+      const isReconciled = data.reconciled !== false && (data.cashRegister?.discrepancy || 0) === 0;
       if (!isReconciled) {
+        const errMessages = (data.reconciliationWarnings || []).join(' | ') || `Cash register variance of Rs. ${data.cashRegister?.discrepancy} noted during audit.`;
         await recordAuditExceptionToSupabase({
           audit_run_id: auditId,
           severity: 'warning',
-          exception_type: 'cash_discrepancy',
-          message: `Cash register variance of Rs. ${data.cashRegister?.discrepancy} noted during audit.`,
+          exception_type: 'reconciliation_discrepancy',
+          message: errMessages,
         });
       }
       if ((data.occupancy?.maintenanceRooms || 0) > 0) {
@@ -803,6 +1125,15 @@ export class NightAuditService {
         event_details: `Execution failed: ${err.message}`,
       });
       throw err;
+    } finally {
+      if (pgLockClient) {
+        try {
+          if (runType === 'scheduled') {
+            await pgLockClient.query(`SELECT pg_advisory_unlock($1);`, [lockKey]).catch(() => {});
+          }
+          pgLockClient.release();
+        } catch {}
+      }
     }
   }
 

@@ -167,7 +167,10 @@ export default function AdminDashboardPage() {
         event.eventType === 'manager_clocked_in' ||
         event.eventType === 'manager_clocked_out' ||
         event.eventType === 'attendance_recorded' ||
-        event.eventType === 'shift_lifecycle_changed'
+        event.eventType === 'shift_lifecycle_changed' ||
+        event.eventType === 'ota_booking_created' ||
+        event.eventType === 'ota_booking_updated' ||
+        event.eventType === 'ota_settlement_updated'
       ) {
         fetchDashboardData(true);
       }

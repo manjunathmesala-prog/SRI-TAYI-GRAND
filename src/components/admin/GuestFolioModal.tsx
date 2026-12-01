@@ -361,6 +361,30 @@ export function GuestFolioModal({
             </div>
           )}
 
+          {/* OTA Payment Responsibility Guidance Banner */}
+          {(booking.ota_payment_responsibility === 'prepaid_by_ota') && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold uppercase tracking-wide">
+                PREPAID VIA OTA – DO NOT COLLECT AGAIN
+                {booking.ota_voucher_id ? ` (Voucher: ${booking.ota_voucher_id})` : ''}
+              </div>
+              <div className="text-[11px] font-medium">
+                Room tariff is covered by OTA. Only collect incidental / extra charges added here.
+              </div>
+            </div>
+          )}
+          {(booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_status === 'pay_at_hotel') && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold uppercase tracking-wide">
+                PAY AT HOTEL – COLLECT FROM GUEST
+                {booking.ota_voucher_id ? ` (Voucher: ${booking.ota_voucher_id})` : ''}
+              </div>
+              <div className="text-[11px] font-medium">
+                Collect full room + incidental folio amount directly from guest via Cash / Card / UPI.
+              </div>
+            </div>
+          )}
+
           {/* Running Financial Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#EFE3D6] space-y-1">
@@ -377,13 +401,20 @@ export function GuestFolioModal({
 
             <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
               <span className="text-[10px] uppercase font-bold text-emerald-800 tracking-wider block">
-                Total Amount Paid
+                {booking.ota_payment_responsibility === 'prepaid_by_ota'
+                  ? 'Amount Paid / Covered via OTA'
+                  : 'Total Amount Paid'}
               </span>
               <div className="font-serif text-2xl font-black text-emerald-700">
                 ₹ {totalPaidAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </div>
               <p className="text-[10px] text-emerald-800">
-                Method: <strong>{booking.payment_method?.toUpperCase() || 'CASH'}</strong>
+                Method:{' '}
+                <strong>
+                  {booking.ota_payment_responsibility === 'prepaid_by_ota'
+                    ? 'OTA PREPAID VOUCHER'
+                    : booking.payment_method?.toUpperCase() || 'CASH'}
+                </strong>
               </p>
             </div>
 
@@ -415,7 +446,11 @@ export function GuestFolioModal({
                 ₹ {balanceDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </div>
               <p className="text-[10px]">
-                {balanceDue > 0 ? 'Pending counter settlement' : 'Fully Settled & Reconciled'}
+                {balanceDue > 0
+                  ? 'Pending counter settlement'
+                  : booking.ota_payment_responsibility === 'prepaid_by_ota'
+                  ? 'PREPAID VIA OTA – DO NOT COLLECT AGAIN'
+                  : 'Fully Settled & Reconciled'}
               </p>
             </div>
           </div>

@@ -1238,6 +1238,155 @@ export class HotelRepository {
     }
   }
 
+  /**
+   * Computes exact category-level room availability for a date range [checkInDate, checkOutDate),
+   * counting both physically assigned overlapping bookings and unassigned category holds/OTA reservations.
+   */
+  public getCategoryAvailabilityForDates(params: {
+    categoryId: string;
+    checkInDate?: string;
+    checkOutDate?: string;
+    excludeBookingReference?: string;
+  }): {
+    normalizedCategoryId: string;
+    totalRooms: number;
+    maintenanceCount: number;
+    unassignedCommittedSlots: number;
+    dateAvailablePhysicalRooms: PhysicalRoom[];
+    availableCount: number;
+  } {
+    const normalizedCatId = normalizeCategoryId(params.categoryId);
+    const catRooms = this.rooms.filter(
+      (r) => (r.category_id === params.categoryId || normalizeCategoryId(r.category_id) === normalizedCatId) && r.is_active
+    );
+    const checkIn = params.checkInDate;
+    const checkOut = params.checkOutDate;
+    const today = new Date().toISOString().slice(0, 10);
+    const isTodayStay = checkIn && checkOut ? checkIn <= today && checkOut > today : true;
+
+    const maintenanceCount = catRooms.filter(
+      (r) => r.operational_status === 'maintenance' || r.operational_status === 'out_of_service'
+    ).length;
+
+    const overlappingBookings = this.bookings.filter((b) => {
+      if (params.excludeBookingReference && b.booking_reference === params.excludeBookingReference) return false;
+      if (b.status === 'cancelled' || b.status === 'no_show' || b.status === 'checked_out') return false;
+      if (checkIn && checkOut && b.check_in_date && b.check_out_date) {
+        return b.check_in_date < checkOut && b.check_out_date > checkIn;
+      }
+      return true;
+    });
+
+    const dateAvailablePhysicalRooms = catRooms.filter((r) => {
+      if (r.operational_status === 'maintenance' || r.operational_status === 'out_of_service') return false;
+      if (isTodayStay && r.operational_status === 'occupied') return false;
+
+      const hasOverlap = overlappingBookings.some((b) => {
+        if (b.assigned_room_id === r.id || b.assigned_room_number === r.room_number) return true;
+        if (Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.includes(r.room_number)) return true;
+        if (
+          Array.isArray(b.booking_rooms) &&
+          b.booking_rooms.some(
+            (br) =>
+              br.status !== 'cancelled' &&
+              br.status !== 'checked_out' &&
+              (br.room_number === r.room_number || br.room_id === r.id)
+          )
+        ) {
+          return true;
+        }
+        return false;
+      });
+      return !hasOverlap;
+    });
+
+    // Count unassigned category slots held by overlapping reservations in this category
+    let unassignedCommittedSlots = 0;
+    for (const b of overlappingBookings) {
+      let slotsInCat = 0;
+      let assignedInCat = 0;
+
+      if (Array.isArray(b.booking_rooms) && b.booking_rooms.length > 0) {
+        const activeCatRows = b.booking_rooms.filter(
+          (br) =>
+            br.status !== 'cancelled' &&
+            br.status !== 'checked_out' &&
+            normalizeCategoryId(br.category_id || b.category_id) === normalizedCatId
+        );
+        slotsInCat = activeCatRows.length;
+        assignedInCat = activeCatRows.filter((br) => Boolean(br.room_number || br.room_id)).length;
+      } else if (normalizeCategoryId(b.category_id) === normalizedCatId) {
+        slotsInCat = Math.max(1, Number(b.rooms_count) || 1);
+        const assignedCount =
+          Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0
+            ? b.assigned_room_numbers.length
+            : b.assigned_room_number || b.assigned_room_id
+            ? 1
+            : 0;
+        assignedInCat = Math.min(slotsInCat, assignedCount);
+      }
+
+      unassignedCommittedSlots += Math.max(0, slotsInCat - assignedInCat);
+    }
+
+    const availableCount = Math.max(0, dateAvailablePhysicalRooms.length - unassignedCommittedSlots);
+
+    return {
+      normalizedCategoryId: normalizedCatId,
+      totalRooms: catRooms.length,
+      maintenanceCount,
+      unassignedCommittedSlots,
+      dateAvailablePhysicalRooms,
+      availableCount,
+    };
+  }
+
+  public upsertBookingCache(booking: Booking, actor?: string): void {
+    const idx = this.bookings.findIndex((b) => b.booking_reference === booking.booking_reference);
+    if (idx > -1) {
+      this.bookings[idx] = booking;
+    } else {
+      this.bookings.unshift(booking);
+    }
+    savePersistedData('bookings.json', this.bookings);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const isTodayStay = booking.check_in_date <= today && booking.check_out_date > today;
+    const assignedNums =
+      Array.isArray(booking.assigned_room_numbers) && booking.assigned_room_numbers.length > 0
+        ? booking.assigned_room_numbers
+        : booking.assigned_room_number
+        ? [booking.assigned_room_number]
+        : [];
+
+    if (booking.status === 'cancelled' || booking.status === 'no_show') {
+      for (const r of this.rooms) {
+        if (r.current_booking_ref === booking.booking_reference || assignedNums.includes(r.room_number)) {
+          if (r.current_booking_ref === booking.booking_reference) {
+            r.operational_status = 'available';
+            r.current_booking_ref = undefined;
+            r.current_guest_name = undefined;
+          }
+        }
+      }
+      savePersistedData('rooms.json', this.rooms);
+    } else if (isTodayStay && assignedNums.length > 0) {
+      for (const num of assignedNums) {
+        const room = this.rooms.find((r) => r.room_number === num || r.id === num);
+        if (room) {
+          room.operational_status = booking.status === 'checked_in' ? 'occupied' : 'reserved';
+          room.current_booking_ref = booking.booking_reference;
+          room.current_guest_name = booking.guest_name;
+        }
+      }
+      savePersistedData('rooms.json', this.rooms);
+    }
+
+    if (actor) {
+      this.broadcastEvent('booking_updated', booking, actor);
+    }
+  }
+
   async createFrontDeskWalkIn(params: {
     guestName: string;
     guestPhone: string;
@@ -1384,6 +1533,26 @@ export class HotelRepository {
       allocatedRooms.push(room);
       allocatedCategories.push(category);
       allocatedNightlyRates.push(nightlyRate);
+    }
+
+    // Category-level overbooking prevention (includes unassigned OTA/website bookings across the stay dates)
+    const requestedByCat = new Map<string, { name: string; count: number }>();
+    for (const cat of allocatedCategories) {
+      const nCat = normalizeCategoryId(cat.id);
+      const prev = requestedByCat.get(nCat);
+      requestedByCat.set(nCat, { name: cat.name, count: (prev?.count || 0) + 1 });
+    }
+    for (const [nCat, reqInfo] of requestedByCat.entries()) {
+      const avail = this.getCategoryAvailabilityForDates({
+        categoryId: nCat,
+        checkInDate: params.checkInDate,
+        checkOutDate: params.checkOutDate,
+      });
+      if (avail.availableCount < reqInfo.count) {
+        throw new Error(
+          `Overbooking Prevention: Category '${reqInfo.name}' has only ${avail.availableCount} room(s) available for ${params.checkInDate} to ${params.checkOutDate} (blocked by existing/OTA reservations), but ${reqInfo.count} requested.`
+        );
+      }
     }
 
     const pricingMode: PricingMode = params.pricingMode || 'gst_exclusive';
@@ -1596,32 +1765,17 @@ export class HotelRepository {
     actor?: string
   ): Promise<Booking> {
     const normalizedCatId = normalizeCategoryId(bookingData.category_id);
-    // Concurrency & Overbooking check: verify capacity in requested category
-    const catRooms = this.rooms.filter(
-      (r) => (r.category_id === bookingData.category_id || normalizeCategoryId(r.category_id) === normalizedCatId) && r.is_active
-    );
     const checkIn = bookingData.check_in_date;
     const checkOut = bookingData.check_out_date;
     const today = new Date().toISOString().slice(0, 10);
     const isTodayStay = checkIn ? checkIn <= today && checkOut > today : true;
-
-    const availableRooms = catRooms.filter((r) => {
-      if (checkIn && checkOut) {
-        if (isTodayStay && (r.operational_status === 'maintenance' || r.operational_status === 'occupied')) {
-          return false;
-        }
-        const hasOverlap = this.bookings.some((b) => {
-          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
-          const matchesRoom = b.assigned_room_id === r.id || b.assigned_room_number === r.room_number || (b.assigned_room_numbers && b.assigned_room_numbers.includes(r.room_number));
-          if (!matchesRoom) return false;
-          return b.check_in_date < checkOut && b.check_out_date > checkIn;
-        });
-        return !hasOverlap;
-      }
-      return r.operational_status === 'available';
-    });
-
     const requestedCount = bookingData.rooms_count || 1;
+
+    const categoryAvail = this.getCategoryAvailabilityForDates({
+      categoryId: normalizedCatId,
+      checkInDate: checkIn,
+      checkOutDate: checkOut,
+    });
 
     // Concurrency conflict guard: verify requested rooms are not already occupied or reserved
     const assignedRoomsToCheck =
@@ -1659,9 +1813,9 @@ export class HotelRepository {
       }
     }
 
-    if (availableRooms.length < requestedCount) {
+    if (categoryAvail.availableCount < requestedCount) {
       throw new Error(
-        `Overbooking Prevention: Category has only ${availableRooms.length} room(s) available for these dates, but ${requestedCount} was requested.`
+        `Overbooking Prevention: Category has only ${categoryAvail.availableCount} room(s) available for these dates, but ${requestedCount} was requested.`
       );
     }
 

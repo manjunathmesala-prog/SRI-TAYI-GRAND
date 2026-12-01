@@ -201,7 +201,7 @@ export async function POST(req: NextRequest) {
           channelName: channel.name,
           syncType: 'reservation_push',
           status: 'success',
-          message: `Incoming instant reservation #${otaRef} processed for ${guest_name}. Category: ${category.name}, ${nights} night(s). 2-Way ARI inventory decremented.`,
+          message: `Simulated incoming reservation #${otaRef} processed for ${guest_name}. Category: ${category.name}, ${nights} night(s). Internal PMS inventory updated.`,
           roomsUpdatedCount: 1,
           ratesUpdatedCount: 1,
           timestamp: new Date().toISOString(),

@@ -1,7 +1,14 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { PaymentRecord, Expense, ExpenseCategory, PaymentMethod } from '@/types';
+import {
+  PaymentRecord,
+  Expense,
+  ExpenseCategory,
+  PaymentMethod,
+  OtaPlatformConfig,
+  OtaSettlementStatus,
+} from '@/types';
 import {
   CreditCard,
   Search,
@@ -21,18 +28,69 @@ import {
   AlertCircle,
   Clock,
   TrendingDown,
+  Globe,
+  Building2,
+  Sliders,
 } from 'lucide-react';
-import { useRealtimeSync, adminOperations } from '@/lib/realtime-client';
+import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
 
+interface OtaSettlementItem {
+  id: string;
+  booking_reference: string;
+  ota_platform: string;
+  ota_platform_name: string;
+  ota_voucher_id: string;
+  ota_external_confirmation_no?: string;
+  guest_name: string;
+  guest_phone: string;
+  check_in_date: string;
+  check_out_date: string;
+  rooms_count?: number;
+  status: string;
+  ota_payment_responsibility: 'prepaid_by_ota' | 'pay_at_hotel';
+  ota_payment_reference?: string;
+  gross_booking_amount: number;
+  commission_amount?: number | null;
+  commission_tax?: number | null;
+  adjustments_amount?: number | null;
+  settlement_amount?: number | null;
+  settlement_date?: string | null;
+  settlement_reference?: string | null;
+  ota_settlement_status: OtaSettlementStatus;
+  notes?: string | null;
+}
+
+interface OtaSummaryMetrics {
+  totalBookings: number;
+  prepaidCount: number;
+  payAtHotelCount: number;
+  pendingSettlementCount: number;
+  pendingSettlementGross: number;
+  settledTotal: number;
+  totalGrossAmount: number;
+}
+
 export default function PaymentsAdminPage() {
   const { t, formatCurrency, formatDate, translateStatus, isTelugu } = useAdminLanguage();
-  const [activeTab, setActiveTab] = useState<'payments' | 'expenses'>('payments');
+  const [activeTab, setActiveTab] = useState<'payments' | 'expenses' | 'ota_settlements'>('payments');
   const [searchQuery, setSearchQuery] = useState('');
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [otaBookings, setOtaBookings] = useState<OtaSettlementItem[]>([]);
+  const [otaSummary, setOtaSummary] = useState<OtaSummaryMetrics>({
+    totalBookings: 0,
+    prepaidCount: 0,
+    payAtHotelCount: 0,
+    pendingSettlementCount: 0,
+    pendingSettlementGross: 0,
+    settledTotal: 0,
+    totalGrossAmount: 0,
+  });
+  const [otaPlatforms, setOtaPlatforms] = useState<OtaPlatformConfig[]>([]);
+  const [otaStatusFilter, setOtaStatusFilter] = useState<'all' | 'pending' | 'partially_settled' | 'settled' | 'disputed'>('all');
   const [loading, setLoading] = useState(true);
 
   // Modals
@@ -41,6 +99,23 @@ export default function PaymentsAdminPage() {
   const [showPaymentLinkModal, setShowPaymentLinkModal] = useState(false);
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [selectedPaymentForRefund, setSelectedPaymentForRefund] = useState<PaymentRecord | null>(null);
+  const [reconcileOtaTarget, setReconcileOtaTarget] = useState<OtaSettlementItem | null>(null);
+  const [showPlatformConfigModal, setShowPlatformConfigModal] = useState(false);
+
+  // OTA Settlement Reconciliation Form
+  const [recGrossAmount, setRecGrossAmount] = useState<string>('');
+  const [recCommissionAmount, setRecCommissionAmount] = useState<string>('0');
+  const [recCommissionTax, setRecCommissionTax] = useState<string>('0');
+  const [recAdjustmentsAmount, setRecAdjustmentsAmount] = useState<string>('0');
+  const [recSettlementAmount, setRecSettlementAmount] = useState<string>('');
+  const [recSettlementDate, setRecSettlementDate] = useState<string>(
+    new Date().toISOString().slice(0, 10)
+  );
+  const [recSettlementReference, setRecSettlementReference] = useState<string>('');
+  const [recStatus, setRecStatus] = useState<'pending' | 'partially_settled' | 'settled' | 'disputed'>('settled');
+  const [recNotes, setRecNotes] = useState<string>('');
+  const [savingOtaReconcile, setSavingOtaReconcile] = useState(false);
+  const [savingPlatforms, setSavingPlatforms] = useState(false);
 
   // Reconciliation state
   const [isReconciling, setIsReconciling] = useState(false);
@@ -106,6 +181,19 @@ export default function PaymentsAdminPage() {
         const expData = await expRes.json();
         if (expData.expenses) setExpenses(expData.expenses);
       }
+
+      // Fetch OTA bookings & settlement summary
+      const otaRes = await fetch('/api/admin/reservations/ota', {
+        headers: getAdminHeaders(),
+      });
+      if (otaRes.ok) {
+        const otaData = await otaRes.json();
+        if (otaData.success) {
+          setOtaBookings(otaData.otaBookings || []);
+          if (otaData.summary) setOtaSummary(otaData.summary);
+          if (Array.isArray(otaData.platforms)) setOtaPlatforms(otaData.platforms);
+        }
+      }
     } catch {
       // Fallback
       const stateData = await adminOperations.fetchFullState();
@@ -117,6 +205,95 @@ export default function PaymentsAdminPage() {
       setLoading(false);
     }
   }, []);
+
+  const handleOpenOtaReconcile = (item: OtaSettlementItem) => {
+    setReconcileOtaTarget(item);
+    setRecGrossAmount(String(item.gross_booking_amount ?? 0));
+    setRecCommissionAmount(String(item.commission_amount ?? 0));
+    setRecCommissionTax(String(item.commission_tax ?? 0));
+    setRecAdjustmentsAmount(String(item.adjustments_amount ?? 0));
+    setRecSettlementAmount(
+      item.settlement_amount != null
+        ? String(item.settlement_amount)
+        : String(item.gross_booking_amount ?? 0)
+    );
+    setRecSettlementDate(item.settlement_date || new Date().toISOString().slice(0, 10));
+    setRecSettlementReference(item.settlement_reference || '');
+    setRecStatus(
+      item.ota_settlement_status === 'not_applicable'
+        ? 'settled'
+        : item.ota_settlement_status === 'pending'
+        ? 'settled'
+        : item.ota_settlement_status
+    );
+    setRecNotes(item.notes || '');
+  };
+
+  const handleSubmitOtaReconcile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reconcileOtaTarget) return;
+    if (!recSettlementReference.trim()) {
+      showToast('error', 'Bank UTR / OTA payout reference is required to reconcile.');
+      return;
+    }
+
+    setSavingOtaReconcile(true);
+    try {
+      const res = await fetch('/api/admin/reservations/ota', {
+        method: 'POST',
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'reconcile_settlement',
+          bookingReference: reconcileOtaTarget.booking_reference,
+          grossBookingAmount: Number(recGrossAmount) || 0,
+          commissionAmount: Number(recCommissionAmount) || 0,
+          commissionTax: Number(recCommissionTax) || 0,
+          adjustmentsAmount: Number(recAdjustmentsAmount) || 0,
+          settlementAmount: Number(recSettlementAmount) || 0,
+          settlementDate: recSettlementDate,
+          settlementReference: recSettlementReference.trim(),
+          reconciliationStatus: recStatus,
+          notes: recNotes.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to save OTA settlement reconciliation');
+      }
+      showToast('success', `OTA settlement reconciled for ${reconcileOtaTarget.booking_reference}.`);
+      setReconcileOtaTarget(null);
+      await fetchFinancials();
+    } catch (err: any) {
+      showToast('error', err.message || 'Error reconciling OTA settlement');
+    } finally {
+      setSavingOtaReconcile(false);
+    }
+  };
+
+  const handleSaveOtaPlatforms = async () => {
+    setSavingPlatforms(true);
+    try {
+      const res = await fetch('/api/admin/reservations/ota', {
+        method: 'POST',
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'update_platforms',
+          platforms: otaPlatforms,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to update OTA platforms');
+      }
+      if (Array.isArray(data.platforms)) setOtaPlatforms(data.platforms);
+      showToast('success', 'Supported OTA platforms updated.');
+      setShowPlatformConfigModal(false);
+    } catch (err: any) {
+      showToast('error', err.message || 'Super Admin privileges required to modify OTA platforms');
+    } finally {
+      setSavingPlatforms(false);
+    }
+  };
 
   useEffect(() => {
     fetchFinancials();
@@ -369,6 +546,23 @@ export default function PaymentsAdminPage() {
     (e.receipt_ref && e.receipt_ref.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
+  const filteredOtaBookings = otaBookings.filter((o) => {
+    if (otaStatusFilter !== 'all' && o.ota_settlement_status !== otaStatusFilter) {
+      return false;
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      return (
+        o.booking_reference.toLowerCase().includes(q) ||
+        (o.ota_voucher_id || '').toLowerCase().includes(q) ||
+        (o.ota_platform_name || '').toLowerCase().includes(q) ||
+        (o.guest_name || '').toLowerCase().includes(q) ||
+        (o.settlement_reference || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
   const previewMessage = `Namaste! Sri Tayi Grand booking payment request for reference #${linkBookingRef || 'STG-BOOKING'}. Please complete your payment of ₹${Number(linkAmount || 0).toLocaleString('en-IN')} via: ${generatedLinkUrl || 'https://rzp.io/l/stg-preview'}. Thank you for choosing Sri Tayi Grand, Kadiri.`;
 
   return (
@@ -536,27 +730,54 @@ export default function PaymentsAdminPage() {
         </div>
       </div>
 
-      {/* View Switcher Tabs */}
-      <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar w-fit border border-[#E6D9C5]/60">
+      {/* View Switcher Tabs & OTA Admin Config */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar w-fit border border-[#E6D9C5]/60">
+          <button
+            onClick={() => setActiveTab('payments')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              activeTab === 'payments'
+                ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
+                : 'text-[#786A5B] hover:text-[#2A1D13]'
+            }`}
+          >
+            Customer Collections ({payments.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('expenses')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              activeTab === 'expenses'
+                ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
+                : 'text-[#786A5B] hover:text-[#2A1D13]'
+            }`}
+          >
+            Operating Expenses ({expenses.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('ota_settlements')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'ota_settlements'
+                ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
+                : 'text-[#786A5B] hover:text-[#2A1D13]'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 text-[#B18A4A]" />
+            <span>OTA Settlements ({otaBookings.length})</span>
+            {otaSummary.pendingSettlementCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                {otaSummary.pendingSettlementCount}
+              </span>
+            )}
+          </button>
+        </div>
+
         <button
-          onClick={() => setActiveTab('payments')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-            activeTab === 'payments'
-              ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
-              : 'text-[#786A5B] hover:text-[#2A1D13]'
-          }`}
+          type="button"
+          onClick={() => setShowPlatformConfigModal(true)}
+          className="px-3.5 py-2 rounded-xl border border-[#E6D9C5] bg-white hover:bg-[#FAF6EE] text-[#6D4E21] text-xs font-semibold transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
         >
-          Customer Collections ({payments.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('expenses')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-            activeTab === 'expenses'
-              ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
-              : 'text-[#786A5B] hover:text-[#2A1D13]'
-          }`}
-        >
-          Operating Expenses ({expenses.length})
+          <Sliders className="w-3.5 h-3.5 text-[#8D672F]" />
+          <span>Manage OTA Platforms</span>
         </button>
       </div>
 
@@ -821,7 +1042,7 @@ export default function PaymentsAdminPage() {
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'expenses' ? (
         <div className="space-y-3">
           {/* Mobile Expenses Card View */}
           <div className="md:hidden space-y-2.5">
@@ -970,6 +1191,211 @@ export default function PaymentsAdminPage() {
                         </td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* OTA Settlement Metrics Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-4 shadow-2xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#786A5B]">
+                Prepaid OTA Vouchers
+              </span>
+              <div className="font-serif text-xl font-bold text-[#2A1D13] mt-1">
+                {otaSummary.prepaidCount} Bookings
+              </div>
+              <span className="text-[10px] text-[#786A5B]">
+                Pay at Hotel: {otaSummary.payAtHotelCount} bookings
+              </span>
+            </div>
+
+            <div className="bg-amber-50/70 rounded-2xl border border-amber-300 p-4 shadow-2xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                Settlement Pending
+              </span>
+              <div className="font-serif text-xl font-bold text-amber-900 mt-1">
+                ₹{otaSummary.pendingSettlementGross.toLocaleString('en-IN')}
+              </div>
+              <span className="text-[10px] text-amber-800">
+                {otaSummary.pendingSettlementCount} voucher(s) awaiting bank payout
+              </span>
+            </div>
+
+            <div className="bg-emerald-50/70 rounded-2xl border border-emerald-300 p-4 shadow-2xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-900">
+                Bank Settled Net Total
+              </span>
+              <div className="font-serif text-xl font-bold text-emerald-800 mt-1">
+                ₹{otaSummary.settledTotal.toLocaleString('en-IN')}
+              </div>
+              <span className="text-[10px] text-emerald-800">
+                Verified from actual OTA payout statements
+              </span>
+            </div>
+
+            <div className="bg-[#FAF8F5] rounded-2xl border border-[#E6D9C5] p-4 shadow-2xs flex flex-col justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#786A5B]">
+                Total Gross OTA Volume
+              </span>
+              <div className="font-serif text-xl font-bold text-[#2A1D13] mt-1">
+                ₹{otaSummary.totalGrossAmount.toLocaleString('en-IN')}
+              </div>
+              <span className="text-[10px] text-[#8D672F]">
+                Commission deducted only on statement reconciliation
+              </span>
+            </div>
+          </div>
+
+          {/* Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: 'All OTA Records' },
+                { id: 'pending', label: 'Settlement Pending' },
+                { id: 'partially_settled', label: 'Partially Settled' },
+                { id: 'settled', label: 'Settled' },
+                { id: 'disputed', label: 'Disputed' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setOtaStatusFilter(f.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  otaStatusFilter === f.id
+                    ? 'bg-[#2A1D13] text-[#FAF6EE] border-[#2A1D13]'
+                    : 'bg-white text-[#786A5B] border-[#E6D9C5] hover:bg-[#FAF6EE]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {/* OTA Reconciliation Table */}
+          <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FAF8F5] text-[#786A5B] font-semibold text-[11px] border-b border-[#E6D9C5]/80">
+                  <tr>
+                    <th className="py-3.5 px-4">Booking &amp; OTA Voucher</th>
+                    <th className="py-3.5 px-4">Platform &amp; Guest</th>
+                    <th className="py-3.5 px-4">Stay Dates</th>
+                    <th className="py-3.5 px-4">Responsibility</th>
+                    <th className="py-3.5 px-4">Gross Voucher</th>
+                    <th className="py-3.5 px-4">Commission &amp; Bank Net</th>
+                    <th className="py-3.5 px-4">Settlement Status</th>
+                    <th className="py-3.5 px-4 text-right">Reconciliation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E6D9C5]/60 text-[#2A1D13]">
+                  {filteredOtaBookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-12 text-center text-[#786B61]">
+                        <Building2 className="w-8 h-8 text-stone-300 mx-auto mb-2" />
+                        <span className="font-semibold text-sm text-[#241912] block">
+                          No OTA Records Found
+                        </span>
+                        <p className="text-xs text-[#786B61] mt-1">
+                          OTA reservations recorded at Front Desk will appear here for bank statement reconciliation.
+                        </p>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredOtaBookings.map((o) => {
+                      const isPrepaid = o.ota_payment_responsibility === 'prepaid_by_ota';
+                      const settlementStatus = o.ota_settlement_status || 'pending';
+                      return (
+                        <tr key={o.id || o.booking_reference} className="hover:bg-[#FAF7F2]/60 transition-colors">
+                          <td className="py-3.5 px-4">
+                            <div className="font-mono font-bold text-[#382216]">{o.booking_reference}</div>
+                            <div className="font-mono text-[10px] text-[#8D672F] font-semibold">
+                              Voucher: {o.ota_voucher_id || '—'}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="font-bold text-[#2A1D13]">{o.ota_platform_name || o.ota_platform}</div>
+                            <div className="text-[11px] text-[#786A5B]">{o.guest_name}</div>
+                          </td>
+                          <td className="py-3.5 px-4 text-[#786A5B]">
+                            <div>{o.check_in_date} &rarr; {o.check_out_date}</div>
+                            <div className="text-[10px] capitalize">{o.status}</div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {isPrepaid ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10px] font-bold uppercase">
+                                Prepaid by OTA
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[10px] font-bold uppercase">
+                                Pay at Hotel
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-bold">
+                            ₹{Number(o.gross_booking_amount || 0).toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3.5 px-4 text-[11px]">
+                            {o.settlement_amount != null ? (
+                              <div>
+                                <div className="font-mono font-bold text-emerald-800">
+                                  Net: ₹{Number(o.settlement_amount).toLocaleString('en-IN')}
+                                </div>
+                                <div className="text-[10px] text-[#786A5B]">
+                                  Comm: ₹{Number(o.commission_amount || 0).toLocaleString('en-IN')}
+                                  {Number(o.commission_tax || 0) > 0
+                                    ? ` + Tax ₹${Number(o.commission_tax).toLocaleString('en-IN')}`
+                                    : ''}
+                                </div>
+                                {o.settlement_reference && (
+                                  <div className="font-mono text-[10px] text-[#8D672F]">
+                                    UTR: {o.settlement_reference}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[#786A5B] italic">Awaiting bank statement</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                settlementStatus === 'settled'
+                                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                                  : settlementStatus === 'partially_settled'
+                                  ? 'bg-sky-50 text-sky-800 border border-sky-300'
+                                  : settlementStatus === 'disputed'
+                                  ? 'bg-rose-50 text-rose-800 border border-rose-300'
+                                  : settlementStatus === 'not_applicable'
+                                  ? 'bg-stone-100 text-stone-700 border border-stone-200'
+                                  : 'bg-amber-50 text-amber-900 border border-amber-300'
+                              }`}
+                            >
+                              {settlementStatus.replace(/_/g, ' ')}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            {isPrepaid && o.status !== 'cancelled' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOtaReconcile(o)}
+                                className="px-3 py-1.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-[11px] font-semibold cursor-pointer"
+                              >
+                                {settlementStatus === 'settled' ? 'Update Statement' : 'Reconcile Statement'}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-[#786A5B]">
+                                {o.status === 'cancelled' ? 'Cancelled' : 'Collected at Hotel'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1501,6 +1927,282 @@ export default function PaymentsAdminPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: RECONCILE OTA BANK STATEMENT SETTLEMENT */}
+      {reconcileOtaTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">
+                  Financial Statement Reconciliation
+                </span>
+                <h3 className="font-serif text-lg font-bold text-[#241912]">
+                  {reconcileOtaTarget.ota_platform_name} &bull; {reconcileOtaTarget.booking_reference}
+                </h3>
+                <p className="text-[11px] text-[#786B61] font-mono">
+                  Voucher: {reconcileOtaTarget.ota_voucher_id} &bull; Guest: {reconcileOtaTarget.guest_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReconcileOtaTarget(null)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitOtaReconcile} className="space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-[#FAF6EE] border border-[#E6D9C5] text-[11px] text-[#6D4E21]">
+                Enter the exact figures from the OTA payout / bank credit statement. No assumed commission percentage is applied automatically.
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Gross Booking Amount (₹)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={recGrossAmount}
+                    onChange={(e) => setRecGrossAmount(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6] font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Actual OTA Commission (₹)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={recCommissionAmount}
+                    onChange={(e) => setRecCommissionAmount(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Commission Tax / TCS (₹)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={recCommissionTax}
+                    onChange={(e) => setRecCommissionTax(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Adjustments / Penalties (₹)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={recAdjustmentsAmount}
+                    onChange={(e) => setRecAdjustmentsAmount(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6] font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#241912] uppercase mb-1">
+                    Net Bank Settlement Received (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={recSettlementAmount}
+                    onChange={(e) => setRecSettlementAmount(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border-2 border-[#D8AD56] font-mono font-bold text-[#241912]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Bank Settlement Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={recSettlementDate}
+                    onChange={(e) => setRecSettlementDate(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6]"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const expectedNet =
+                  Math.round(
+                    ((Number(recGrossAmount) || 0) -
+                      (Number(recCommissionAmount) || 0) -
+                      (Number(recCommissionTax) || 0) -
+                      (Number(recAdjustmentsAmount) || 0)) *
+                      100
+                  ) / 100;
+                const diff =
+                  Math.round(((Number(recSettlementAmount) || 0) - expectedNet) * 100) / 100;
+                return (
+                  <div className="p-2.5 rounded-lg bg-[#FAF8F5] border border-[#E6D9C5] flex items-center justify-between text-[11px]">
+                    <span className="text-[#786B61]">
+                      Computed Net (Gross - Comm - Tax - Adj):{' '}
+                      <strong className="font-mono text-[#241912]">₹{expectedNet.toLocaleString('en-IN')}</strong>
+                    </span>
+                    {Math.abs(diff) > 0.01 ? (
+                      <span className="font-mono font-bold text-amber-800">
+                        Variance: {diff > 0 ? '+' : ''}₹{diff.toLocaleString('en-IN')}
+                      </span>
+                    ) : (
+                      <span className="font-bold text-emerald-700">Exact Match</span>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Bank UTR / Payout Reference *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={recSettlementReference}
+                    onChange={(e) => setRecSettlementReference(e.target.value)}
+                    placeholder="e.g. NEFT-MMT-20261201-889"
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                    Reconciliation Status *
+                  </label>
+                  <select
+                    value={recStatus}
+                    onChange={(e) => setRecStatus(e.target.value as any)}
+                    className="w-full p-2.5 rounded-lg border border-[#EFE3D6] bg-white font-semibold"
+                  >
+                    <option value="settled">Settled (Bank Verified)</option>
+                    <option value="partially_settled">Partially Settled</option>
+                    <option value="disputed">Disputed</option>
+                    <option value="pending">Settlement Pending</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                  Accounts Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={recNotes}
+                  onChange={(e) => setRecNotes(e.target.value)}
+                  placeholder="Optional payout batch or discrepancy notes"
+                  className="w-full p-2.5 rounded-lg border border-[#EFE3D6]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#EFE3D6]">
+                <button
+                  type="button"
+                  onClick={() => setReconcileOtaTarget(null)}
+                  className="px-4 py-2 rounded-lg border border-gray-300 text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingOtaReconcile}
+                  className="px-5 py-2 rounded-lg bg-[#2A1D13] text-[#FAF6EE] text-xs font-bold hover:bg-black cursor-pointer disabled:opacity-50"
+                >
+                  {savingOtaReconcile ? 'Saving...' : 'Save Statement Reconciliation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: SUPER ADMIN MANAGE SUPPORTED OTA PLATFORMS */}
+      {showPlatformConfigModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">
+                  Super Admin Configuration
+                </span>
+                <h3 className="font-serif text-lg font-bold text-[#241912]">Supported OTA Platforms</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPlatformConfigModal(false)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#786B61]">
+              Enable or disable OTA platforms shown to Front Desk staff when recording OTA vouchers. Historical records for disabled platforms remain intact.
+            </p>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {otaPlatforms.map((platform) => (
+                <label
+                  key={platform.id}
+                  className="flex items-center justify-between p-2.5 rounded-xl border border-[#E6D9C5] bg-[#FAF8F5] text-xs cursor-pointer"
+                >
+                  <div>
+                    <div className="font-bold text-[#241912]">{platform.name}</div>
+                    <div className="font-mono text-[10px] text-[#786B61]">{platform.id}</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={platform.isEnabled}
+                    onChange={(e) =>
+                      setOtaPlatforms((prev) =>
+                        prev.map((p) => (p.id === platform.id ? { ...p, isEnabled: e.target.checked } : p))
+                      )
+                    }
+                    className="w-4 h-4 accent-[#8D672F]"
+                  />
+                </label>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#EFE3D6]">
+              <button
+                type="button"
+                onClick={() => setShowPlatformConfigModal(false)}
+                className="px-4 py-2 rounded-lg border border-gray-300 text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingPlatforms}
+                onClick={handleSaveOtaPlatforms}
+                className="px-5 py-2 rounded-lg bg-[#2A1D13] text-[#FAF6EE] text-xs font-bold hover:bg-black cursor-pointer disabled:opacity-50"
+              >
+                {savingPlatforms ? 'Saving...' : 'Save Platform List'}
+              </button>
+            </div>
           </div>
         </div>
       )}

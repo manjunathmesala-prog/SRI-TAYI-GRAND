@@ -109,6 +109,9 @@ export default function RoomTapeChartPage() {
         event.eventType === 'maintenance_ticket_created' ||
         event.eventType === 'maintenance_ticket_updated' ||
         event.eventType === 'channel_synced' ||
+        event.eventType === 'ota_booking_created' ||
+        event.eventType === 'ota_booking_updated' ||
+        event.eventType === 'ota_settlement_updated' ||
         event.eventType === 'full_sync'
       ) {
         fetchData(false);

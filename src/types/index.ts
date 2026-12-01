@@ -33,7 +33,21 @@ export type PaymentStatus =
 
 export type PaymentMethod = 'online' | 'cash' | 'upi' | 'card' | 'pay_at_hotel';
 
-export type BookingSource = 'online' | 'walk_in_qr' | 'front_desk_manual';
+export type BookingSource =
+  | 'online'
+  | 'walk_in_qr'
+  | 'front_desk_manual'
+  | 'makemytrip'
+  | 'goibibo'
+  | 'booking_com'
+  | 'agoda'
+  | 'airbnb'
+  | 'expedia'
+  | 'other_ota'
+  | 'ota';
+
+export type OtaPaymentResponsibility = 'prepaid_by_ota' | 'pay_at_hotel';
+export type OtaSettlementStatus = 'not_applicable' | 'pending' | 'partially_settled' | 'settled' | 'disputed';
 
 export interface ReceptionKioskToken {
   id: string;
@@ -221,6 +235,27 @@ export interface Booking {
   last_room_transfer?: RoomTransferRecord;
   stay_extensions?: StayExtensionRecord[];
   last_stay_extension?: StayExtensionRecord;
+  ota_platform?: string;
+  ota_platform_name?: string;
+  ota_voucher_id?: string;
+  ota_external_confirmation_no?: string;
+  ota_booking_date?: string;
+  ota_payment_responsibility?: OtaPaymentResponsibility;
+  ota_payment_reference?: string;
+  ota_currency?: string;
+  ota_tax_supplied?: boolean;
+  ota_settlement_status?: OtaSettlementStatus;
+  ota_commission_amount?: number;
+  ota_commission_tax?: number;
+  ota_adjustments_amount?: number;
+  ota_settlement_amount?: number;
+  ota_settlement_date?: string;
+  ota_settlement_reference?: string;
+  ota_settlement_notes?: string;
+  ota_reconciled_by?: string;
+  ota_reconciled_at?: string;
+  idempotency_key?: string;
+  room_preference?: string;
   created_at: string;
 }
 
@@ -726,6 +761,9 @@ export type RealtimeEventType =
   | 'guest_profile_updated'
   | 'staff_permissions_updated'
   | 'stay_extended'
+  | 'ota_booking_created'
+  | 'ota_booking_updated'
+  | 'ota_settlement_updated'
   | 'full_sync';
 
 export interface RealtimeMessage {
@@ -802,6 +840,68 @@ export interface RoomChannelMapping {
   baseRate: number;
   channelRate: number;
   updatedAt: string;
+}
+
+export interface OtaPlatformConfig {
+  id: string;
+  name: string;
+  badge: string;
+  color: string;
+  bg: string;
+  isEnabled: boolean;
+  mode?: 'manual_voucher' | 'api_integrated';
+}
+
+export interface OtaBookingRecord {
+  id: string;
+  booking_id: string;
+  booking_reference: string;
+  hotel_id: string;
+  ota_platform: string;
+  ota_platform_name: string;
+  ota_voucher_id: string;
+  external_confirmation_no?: string;
+  ota_booking_date?: string;
+  payment_responsibility: OtaPaymentResponsibility;
+  ota_payment_reference?: string;
+  currency: string;
+  gross_voucher_amount: number;
+  tax_amount: number;
+  tax_supplied: boolean;
+  settlement_status: OtaSettlementStatus;
+  commission_amount: number;
+  commission_tax: number;
+  adjustments_amount: number;
+  settlement_amount: number;
+  settlement_date?: string;
+  settlement_reference?: string;
+  settlement_notes?: string;
+  reconciled_by?: string;
+  reconciled_at?: string;
+  status: string;
+  idempotency_key?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OtaSettlementRecord {
+  id: string;
+  ota_booking_id: string;
+  booking_id: string;
+  booking_reference: string;
+  ota_platform: string;
+  ota_voucher_id: string;
+  gross_booking_amount: number;
+  commission_amount: number;
+  commission_tax: number;
+  adjustments_amount: number;
+  settlement_amount: number;
+  settlement_date: string;
+  settlement_reference: string;
+  reconciliation_status: 'partially_settled' | 'settled' | 'disputed';
+  notes?: string;
+  recorded_by: string;
+  created_at: string;
 }
 
 // ==============================================================================

@@ -187,6 +187,9 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           id_proof_type,
           id_proof_number,
           special_requests,
+          internal_notes,
+          cancelled_at,
+          cancellation_reason,
           checked_in_at,
           checked_out_at,
           assigned_room_id,
@@ -195,24 +198,45 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           category_id,
           category_name,
           keycard_uid,
+          ota_platform,
+          ota_platform_name,
+          ota_voucher_id,
+          ota_external_confirmation_no,
+          ota_booking_date,
+          ota_payment_responsibility,
+          ota_payment_reference,
+          ota_currency,
+          ota_tax_supplied,
+          ota_settlement_status,
+          idempotency_key,
+          room_preference,
           created_at,
           updated_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
           $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-          $21, $22, $23, $24, $25, $26, $27, $28, $29, COALESCE($30, NOW()),
-          NOW()
+          $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+          $31, $32, $33, $34, $35, $36, $37, $38, $39, $40,
+          $41, $42, $43, $44, COALESCE($45, NOW()), NOW()
         )
         ON CONFLICT (booking_reference) DO UPDATE SET
+          guest_id = COALESCE(EXCLUDED.guest_id, bookings.guest_id),
           check_in_date = EXCLUDED.check_in_date,
           check_out_date = EXCLUDED.check_out_date,
+          adults_count = EXCLUDED.adults_count,
+          children_count = EXCLUDED.children_count,
           status = EXCLUDED.status,
           payment_status = EXCLUDED.payment_status,
+          payment_method = EXCLUDED.payment_method,
           rooms_count = EXCLUDED.rooms_count,
           subtotal_amount = EXCLUDED.subtotal_amount,
           tax_amount = EXCLUDED.tax_amount,
           total_amount = EXCLUDED.total_amount,
           paid_amount = EXCLUDED.paid_amount,
+          special_requests = COALESCE(EXCLUDED.special_requests, bookings.special_requests),
+          internal_notes = COALESCE(EXCLUDED.internal_notes, bookings.internal_notes),
+          cancelled_at = COALESCE(EXCLUDED.cancelled_at, bookings.cancelled_at),
+          cancellation_reason = COALESCE(EXCLUDED.cancellation_reason, bookings.cancellation_reason),
           pickup_code = COALESCE(EXCLUDED.pickup_code, bookings.pickup_code),
           walk_in_token = COALESCE(EXCLUDED.walk_in_token, bookings.walk_in_token),
           room_assigned_by = COALESCE(EXCLUDED.room_assigned_by, bookings.room_assigned_by),
@@ -220,12 +244,23 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           id_proof_number = COALESCE(EXCLUDED.id_proof_number, bookings.id_proof_number),
           checked_in_at = COALESCE(EXCLUDED.checked_in_at, bookings.checked_in_at),
           checked_out_at = COALESCE(EXCLUDED.checked_out_at, bookings.checked_out_at),
-          assigned_room_id = COALESCE(EXCLUDED.assigned_room_id, bookings.assigned_room_id),
-          assigned_room_number = COALESCE(EXCLUDED.assigned_room_number, bookings.assigned_room_number),
-          assigned_room_numbers = COALESCE(EXCLUDED.assigned_room_numbers, bookings.assigned_room_numbers),
+          assigned_room_id = EXCLUDED.assigned_room_id,
+          assigned_room_number = EXCLUDED.assigned_room_number,
+          assigned_room_numbers = EXCLUDED.assigned_room_numbers,
           category_id = COALESCE(EXCLUDED.category_id, bookings.category_id),
           category_name = COALESCE(EXCLUDED.category_name, bookings.category_name),
           keycard_uid = COALESCE(EXCLUDED.keycard_uid, bookings.keycard_uid),
+          ota_platform = COALESCE(EXCLUDED.ota_platform, bookings.ota_platform),
+          ota_platform_name = COALESCE(EXCLUDED.ota_platform_name, bookings.ota_platform_name),
+          ota_voucher_id = COALESCE(EXCLUDED.ota_voucher_id, bookings.ota_voucher_id),
+          ota_external_confirmation_no = COALESCE(EXCLUDED.ota_external_confirmation_no, bookings.ota_external_confirmation_no),
+          ota_booking_date = COALESCE(EXCLUDED.ota_booking_date, bookings.ota_booking_date),
+          ota_payment_responsibility = COALESCE(EXCLUDED.ota_payment_responsibility, bookings.ota_payment_responsibility),
+          ota_payment_reference = COALESCE(EXCLUDED.ota_payment_reference, bookings.ota_payment_reference),
+          ota_currency = COALESCE(EXCLUDED.ota_currency, bookings.ota_currency),
+          ota_tax_supplied = COALESCE(EXCLUDED.ota_tax_supplied, bookings.ota_tax_supplied),
+          ota_settlement_status = COALESCE(EXCLUDED.ota_settlement_status, bookings.ota_settlement_status),
+          room_preference = COALESCE(EXCLUDED.room_preference, bookings.room_preference),
           updated_at = NOW()
         RETURNING id;`,
         [
@@ -246,7 +281,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
             return ['pending', 'successful', 'failed', 'refunded', 'partially_refunded', 'pay_at_hotel'].includes(ps) ? ps : 'pending';
           })(),
           booking.payment_method || 'online',
-          Number(booking.subtotal_amount || booking.total_amount || 0),
+          Number(booking.subtotal_amount ?? booking.total_amount ?? 0),
           Number(booking.tax_amount || 0),
           Number(booking.total_amount || 0),
           Number(booking.paid_amount || 0),
@@ -257,6 +292,9 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           booking.id_proof_type || null,
           booking.id_proof_number || null,
           booking.special_requests || null,
+          booking.internal_notes || null,
+          booking.cancelled_at || (booking.status === 'cancelled' ? new Date().toISOString() : null),
+          booking.cancellation_reason || null,
           booking.checked_in_at || (booking.status === 'checked_in' ? new Date().toISOString() : null),
           booking.checked_out_at || (booking.status === 'checked_out' ? new Date().toISOString() : null),
           booking.assigned_room_id || null,
@@ -267,6 +305,18 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           booking.category_id || null,
           booking.category_name || null,
           booking.keycard_uid || null,
+          booking.ota_platform || null,
+          booking.ota_platform_name || null,
+          booking.ota_voucher_id || null,
+          booking.ota_external_confirmation_no || null,
+          booking.ota_booking_date || null,
+          booking.ota_payment_responsibility || null,
+          booking.ota_payment_reference || null,
+          booking.ota_currency || 'INR',
+          Boolean(booking.ota_tax_supplied),
+          booking.ota_settlement_status || 'not_applicable',
+          booking.idempotency_key || null,
+          booking.room_preference || null,
           booking.created_at || null,
         ]
       );
@@ -406,62 +456,105 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
             );
           }
         } else {
-          const roomStatus = booking.status === 'checked_in' ? 'checked_in' : (booking.status === 'checked_out' ? 'checked_out' : 'confirmed');
+          const roomStatus =
+            booking.status === 'checked_in'
+              ? 'checked_in'
+              : booking.status === 'checked_out'
+              ? 'checked_out'
+              : booking.status === 'cancelled'
+              ? 'cancelled'
+              : 'confirmed';
+
           if (existingRows.length === 0 && catUuid) {
-            await client.query(
-              `INSERT INTO booking_rooms (
-                 booking_id, category_id, assigned_room_id, price_per_night,
-                 room_number, status, checked_in_at, checked_out_at, assigned_guest_name, keycard_uid, created_at
-               )
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW());`,
-              [
-                bookingUuid,
-                catUuid,
-                roomUuid,
-                derivedPricePerNight,
-                booking.assigned_room_number || null,
-                roomStatus,
-                booking.checked_in_at || null,
-                booking.checked_out_at || null,
-                guestName,
-                booking.keycard_uid || null,
-              ]
-            );
-          } else if (existingRows.length > 0) {
-            await client.query(
-              `UPDATE booking_rooms 
-               SET assigned_room_id = $1,
-                   category_id = COALESCE($2, category_id),
-                   price_per_night = $3,
-                   room_number = $4,
-                   status = $5,
-                   checked_in_at = $6,
-                   checked_out_at = $7,
-                   assigned_guest_name = $8,
-                   keycard_uid = $9
-               WHERE id = $10;`,
-              [
-                roomUuid,
-                catUuid,
-                derivedPricePerNight,
-                booking.assigned_room_number || null,
-                roomStatus,
-                booking.checked_in_at || null,
-                booking.checked_out_at || null,
-                guestName,
-                booking.keycard_uid || null,
-                existingRows[0].id,
-              ]
-            );
-            // Prune duplicate ghost allocations if any
-            if (existingRows.length > 1) {
+            for (let slot = 0; slot < totalRooms; slot++) {
               await client.query(
-                `DELETE FROM booking_rooms WHERE booking_id = $1 AND id != $2;`,
-                [bookingUuid, existingRows[0].id]
+                `INSERT INTO booking_rooms (
+                   booking_id, category_id, assigned_room_id, price_per_night,
+                   room_number, status, checked_in_at, checked_out_at, assigned_guest_name, keycard_uid, created_at
+                 )
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW());`,
+                [
+                  bookingUuid,
+                  catUuid,
+                  slot === 0 ? roomUuid : null,
+                  derivedPricePerNight,
+                  slot === 0 ? (booking.assigned_room_number || null) : null,
+                  roomStatus,
+                  booking.checked_in_at || null,
+                  booking.checked_out_at || null,
+                  guestName,
+                  slot === 0 ? (booking.keycard_uid || null) : null,
+                ]
+              );
+            }
+          } else if (existingRows.length > 0) {
+            for (let i = 0; i < existingRows.length; i++) {
+              const targetRow = existingRows[i];
+              if (i === 0 && roomUuid) {
+                await client.query(
+                  `UPDATE booking_rooms
+                   SET assigned_room_id = $1,
+                       category_id = COALESCE($2, category_id),
+                       price_per_night = $3,
+                       room_number = $4,
+                       status = $5,
+                       checked_in_at = $6,
+                       checked_out_at = $7,
+                       assigned_guest_name = $8,
+                       keycard_uid = $9
+                   WHERE id = $10;`,
+                  [
+                    roomUuid,
+                    catUuid,
+                    derivedPricePerNight,
+                    booking.assigned_room_number || null,
+                    roomStatus,
+                    booking.checked_in_at || null,
+                    booking.checked_out_at || null,
+                    guestName,
+                    booking.keycard_uid || null,
+                    targetRow.id,
+                  ]
+                );
+              } else {
+                await client.query(
+                  `UPDATE booking_rooms
+                   SET category_id = COALESCE($1, category_id),
+                       price_per_night = $2,
+                       status = $3,
+                       checked_in_at = COALESCE($4, checked_in_at),
+                       checked_out_at = COALESCE($5, checked_out_at)
+                   WHERE id = $6;`,
+                  [
+                    catUuid,
+                    derivedPricePerNight,
+                    roomStatus,
+                    booking.checked_in_at || null,
+                    booking.checked_out_at || null,
+                    targetRow.id,
+                  ]
+                );
+              }
+            }
+            if (existingRows.length > totalRooms) {
+              const keepIds = existingRows.slice(0, totalRooms).map((r: any) => r.id);
+              await client.query(
+                `DELETE FROM booking_rooms WHERE booking_id = $1 AND NOT (id = ANY($2::uuid[]));`,
+                [bookingUuid, keepIds]
               );
             }
           }
         }
+
+        // Sync linked ota_bookings status & settlement status if record exists
+        await client.query(
+          `UPDATE ota_bookings
+           SET status = $2,
+               settlement_status = COALESCE($3, settlement_status),
+               updated_at = NOW()
+           WHERE booking_id = $1;`,
+          [bookingUuid, booking.status || 'confirmed', booking.ota_settlement_status || null]
+        );
 
         // 6. Append to booking_status_history
         const bshCheck = await client.query(
@@ -497,7 +590,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
             [
               invNum,
               bookingUuid,
-              Number(booking.subtotal_amount || booking.total_amount || 0),
+              Number(booking.subtotal_amount ?? booking.total_amount ?? 0),
               Number(booking.tax_amount || 0),
               Number(booking.additional_charges_amount || 0),
               Number(booking.total_amount || 0),
@@ -573,6 +666,9 @@ export async function loadBookingsFromSupabase(): Promise<Booking[] | null> {
           b.id_proof_type,
           b.id_proof_number,
           b.special_requests,
+          b.internal_notes,
+          b.cancelled_at,
+          b.cancellation_reason,
           b.checked_in_at,
           b.checked_out_at,
           b.assigned_room_id,
@@ -580,6 +676,27 @@ export async function loadBookingsFromSupabase(): Promise<Booking[] | null> {
           COALESCE(b.category_id, 'cat-double-03') as category_id,
           COALESCE(b.category_name, 'Double Bed Room') as category_name,
           b.keycard_uid,
+          COALESCE(b.ota_platform, ob.ota_platform) as ota_platform,
+          COALESCE(b.ota_platform_name, ob.ota_platform_name) as ota_platform_name,
+          COALESCE(b.ota_voucher_id, ob.ota_voucher_id) as ota_voucher_id,
+          COALESCE(b.ota_external_confirmation_no, ob.external_confirmation_no) as ota_external_confirmation_no,
+          COALESCE(b.ota_booking_date::text, ob.ota_booking_date::text) as ota_booking_date,
+          COALESCE(b.ota_payment_responsibility, ob.payment_responsibility) as ota_payment_responsibility,
+          COALESCE(b.ota_payment_reference, ob.ota_payment_reference) as ota_payment_reference,
+          COALESCE(b.ota_currency, ob.currency, 'INR') as ota_currency,
+          COALESCE(b.ota_tax_supplied, ob.tax_supplied, false) as ota_tax_supplied,
+          COALESCE(ob.settlement_status, b.ota_settlement_status, 'not_applicable') as ota_settlement_status,
+          ob.commission_amount::float as ota_commission_amount,
+          ob.commission_tax::float as ota_commission_tax,
+          ob.adjustments_amount::float as ota_adjustments_amount,
+          ob.settlement_amount::float as ota_settlement_amount,
+          ob.settlement_date::text as ota_settlement_date,
+          ob.settlement_reference as ota_settlement_reference,
+          ob.settlement_notes as ota_settlement_notes,
+          ob.reconciled_by as ota_reconciled_by,
+          ob.reconciled_at as ota_reconciled_at,
+          b.idempotency_key,
+          b.room_preference,
           b.created_at,
           COALESCE(
             b.assigned_room_numbers,
@@ -607,7 +724,8 @@ export async function loadBookingsFromSupabase(): Promise<Booking[] | null> {
         LEFT JOIN guests g ON b.guest_id = g.id
         LEFT JOIN booking_rooms br ON br.booking_id = b.id
         LEFT JOIN rooms r ON br.assigned_room_id = r.id
-        GROUP BY b.id, g.full_name, g.phone, g.email
+        LEFT JOIN ota_bookings ob ON ob.booking_id = b.id
+        GROUP BY b.id, g.full_name, g.phone, g.email, ob.id
         ORDER BY b.created_at DESC;
       `);
 
@@ -650,6 +768,30 @@ export async function loadBookingsFromSupabase(): Promise<Booking[] | null> {
         id_proof_type: row.id_proof_type,
         id_proof_number: row.id_proof_number,
         special_requests: row.special_requests,
+        internal_notes: row.internal_notes || undefined,
+        cancelled_at: row.cancelled_at || undefined,
+        cancellation_reason: row.cancellation_reason || undefined,
+        ota_platform: row.ota_platform || undefined,
+        ota_platform_name: row.ota_platform_name || undefined,
+        ota_voucher_id: row.ota_voucher_id || undefined,
+        ota_external_confirmation_no: row.ota_external_confirmation_no || undefined,
+        ota_booking_date: row.ota_booking_date || undefined,
+        ota_payment_responsibility: row.ota_payment_responsibility || undefined,
+        ota_payment_reference: row.ota_payment_reference || undefined,
+        ota_currency: row.ota_currency || undefined,
+        ota_tax_supplied: Boolean(row.ota_tax_supplied),
+        ota_settlement_status: row.ota_settlement_status || undefined,
+        ota_commission_amount: row.ota_commission_amount !== null && row.ota_commission_amount !== undefined ? Number(row.ota_commission_amount) : undefined,
+        ota_commission_tax: row.ota_commission_tax !== null && row.ota_commission_tax !== undefined ? Number(row.ota_commission_tax) : undefined,
+        ota_adjustments_amount: row.ota_adjustments_amount !== null && row.ota_adjustments_amount !== undefined ? Number(row.ota_adjustments_amount) : undefined,
+        ota_settlement_amount: row.ota_settlement_amount !== null && row.ota_settlement_amount !== undefined ? Number(row.ota_settlement_amount) : undefined,
+        ota_settlement_date: row.ota_settlement_date || undefined,
+        ota_settlement_reference: row.ota_settlement_reference || undefined,
+        ota_settlement_notes: row.ota_settlement_notes || undefined,
+        ota_reconciled_by: row.ota_reconciled_by || undefined,
+        ota_reconciled_at: row.ota_reconciled_at ? new Date(row.ota_reconciled_at).toISOString() : undefined,
+        idempotency_key: row.idempotency_key || undefined,
+        room_preference: row.room_preference || undefined,
         checked_in_at: row.checked_in_at,
         checked_out_at: row.checked_out_at,
         created_at: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
