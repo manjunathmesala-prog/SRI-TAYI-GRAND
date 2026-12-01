@@ -37,7 +37,7 @@ const getTodayISTDate = () => new Date().toLocaleDateString('en-CA', { timeZone:
 export default function AdminStaffAttendancePage() {
   const [selectedDate, setSelectedDate] = useState(getTodayISTDate);
   const [attendanceList, setAttendanceList] = useState<StaffAttendance[]>([]);
-  const [globalActiveDutyManager, setGlobalActiveDutyManager] = useState<StaffAttendance | null>(null);
+  const [activeCashShift, setActiveCashShift] = useState<any | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [stats, setStats] = useState({
     totalStaff: 0,
@@ -52,7 +52,7 @@ export default function AdminStaffAttendancePage() {
   const [shiftFilter, setShiftFilter] = useState<'all' | ShiftType>('all');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Clock-In Modal
+  // Clock-In Modal (General Staff only; Duty Managers use UnifiedShiftControl)
   const [isClockInModalOpen, setIsClockInModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [clockInStaffId, setClockInStaffId] = useState('');
@@ -62,35 +62,13 @@ export default function AdminStaffAttendancePage() {
   // Clock-out in progress
   const [clockingOutId, setClockingOutId] = useState<string | null>(null);
 
-  // Identify active on-duty manager globally across dates (Single Active Manager on Duty rule)
-  const activeDutyManager = useMemo(() => {
-    return (
-      globalActiveDutyManager ||
-      attendanceList.find((a) => a.role === 'Hotel Manager' && a.clock_in && !a.clock_out) ||
-      null
-    );
-  }, [globalActiveDutyManager, attendanceList]);
-
-  // Eligible duty managers (Exclusively Hari Achari and Sagar)
-  const eligibleManagers = useMemo(() => {
-    return staffList.filter(
-      (s) => s.role === 'Hotel Manager' || s.email.toLowerCase().includes('hari') || s.email.toLowerCase().includes('sagar')
-    );
-  }, [staffList]);
-
-  // All non-Super-Admin active staff eligible for general attendance clock-in
+  // General non-manager staff eligible for general attendance clock-in
+  // (Duty Managers Hari Achari & Sagar use Start Manager Shift to link the physical cash drawer)
   const clockableStaff = useMemo(() => {
-    return staffList.filter((s) => s.is_active !== false && s.role !== 'Super Admin');
+    return staffList.filter(
+      (s) => s.is_active !== false && s.role !== 'Super Admin' && s.role !== 'Hotel Manager'
+    );
   }, [staffList]);
-
-  const hasSelectedManagerCollision = useMemo(() => {
-    const selected = staffList.find((s) => s.id === clockInStaffId);
-    const isManager =
-      selected?.role === 'Hotel Manager' ||
-      Boolean(selected?.email?.toLowerCase().includes('hari')) ||
-      Boolean(selected?.email?.toLowerCase().includes('sagar'));
-    return Boolean(isManager && activeDutyManager && activeDutyManager.staff_id !== clockInStaffId);
-  }, [staffList, clockInStaffId, activeDutyManager]);
 
   const showNotification = useCallback((type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
@@ -109,7 +87,7 @@ export default function AdminStaffAttendancePage() {
         const data = await res.json();
         if (data.success) {
           setAttendanceList(data.attendance || []);
-          setGlobalActiveDutyManager(data.activeDutyManager || null);
+          setActiveCashShift(data.activeCashShift || null);
           setStaffList(data.staff || []);
           setStats(
             data.stats || {
@@ -122,12 +100,12 @@ export default function AdminStaffAttendancePage() {
             }
           );
           if (data.staff && data.staff.length > 0) {
+            const generalStaff = (data.staff as StaffMember[]).filter(
+              (s) => s.is_active !== false && s.role !== 'Super Admin' && s.role !== 'Hotel Manager'
+            );
             setClockInStaffId((prev) => {
-              if (prev) return prev;
-              const managers = (data.staff as StaffMember[]).filter(
-                (s) => s.role === 'Hotel Manager' || s.email.toLowerCase().includes('hari') || s.email.toLowerCase().includes('sagar')
-              );
-              return managers[0]?.id || data.staff[0].id;
+              if (prev && generalStaff.some((s) => s.id === prev)) return prev;
+              return generalStaff[0]?.id || '';
             });
           }
         }
@@ -140,36 +118,6 @@ export default function AdminStaffAttendancePage() {
       setLoading(false);
     }
   }, [selectedDate, showNotification]);
-
-  const quickClockInManager = async (staffId: string) => {
-    try {
-      setSubmitting(true);
-      const res = await fetch('/api/admin/staff/attendance', {
-        method: 'POST',
-        headers: getAdminHeaders({
-          'Content-Type': 'application/json',
-        }),
-        body: JSON.stringify({
-          action: 'clock_in',
-          staffId,
-          shift: 'general',
-          notes: 'Direct Shift Start',
-        }),
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showNotification('success', data.message || 'Duty Manager clocked in successfully!');
-        await fetchAttendance();
-      } else {
-        showNotification('error', data.error || 'Failed to clock in Duty Manager.');
-      }
-    } catch {
-      showNotification('error', 'Network error clocking in staff.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   // Real-time synchronization
   useRealtimeSync({
@@ -395,119 +343,16 @@ export default function AdminStaffAttendancePage() {
           </button>
           <button
             onClick={() => setIsClockInModalOpen(true)}
-            className="px-4 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs tracking-wide transition-all shadow-xs flex items-center gap-2"
+            className="px-4 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs tracking-wide transition-all shadow-xs flex items-center gap-2 cursor-pointer"
           >
             <UserCheck className="w-3.5 h-3.5" />
-            <span>Clock-In Staff</span>
+            <span>Clock-In General Staff</span>
           </button>
         </div>
       </div>
 
       {/* Unified Manager Shift & Shared Cash Drawer Hero Controller */}
       <UnifiedShiftControl onShiftStateChange={fetchAttendance} />
-
-      {/* ========================================================================= */}
-      {/* MANAGER ON DUTY (MOD) BANNER: SINGLE ACTIVE SHIFT PROTOCOL */}
-      {/* ========================================================================= */}
-      <div
-        className={`p-4 sm:p-5 rounded-2xl border transition-all shadow-[0_4px_20px_rgba(33,24,15,0.04)] ${
-          activeDutyManager
-            ? 'bg-gradient-to-r from-emerald-50 via-teal-50 to-white border-emerald-300'
-            : 'bg-gradient-to-r from-amber-50/70 via-[#FAF8F5] to-white border-[#E6D9C5]'
-        }`}
-      >
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3.5">
-            <div
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
-                activeDutyManager
-                  ? 'bg-emerald-600 text-white ring-4 ring-emerald-100'
-                  : 'bg-[#2A1D13] text-[#EAD8B8] ring-4 ring-[#E6D9C5]/50'
-              }`}
-            >
-              {activeDutyManager ? (
-                <ShieldCheck className="w-6 h-6 animate-pulse" />
-              ) : (
-                <Briefcase className="w-5 h-5" />
-              )}
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
-                    activeDutyManager
-                      ? 'bg-emerald-200/80 text-emerald-950 border border-emerald-300'
-                      : 'bg-amber-200/80 text-amber-950 border border-amber-300'
-                  }`}
-                >
-                  {activeDutyManager ? 'Active Manager on Duty (MOD)' : 'Duty Handover State • No Manager on Duty'}
-                </span>
-                <span className="text-[11px] text-[#786A5B] font-medium">
-                  Sequential Shift Handover Protocol
-                </span>
-              </div>
-              <h2 className="text-lg font-serif font-bold text-[#2A1D13] mt-0.5">
-                {activeDutyManager ? (
-                  <span className="flex items-center gap-2 flex-wrap">
-                    <span>{activeDutyManager.staff_name}</span>
-                    <span className="text-xs font-sans font-normal text-emerald-800 bg-emerald-100/70 px-2 py-0.5 rounded-md border border-emerald-200">
-                      Shift: {(activeDutyManager.shift || 'general').toUpperCase()}
-                    </span>
-                  </span>
-                ) : (
-                  <span>Front Desk Between Shifts</span>
-                )}
-              </h2>
-              <p className="text-xs text-[#786A5B] mt-0.5">
-                {activeDutyManager ? (
-                  <span>
-                    Clocked in {activeDutyManager.date !== selectedDate ? `on ${activeDutyManager.date} ` : ''}at <strong className="font-mono text-[#2A1D13]">{formatClockTime(activeDutyManager.clock_in)}</strong>. 
-                    {eligibleManagers.find((m) => m.id !== activeDutyManager.staff_id)?.full_name 
-                      ? ` ${eligibleManagers.find((m) => m.id !== activeDutyManager.staff_id)?.full_name} cannot clock in until ${activeDutyManager.staff_name} clocks out.`
-                      : ' Outgoing manager must clock out before incoming manager can begin duty.'}
-                  </span>
-                ) : (
-                  <span>
-                    No manager currently on duty. Exactly one manager (Hari Achari or Sagar) must clock in to assume operational responsibility.
-                  </span>
-                )}
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Handover Action Buttons */}
-          <div className="flex items-center gap-2.5 shrink-0 self-end md:self-center">
-            {activeDutyManager ? (
-              <button
-                onClick={() => handleClockOut(activeDutyManager.id)}
-                disabled={clockingOutId === activeDutyManager.id}
-                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-medium text-xs shadow-xs transition-all flex items-center gap-2 disabled:opacity-50"
-              >
-                {clockingOutId === activeDutyManager.id ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                ) : (
-                  <LogOut className="w-4 h-4" />
-                )}
-                <span>Clock Out & Handover Shift</span>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2 flex-wrap">
-                {eligibleManagers.map((mgr) => (
-                  <button
-                    key={mgr.id}
-                    onClick={() => quickClockInManager(mgr.id)}
-                    disabled={submitting}
-                    className="px-3.5 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs shadow-xs transition-all flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <UserCheck className="w-3.5 h-3.5 text-[#EAD8B8]" />
-                    <span>Clock In {mgr.full_name}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
@@ -725,18 +570,27 @@ export default function AdminStaffAttendancePage() {
                     {/* Action */}
                     <td className="py-3 px-4 text-center whitespace-nowrap">
                       {isOnDuty ? (
-                        <button
-                          onClick={() => handleClockOut(item.id)}
-                          disabled={clockingOutId === item.id}
-                          className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 text-xs font-medium flex items-center gap-1.5 transition-all mx-auto disabled:opacity-50"
-                        >
-                          {clockingOutId === item.id ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <LogOut className="w-3.5 h-3.5" />
-                          )}
-                          <span>Clock-Out</span>
-                        </button>
+                        item.role === 'Hotel Manager' && activeCashShift ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-medium"
+                            title="Use 'End Shift & Reconcile' in the Manager Shift banner above to close the cash drawer and clock out"
+                          >
+                            Use End Shift &uarr;
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => handleClockOut(item.id)}
+                            disabled={clockingOutId === item.id}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 text-xs font-medium flex items-center gap-1.5 transition-all mx-auto disabled:opacity-50 cursor-pointer"
+                          >
+                            {clockingOutId === item.id ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <LogOut className="w-3.5 h-3.5" />
+                            )}
+                            <span>Clock-Out</span>
+                          </button>
+                        )
                       ) : (
                         <span className="text-[11px] text-[#786A5B] font-medium">Logged</span>
                       )}
@@ -750,13 +604,15 @@ export default function AdminStaffAttendancePage() {
                   <td colSpan={9} className="py-12 text-center text-[#786A5B] space-y-2">
                     <UserX className="w-10 h-10 text-[#E6D9C5] mx-auto" />
                     <p className="text-sm">No attendance records logged for {selectedDate}.</p>
-                    <button
-                      onClick={() => setIsClockInModalOpen(true)}
-                      className="px-4 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs inline-flex items-center gap-1.5 mt-2 transition-all shadow-xs"
-                    >
-                      <Plus className="w-4 h-4" />
-                      Clock-In Staff Member
-                    </button>
+                    {clockableStaff.length > 0 && (
+                      <button
+                        onClick={() => setIsClockInModalOpen(true)}
+                        className="px-4 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs inline-flex items-center gap-1.5 mt-2 transition-all shadow-xs cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Clock-In General Staff
+                      </button>
+                    )}
                   </td>
                 </tr>
               )}
@@ -766,7 +622,7 @@ export default function AdminStaffAttendancePage() {
       </div>
 
       {/* ========================================================================= */}
-      {/* MODAL: QUICK CLOCK-IN STAFF */}
+      {/* MODAL: QUICK CLOCK-IN GENERAL STAFF */}
       {/* ========================================================================= */}
       {isClockInModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
@@ -778,9 +634,9 @@ export default function AdminStaffAttendancePage() {
                 </div>
                 <div>
                   <h3 className="font-serif font-bold text-base text-[#2A1D13]">
-                    Quick Staff Clock-In
+                    General Staff Clock-In
                   </h3>
-                  <p className="text-xs text-[#786A5B]">Record shift start</p>
+                  <p className="text-xs text-[#786A5B]">Housekeeping, reception &amp; operations staff</p>
                 </div>
               </div>
               <button
@@ -792,52 +648,30 @@ export default function AdminStaffAttendancePage() {
             </div>
 
             <form onSubmit={handleClockInSubmit} className="space-y-4">
-              {/* Active Duty Collision Alert (Only applies when clocking in a Hotel Manager) */}
-              {hasSelectedManagerCollision && activeDutyManager && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2 animate-fade-in">
-                  <div className="flex items-center gap-2 font-bold text-amber-900">
-                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Manager Handover Required</span>
-                  </div>
-                  <p className="text-amber-800 leading-relaxed">
-                    <strong>{activeDutyManager.staff_name}</strong> is currently on duty ({activeDutyManager.shift || 'general'} shift). In accordance with Sri Tayi Grand hospitality protocol, <strong>{activeDutyManager.staff_name}</strong> must clock out before another manager can clock in.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await handleClockOut(activeDutyManager.id);
-                    }}
-                    disabled={clockingOutId === activeDutyManager.id}
-                    className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50"
-                  >
-                    {clockingOutId === activeDutyManager.id ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <LogOut className="w-3.5 h-3.5" />
-                    )}
-                    <span>Clock Out {activeDutyManager.staff_name} Now</span>
-                  </button>
-                </div>
-              )}
-
               {/* Select Staff Member */}
               <div>
                 <label className="block text-xs font-semibold text-[#2A1D13] mb-1">
                   Staff Member <span className="text-rose-500">*</span>
                 </label>
-                <LuxurySelect
-                  size="md"
-                  variant="admin"
-                  value={clockInStaffId}
-                  onChange={(val) => setClockInStaffId(String(val))}
-                  placeholder="Select staff member..."
-                  options={clockableStaff.map((stf) => ({
-                    value: stf.id,
-                    label: `${stf.full_name} — ${stf.role}`,
-                  }))}
-                />
+                {clockableStaff.length > 0 ? (
+                  <LuxurySelect
+                    size="md"
+                    variant="admin"
+                    value={clockInStaffId}
+                    onChange={(val) => setClockInStaffId(String(val))}
+                    placeholder="Select staff member..."
+                    options={clockableStaff.map((stf) => ({
+                      value: stf.id,
+                      label: `${stf.full_name} — ${stf.role}`,
+                    }))}
+                  />
+                ) : (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    No general support staff accounts are configured. Duty Managers (Hari Achari &amp; Sagar) must use <strong>Start Manager Shift</strong> at the top of this page.
+                  </div>
+                )}
                 <p className="text-[11px] text-[#786A5B] mt-1">
-                  Hotel Managers follow single-active-manager handover; general staff can clock in concurrently.
+                  Duty Managers use <strong>Start Manager Shift</strong> above to open the shared cash drawer.
                 </p>
               </div>
 
@@ -892,33 +726,26 @@ export default function AdminStaffAttendancePage() {
               </div>
 
               {/* Modal Buttons */}
-              <div className="flex items-center justify-between gap-2.5 pt-3 border-t border-[#E6D9C5]/60">
-                <div className="text-[11px] text-[#786A5B]">
-                  {hasSelectedManagerCollision && (
-                    <span className="text-amber-700 font-medium">Handover required first</span>
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E6D9C5]/60">
+                <button
+                  type="button"
+                  onClick={() => setIsClockInModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl border border-[#E6D9C5] text-[#786A5B] hover:text-[#2A1D13] hover:bg-[#FAF8F5] text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !clockInStaffId}
+                  className="px-5 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs tracking-wide shadow-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2 cursor-pointer"
+                >
+                  {submitting ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <UserCheck className="w-3.5 h-3.5" />
                   )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsClockInModalOpen(false)}
-                    className="px-3.5 py-2 rounded-xl border border-[#E6D9C5] text-[#786A5B] hover:text-[#2A1D13] hover:bg-[#FAF8F5] text-xs font-medium"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting || !clockInStaffId || hasSelectedManagerCollision}
-                    className="px-5 py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] font-medium text-xs tracking-wide shadow-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
-                  >
-                    {submitting ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <UserCheck className="w-3.5 h-3.5" />
-                    )}
-                    <span>Confirm Clock-In</span>
-                  </button>
-                </div>
+                  <span>Confirm Clock-In</span>
+                </button>
               </div>
             </form>
           </div>
