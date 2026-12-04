@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffRole } from '@/lib/auth';
-import { NightAuditService } from '@/lib/services/night-audit-service';
+import { NightAuditService, getISTDateString } from '@/lib/services/night-audit-service';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const auditService = new NightAuditService();
 
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
     }
 
     const url = new URL(req.url);
-    const businessDate = url.searchParams.get('businessDate') || new Date().toISOString().split('T')[0];
+    const businessDate = getISTDateString(url.searchParams.get('businessDate') || new Date());
 
     const data = await auditService.generateAuditData(businessDate);
 
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const businessDate = body.businessDate || new Date().toISOString().split('T')[0];
+    const businessDate = getISTDateString(body.businessDate || new Date());
 
     const data = await auditService.generateAuditData(businessDate);
 

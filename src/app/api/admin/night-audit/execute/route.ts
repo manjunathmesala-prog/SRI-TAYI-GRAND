@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { NightAuditService } from '@/lib/services/night-audit-service';
+import { NightAuditService, getISTDateString, getScheduledBusinessDateIST } from '@/lib/services/night-audit-service';
 import { verifyStaffRole } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const auditService = new NightAuditService();
 
@@ -37,7 +38,7 @@ export async function GET(req: NextRequest) {
   }
 
   const url = new URL(req.url);
-  const businessDate = url.searchParams.get('businessDate') || new Date().toISOString().split('T')[0];
+  const businessDate = url.searchParams.get('businessDate') || getScheduledBusinessDateIST();
   const force = url.searchParams.get('force') === 'true';
 
   try {
@@ -47,6 +48,15 @@ export async function GET(req: NextRequest) {
       triggeredBy: 'Vercel Cron Engine (00:00 IST)',
       forceReaudit: force,
     });
+
+    if (result.skipped) {
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        message: result.skipReason || 'Scheduled Night Audit paused in configuration.',
+        businessDate,
+      });
+    }
 
     return NextResponse.json({
       success: true,
@@ -72,7 +82,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, error: 'Unauthorized: Valid CRON_SECRET, NIGHT_AUDIT_SECRET, or staff session required' }, { status: 401 });
   }
 
-  let businessDate = new Date().toISOString().split('T')[0];
+  let businessDate = getISTDateString();
   let triggeredBy = 'Operational Dispatch (Staff Trigger)';
   let runType: 'scheduled' | 'manual' = 'manual';
   let forceReaudit = false;
@@ -81,7 +91,9 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
     if (body?.businessDate) {
-      businessDate = body.businessDate;
+      businessDate = getISTDateString(body.businessDate);
+    } else if (body?.runType === 'scheduled') {
+      businessDate = getScheduledBusinessDateIST();
     }
     if (body?.triggeredBy) {
       triggeredBy = body.triggeredBy;
@@ -96,7 +108,7 @@ export async function POST(req: NextRequest) {
       overrideRecipients = body.overrideRecipients;
     }
   } catch {
-    // Fallback to today
+    // Fallback to today IST
   }
 
   try {
@@ -107,6 +119,15 @@ export async function POST(req: NextRequest) {
       forceReaudit,
       overrideRecipients,
     });
+
+    if (result.skipped) {
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        message: result.skipReason || 'Scheduled Night Audit paused in configuration.',
+        businessDate,
+      });
+    }
 
     return NextResponse.json({
       success: true,

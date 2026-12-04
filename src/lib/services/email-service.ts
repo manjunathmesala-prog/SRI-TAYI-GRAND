@@ -60,12 +60,18 @@ export class EmailDeliveryService {
     const grossRev = (data.revenue?.grossRevenue ?? data.revenue?.totalRevenue ?? 0).toLocaleString('en-IN');
     const totColl = (data.collections?.totalCollections ?? data.collections?.total ?? 0).toLocaleString('en-IN');
     const cashColl = (data.collections?.cash ?? 0).toLocaleString('en-IN');
-    const upiColl = (data.collections?.upi ?? 0).toLocaleString('en-IN');
+    const digitalColl = ((data.collections?.upi ?? 0) + (data.collections?.card ?? 0) + (data.collections?.online ?? 0)).toLocaleString('en-IN');
     const occRate = data.overview?.occupancyRate ?? data.occupancy?.occupancyRate ?? 0;
     const occRooms = data.overview?.occupiedRooms ?? data.occupancy?.occupiedRooms ?? 0;
     const totRooms = data.overview?.totalRooms ?? data.occupancy?.totalRooms ?? 0;
     const expTotal = (data.expenses?.dailyTotal ?? 0).toLocaleString('en-IN');
     const outstanding = (data.collections?.outstandingBalance ?? data.outstanding ?? 0).toLocaleString('en-IN');
+    const isReconciled = data.reconciled !== false && (data.cashRegister?.discrepancy ?? 0) === 0;
+    const warningsHtml = (data.reconciliationWarnings && data.reconciliationWarnings.length > 0)
+      ? `<div style="margin-top: 16px; padding: 12px 14px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 10px; font-size: 12px; color: #991b1b;">
+           <strong>Reconciliation Discrepancy Flagged:</strong><br/>${data.reconciliationWarnings.map((w) => `• ${w}`).join('<br/>')}
+         </div>`
+      : '';
 
     return `<!DOCTYPE html>
 <html>
@@ -96,7 +102,7 @@ export class EmailDeliveryService {
 <body>
   <div class="container">
     <div class="header">
-      <span class="badge">Official End-of-Day Audit</span>
+      <span class="badge">${data.isTest ? 'Test Verification Audit' : 'Official End-of-Day Audit'}</span>
       <h1>SRI TAYI GRAND</h1>
       <p>Automated Daily Night Audit Certificate | Business Date: <strong>${data.businessDate}</strong></p>
     </div>
@@ -104,7 +110,7 @@ export class EmailDeliveryService {
     <div class="content">
       <p style="font-size: 13px; line-height: 1.5; color: #4A3E31; margin-top: 0;">
         Dear Authorized Stakeholder,<br>
-        The daily automated audit for <strong>${data.businessDate}</strong> has been compiled from live operational transactions. The comprehensive multi-page official certificate is attached to this email.
+        The daily automated audit for <strong>${data.businessDate}</strong> has been compiled from live operational transactions (Status: <strong>${isReconciled ? 'Reconciled' : 'Discrepancy Flagged'}</strong>). The comprehensive multi-page official certificate is attached to this email.
       </p>
 
       <div class="grid">
@@ -151,7 +157,7 @@ export class EmailDeliveryService {
           </tr>
           <tr>
             <td>Digital (UPI + Razorpay + Card)</td>
-            <td style="text-align: right; font-weight: 600;">₹${upiColl}</td>
+            <td style="text-align: right; font-weight: 600;">₹${digitalColl}</td>
           </tr>
           <tr>
             <td>Guest Unsettled / Outstanding Balance</td>
@@ -159,6 +165,8 @@ export class EmailDeliveryService {
           </tr>
         </tbody>
       </table>
+
+      ${warningsHtml}
 
       <div style="margin-top: 24px; padding: 14px; background: #fff8e6; border: 1px solid #fde68a; border-radius: 10px; font-size: 12px; color: #92400e;">
         <strong>Attached Document:</strong> Complete 9-section official PDF audit certificate (Sections A–I: Overview, Bookings, Revenues, Payment Reconciliation, Cash Shift Status, Convention Hall, Itemized Expenses, Manager Audit, Reviews).

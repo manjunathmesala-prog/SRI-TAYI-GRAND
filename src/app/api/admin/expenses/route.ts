@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
 import { ExpenseCategory, PaymentMethod } from '@/types';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,6 +13,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: 403 });
     }
 
+    await repo.ensureExpensesLoaded();
     const expenses = repo.getExpenses();
     const totalAmount = expenses.reduce((sum, e) => sum + e.amount, 0);
     const byCategory = expenses.reduce((acc: Record<string, number>, e) => {
@@ -59,7 +61,7 @@ export async function POST(req: NextRequest) {
 
     const recordedBy = auth.session?.name || 'Staff Member';
 
-    await repo.ensureCashbookLoaded();
+    await Promise.all([repo.ensureExpensesLoaded(), repo.ensureCashbookLoaded()]);
 
     const newExpense = await repo.createExpense(
       {
@@ -69,7 +71,7 @@ export async function POST(req: NextRequest) {
         amount: Number(amount),
         payment_method: (payment_method as PaymentMethod) || 'cash',
         recorded_by: recordedBy,
-        expense_date: expense_date || new Date().toISOString().split('T')[0],
+        expense_date: expense_date || getISTTodayKey(),
         receipt_ref: receipt_ref ? String(receipt_ref).trim() : undefined,
         status: 'approved',
       },
@@ -105,6 +107,7 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Missing expense id' }, { status: 400 });
     }
 
+    await repo.ensureExpensesLoaded();
     const deleted = repo.deleteExpense(id, auth.session?.name || 'Accounts Staff');
     if (!deleted) {
       return NextResponse.json({ success: false, error: 'Expense record not found' }, { status: 404 });

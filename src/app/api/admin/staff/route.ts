@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
     }
 
     await repo.ensureStaffLoaded();
-    const staff = repo.getStaff();
+    const staff = repo.getStaff(true);
     return NextResponse.json({
       success: true,
       staff,
@@ -41,6 +41,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await repo.ensureStaffLoaded();
     const updatedStaff = repo.updateStaffPermissions(
       id,
       permissions as StaffPermissions,

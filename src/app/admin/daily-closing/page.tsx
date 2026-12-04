@@ -76,8 +76,13 @@ interface ClosingSummaryData {
 }
 
 export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'closing' | 'automated-dispatch' } = {}) {
-  const [businessDate, setBusinessDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
+  const [businessDate, setBusinessDate] = useState<string>(() =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date())
   );
   const [summary, setSummary] = useState<ClosingSummaryData | null>(null);
   const [history, setHistory] = useState<DailyClosing[]>([]);
@@ -1564,6 +1569,50 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                   </div>
                 </div>
 
+                {/* Persisted Scheduler Telemetry */}
+                {auditConfig && (
+                  <div className="p-3.5 rounded-2xl bg-[#FAF7F2] border border-[#EFE3D6] grid grid-cols-2 gap-2.5 text-[11px]">
+                    <div>
+                      <span className="text-[#786A5B] block text-[10px]">Last Execution Status</span>
+                      <strong className={`font-mono uppercase ${
+                        auditConfig.last_status === 'completed'
+                          ? 'text-emerald-700'
+                          : auditConfig.last_status === 'failed'
+                          ? 'text-rose-700'
+                          : 'text-amber-700'
+                      }`}>
+                        {auditConfig.last_status || 'Awaiting Run'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[#786A5B] block text-[10px]">Next Expected (IST)</span>
+                      <strong className="font-mono text-[#241912]">
+                        {auditConfig.enabled && auditConfig.next_run_at
+                          ? new Date(auditConfig.next_run_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+                          : auditConfig.enabled
+                          ? `Daily at ${auditConfig.execution_time || '00:00'} IST`
+                          : 'Paused'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[#786A5B] block text-[10px]">Last Successful Run</span>
+                      <strong className="font-mono text-[#241912]">
+                        {auditConfig.last_success_at
+                          ? new Date(auditConfig.last_success_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+                          : 'None recorded'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[#786A5B] block text-[10px]">Last Failed / Config By</span>
+                      <strong className="font-mono text-[#241912]">
+                        {auditConfig.last_failed_at
+                          ? new Date(auditConfig.last_failed_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+                          : (auditConfig.updated_by || 'System')}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+
                 {/* Channel Toggles */}
                 <div className="space-y-3 pt-2 border-t border-[#EFE3D6]">
                   <span className="text-xs font-bold text-[#241912] block">
@@ -2419,8 +2468,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                   <span className="font-mono text-[#241912]">₹{Number(previewData.collections?.upi || 0).toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between py-1 text-xs border-b border-[#EFE3D6]/60">
-                  <span className="text-[#786A5B]">Card / Razorpay</span>
-                  <span className="font-mono text-[#241912]">₹{Number(previewData.collections?.card || 0).toLocaleString('en-IN')}</span>
+                  <span className="text-[#786A5B]">Card / Razorpay Online</span>
+                  <span className="font-mono text-[#241912]">₹{Number((previewData.collections?.card || 0) + (previewData.collections?.online || 0)).toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between py-1 text-xs font-bold text-emerald-800 pt-1">
                   <span>Total Financial Collections</span>
@@ -2437,15 +2486,15 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div>
                   <span className="text-[#786A5B] block text-[10px]">Opening Float</span>
-                  <strong className="font-mono text-[#241912]">₹{Number(previewData.cashRegister?.openingBalance || 5000).toLocaleString('en-IN')}</strong>
+                  <strong className="font-mono text-[#241912]">₹{Number(previewData.cashRegister?.openingBalance ?? 0).toLocaleString('en-IN')}</strong>
                 </div>
                 <div>
                   <span className="text-[#786A5B] block text-[10px]">Expected in Drawer</span>
-                  <strong className="font-mono text-[#241912]">₹{Number(previewData.cashRegister?.expectedCashInDrawer || 0).toLocaleString('en-IN')}</strong>
+                  <strong className="font-mono text-[#241912]">₹{Number(previewData.cashRegister?.expectedCashInDrawer ?? 0).toLocaleString('en-IN')}</strong>
                 </div>
                 <div>
                   <span className="text-[#786A5B] block text-[10px]">Counted in Drawer</span>
-                  <strong className="font-mono text-[#241912]">₹{Number(previewData.cashRegister?.actualCashCounted || 0).toLocaleString('en-IN')}</strong>
+                  <strong className="font-mono text-[#241912]">₹{Number(previewData.cashRegister?.actualCashCounted ?? 0).toLocaleString('en-IN')}</strong>
                 </div>
                 <div>
                   <span className="text-[#786A5B] block text-[10px]">Variance / Discrepancy</span>
@@ -2455,6 +2504,17 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                 </div>
               </div>
             </div>
+
+            {previewData.reconciliationWarnings && previewData.reconciliationWarnings.length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-1">
+                <div className="font-bold uppercase tracking-wider text-[10px] text-rose-700">
+                  Reconciliation Discrepancy Warnings
+                </div>
+                {previewData.reconciliationWarnings.map((w: string, i: number) => (
+                  <div key={i}>• {w}</div>
+                ))}
+              </div>
+            )}
 
             {/* Modal Actions */}
             <div className="flex items-center justify-between pt-4 border-t border-[#EFE3D6]">

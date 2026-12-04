@@ -107,6 +107,7 @@ export async function POST(req: NextRequest) {
       ...currentConfig,
       ...body,
       recipients: Array.isArray(body.recipients) ? body.recipients : currentConfig.recipients,
+      updated_by: auth.session?.name ? `${auth.session.name} (${auth.session.role})` : 'Authorized Staff',
     };
 
     // Persist to memory and local storage
@@ -121,11 +122,16 @@ export async function POST(req: NextRequest) {
       console.warn('[SETTINGS POST: SUPABASE SYNC WARN]', dbErr.message);
     }
 
+    const persistedConfig = (await loadNightAuditConfigFromSupabase().catch(() => null)) || updatedSettings.night_audit_config;
+    if (persistedConfig) {
+      repo.updateSettings({ night_audit_config: persistedConfig });
+    }
+
     repo.recordAuditLog({
       action: 'UPDATE_NIGHT_AUDIT_SETTINGS',
       entityType: 'system',
       entityId: 'night-audit-config',
-      details: `Updated automated night audit settings: enabled=${updatedConfig.enabled}, recipients=${updatedConfig.recipients.length}`,
+      details: `Updated automated night audit settings: enabled=${updatedConfig.enabled}, time=${updatedConfig.execution_time}, recipients=${updatedConfig.recipients.length}`,
       userName: auth.session?.name || 'Authorized Staff',
       userRole: auth.session?.role || 'Staff',
       userId: auth.session?.userId || 'stf-sys',
@@ -138,7 +144,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: 'Automated Night Audit settings and recipient list saved successfully.',
-      config: updatedSettings.night_audit_config,
+      config: persistedConfig,
       health: {
         cronEngine: updatedConfig.enabled ? 'operational' : 'paused',
         emailService: channelHealth.email,

@@ -132,6 +132,13 @@ import {
   savePersistedEvents,
 } from './card-storage';
 import {
+  getISTDateKey,
+  getISTTodayKey,
+  getISTDaysAgoKey,
+  getISTDayStartUTC,
+  getISTMonthRangeUTC,
+} from '@/lib/date-ist';
+import {
   INITIAL_HOTEL_SETTINGS,
   INITIAL_ROOM_CATEGORIES,
   INITIAL_PHYSICAL_ROOMS,
@@ -2994,41 +3001,66 @@ export class HotelRepository {
   }
 
   getTodayClosingSummary(dateStr?: string) {
-    const targetDate = dateStr || new Date().toISOString().split('T')[0];
+    const targetDate = dateStr || getISTTodayKey();
+    const todayIST = getISTTodayKey();
 
-    // Filter payments received on this date
+    // Filter payments received on this IST business date
     const todayPayments = this.payments.filter((p) => {
-      const pDate = p.paid_at ? p.paid_at.split('T')[0] : p.created_at.split('T')[0];
+      const pDate = getISTDateKey(p.paid_at || p.created_at);
       return pDate === targetDate && p.status === 'successful';
     });
 
+    const netAmount = (p: PaymentRecord) =>
+      Math.max(0, Number(p.amount || 0) - Number(p.refund_amount || 0));
+
     const cashCollected = todayPayments
       .filter((p) => p.payment_method === 'cash')
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      .reduce((sum, p) => sum + netAmount(p), 0);
 
     const upiCollected = todayPayments
       .filter((p) => p.payment_method === 'upi')
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      .reduce((sum, p) => sum + netAmount(p), 0);
 
     const cardCollected = todayPayments
       .filter((p) => p.payment_method === 'card')
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      .reduce((sum, p) => sum + netAmount(p), 0);
 
     const onlineCollected = todayPayments
       .filter((p) => p.payment_method === 'online')
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      .reduce((sum, p) => sum + netAmount(p), 0);
 
     const totalCollected = cashCollected + upiCollected + cardCollected + onlineCollected;
 
-    // Filter expenses recorded on this date
-    const todayExpenses = this.expenses.filter((e) => e.expense_date === targetDate && e.status !== 'rejected');
+    // Billed room & hall revenue for this IST business date
+    const todayBookings = this.bookings.filter(
+      (b) => b.status !== 'cancelled' && getISTDateKey(b.created_at) === targetDate
+    );
+    const hallRevenue = todayBookings
+      .filter(
+        (b) =>
+          b.category_name?.toLowerCase().includes('hall') ||
+          b.category_name?.toLowerCase().includes('banquet')
+      )
+      .reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
+    const billedTotalRevenue = todayBookings.reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
+    const roomRevenue = Math.max(0, billedTotalRevenue - hallRevenue);
+    const totalRevenue = billedTotalRevenue;
+
+    // Filter expenses recorded on this IST business date
+    const todayExpenses = this.expenses.filter(
+      (e) => getISTDateKey(e.expense_date || e.created_at) === targetDate && e.status !== 'rejected'
+    );
     const totalExpenses = todayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
     const cashExpenses = todayExpenses
       .filter((e) => e.payment_method === 'cash')
       .reduce((sum, e) => sum + Number(e.amount || 0), 0);
 
-    // Expected cash in drawer = Cash receipts - Cash disbursements
-    const expectedCashInDrawer = Math.max(0, cashCollected - cashExpenses);
+    // Reconcile drawer balance with active CashShift when open for today
+    const cashBalanceInfo = this.getCashBalance();
+    const expectedCashInDrawer =
+      cashBalanceInfo.activeShift && targetDate === todayIST
+        ? cashBalanceInfo.currentBalance
+        : Math.max(0, (cashBalanceInfo.activeShift?.opening_float || 0) + cashCollected - cashExpenses);
 
     const isAlreadyClosed = this.dailyClosings.some(
       (c) => c.closing_date === targetDate && c.status === 'closed'
@@ -3043,31 +3075,47 @@ export class HotelRepository {
     const occupancyRate = totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0;
 
     const arrivalsCount = this.bookings.filter(
-      (b) => b.check_in_date === targetDate && b.status !== 'cancelled'
+      (b) => getISTDateKey(b.check_in_date) === targetDate && b.status !== 'cancelled'
     ).length;
     const departuresCount = this.bookings.filter(
-      (b) => b.check_out_date === targetDate && b.status !== 'cancelled'
+      (b) => getISTDateKey(b.check_out_date) === targetDate && b.status !== 'cancelled'
     ).length;
 
-    // GST statutory calculations (5% tax slab standard for rooms)
-    const netTaxable = Math.round(totalCollected / 1.05);
-    const totalGst = totalCollected - netTaxable;
-    const cgst = Math.round(totalGst / 2);
-    const sgst = totalGst - cgst;
+    // GST statutory calculations from authoritative billed bookings (fallback 5% slab if tax missing)
+    const authoritativeGst = todayBookings.reduce((sum, b) => sum + Number(b.tax_amount || 0), 0);
+    const authoritativeSubtotal = todayBookings.reduce(
+      (sum, b) => sum + Number(b.subtotal_amount || 0),
+      0
+    );
+    const netTaxable =
+      authoritativeSubtotal > 0
+        ? authoritativeSubtotal
+        : Math.round((billedTotalRevenue || totalCollected) / 1.05);
+    const totalGst =
+      authoritativeGst > 0
+        ? authoritativeGst
+        : Math.max(0, (billedTotalRevenue || totalCollected) - netTaxable);
+    const cgst = Math.round((totalGst / 2) * 100) / 100;
+    const sgst = Math.round((totalGst - cgst) * 100) / 100;
 
     return {
       closingDate: targetDate,
-      totalRevenue: totalCollected,
-      roomRevenue: totalCollected, // Primary hotel operations
-      hallRevenue: 0,
+      totalRevenue,
+      roomRevenue,
+      hallRevenue,
       otherRevenue: 0,
       cashCollected,
       upiCollected,
       cardCollected,
       onlineCollected,
+      totalCollected,
       totalExpenses,
       cashExpenses,
       expectedCashInDrawer,
+      openingFloat: cashBalanceInfo.openingFloat,
+      shiftCashIn: cashBalanceInfo.totalCashIn,
+      shiftCashOut: cashBalanceInfo.totalCashOut,
+      activeShiftNumber: cashBalanceInfo.activeShift?.shift_number || null,
       isAlreadyClosed,
       operational: {
         totalRooms,
@@ -3923,8 +3971,116 @@ export class HotelRepository {
   // TIER-3: GENERAL LEDGER DOUBLE-ENTRY ACCOUNTING
   // ==============================================================================
 
+  private buildReconciledGLAccounts(): GLAccount[] {
+    const accounts = INITIAL_GL_ACCOUNTS.map((a) => ({ ...a, balance: 0 }));
+    const addBal = (code: string, delta: number) => {
+      const acc = accounts.find((a) => a.code === code);
+      if (acc) acc.balance += delta;
+    };
+
+    // 1. Operational Revenue & Output GST from active bookings
+    let totalBilled = 0;
+    for (const b of this.bookings) {
+      if (b.status === 'cancelled') continue;
+      const totalAmt = Number(b.total_amount || 0);
+      totalBilled += totalAmt;
+      const subtotal =
+        Number(b.subtotal_amount || 0) > 0
+          ? Number(b.subtotal_amount)
+          : Math.round(totalAmt / 1.05);
+      const tax =
+        Number(b.tax_amount || 0) > 0
+          ? Number(b.tax_amount)
+          : Math.max(0, totalAmt - subtotal);
+      const sgst = Math.round((tax / 2) * 100) / 100;
+      const cgst = Math.round((tax - sgst) * 100) / 100;
+
+      const isHall =
+        b.category_name?.toLowerCase().includes('hall') ||
+        b.category_name?.toLowerCase().includes('banquet');
+      addBal(isHall ? '4020' : '4010', subtotal);
+      addBal('2010', sgst);
+      addBal('2020', cgst);
+    }
+
+    // 2. Operational Collections & Clearing Assets
+    let totalSettled = 0;
+    for (const p of this.payments) {
+      if (p.status !== 'successful') continue;
+      const netPaid = Math.max(0, Number(p.amount || 0) - Number(p.refund_amount || 0));
+      totalSettled += netPaid;
+      if (p.payment_method === 'cash') {
+        addBal('1010', netPaid);
+      } else if (p.payment_method === 'upi') {
+        addBal('1020', netPaid);
+      } else {
+        addBal('1030', netPaid);
+      }
+    }
+
+    // Guest Receivable (unpaid folio balance) vs Advance Deposits
+    const netDiff = totalBilled - totalSettled;
+    if (netDiff > 0) {
+      addBal('1040', netDiff);
+    } else if (netDiff < 0) {
+      addBal('2030', Math.abs(netDiff));
+    }
+
+    // 3. Operating Expenses & Cash/Bank Outflows
+    for (const e of this.expenses) {
+      if (e.status === 'rejected') continue;
+      const amt = Number(e.amount || 0);
+      if (e.category === 'laundry') addBal('5010', amt);
+      else if (e.category === 'utilities') addBal('5020', amt);
+      else if (e.category === 'maintenance' || e.category === 'repairs') addBal('5030', amt);
+      else addBal('5040', amt);
+
+      if (e.payment_method === 'cash') addBal('1010', -amt);
+      else if (e.payment_method === 'upi') addBal('1020', -amt);
+      else addBal('1030', -amt);
+    }
+
+    // 4. Active Shift Opening Float & Non-Operational Cash Drawer Capital Adjustments
+    const activeShift = this.getActiveCashShift();
+    if (activeShift && Number(activeShift.opening_float || 0) > 0) {
+      const floatAmt = Number(activeShift.opening_float);
+      addBal('1010', floatAmt);
+      addBal('3010', floatAmt);
+    }
+    if (activeShift) {
+      for (const tx of this.cashTransactions) {
+        if (tx.shift_id !== activeShift.id && tx.shift_id !== activeShift.shift_number) continue;
+        if (tx.category === 'guest_payment' || tx.category === 'expense_payout' || tx.category === 'guest_refund') {
+          continue;
+        }
+        const delta = tx.type === 'cash_in' ? Number(tx.amount || 0) : -Number(tx.amount || 0);
+        addBal('1010', delta);
+        addBal('3010', delta);
+      }
+    }
+
+    // 5. Apply any posted Manual Journal Entries on top
+    for (const entry of this.journalEntries) {
+      if (entry.is_posted === false) continue;
+      for (const line of entry.lines || []) {
+        const acc = accounts.find((a) => a.code === line.accountCode);
+        if (!acc) continue;
+        if (acc.category === 'asset' || acc.category === 'expense') {
+          acc.balance += Number(line.debit || 0) - Number(line.credit || 0);
+        } else {
+          acc.balance += Number(line.credit || 0) - Number(line.debit || 0);
+        }
+      }
+    }
+
+    return accounts.map((a) => ({
+      ...a,
+      balance: Math.round(a.balance * 100) / 100,
+    }));
+  }
+
   getChartOfAccounts(): GLAccount[] {
-    return [...this.glAccounts];
+    return this.buildReconciledGLAccounts();
   }
 
   getJournalEntries(): JournalEntry[] {
@@ -3988,20 +4144,21 @@ export class HotelRepository {
     revenueAccounts: Array<{ code: string; name: string; amount: number }>;
     expenseAccounts: Array<{ code: string; name: string; amount: number }>;
   } {
-    const revAccounts = this.glAccounts
+    const accounts = this.buildReconciledGLAccounts();
+    const revAccounts = accounts
       .filter((a) => a.category === 'revenue')
       .map((a) => ({ code: a.code, name: a.name, amount: Math.max(0, a.balance) }));
-    const expAccounts = this.glAccounts
+    const expAccounts = accounts
       .filter((a) => a.category === 'expense')
       .map((a) => ({ code: a.code, name: a.name, amount: Math.max(0, a.balance) }));
 
-    const revenueTotal = revAccounts.reduce((sum, a) => sum + a.amount, 0);
-    const expenseTotal = expAccounts.reduce((sum, a) => sum + a.amount, 0);
+    const revenueTotal = Math.round(revAccounts.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
+    const expenseTotal = Math.round(expAccounts.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
 
     return {
       revenueTotal,
       expenseTotal,
-      netProfit: revenueTotal - expenseTotal,
+      netProfit: Math.round((revenueTotal - expenseTotal) * 100) / 100,
       revenueAccounts: revAccounts,
       expenseAccounts: expAccounts,
     };
@@ -4016,19 +4173,29 @@ export class HotelRepository {
     liabilities: Array<{ code: string; name: string; amount: number }>;
     equity: Array<{ code: string; name: string; amount: number }>;
   } {
-    const assets = this.glAccounts
+    const accounts = this.buildReconciledGLAccounts();
+    const pnl = this.getPnL();
+    const assets = accounts
       .filter((a) => a.category === 'asset')
       .map((a) => ({ code: a.code, name: a.name, amount: Math.max(0, a.balance) }));
-    const liabilities = this.glAccounts
+    const liabilities = accounts
       .filter((a) => a.category === 'liability')
       .map((a) => ({ code: a.code, name: a.name, amount: Math.max(0, a.balance) }));
-    const equity = this.glAccounts
+    const equity = accounts
       .filter((a) => a.category === 'equity')
       .map((a) => ({ code: a.code, name: a.name, amount: Math.max(0, a.balance) }));
 
-    const assetsTotal = assets.reduce((sum, a) => sum + a.amount, 0);
-    const liabilitiesTotal = liabilities.reduce((sum, a) => sum + a.amount, 0);
-    const equityTotal = equity.reduce((sum, a) => sum + a.amount, 0);
+    if (pnl.netProfit !== 0) {
+      equity.push({
+        code: '3090',
+        name: 'Current Period Net Profit (Retained Earnings)',
+        amount: pnl.netProfit,
+      });
+    }
+
+    const assetsTotal = Math.round(assets.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
+    const liabilitiesTotal = Math.round(liabilities.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
+    const equityTotal = Math.round(equity.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
 
     return {
       assetsTotal,
@@ -4062,6 +4229,7 @@ export class HotelRepository {
     userName?: string;
     userRole?: string;
     userId?: string;
+    ipAddress?: string;
     previousValue?: any;
     newValue?: any;
   }): AuditLogEntry {
@@ -4075,6 +4243,7 @@ export class HotelRepository {
       entityType: params.entityType,
       entityId: params.entityId,
       details: params.details,
+      ipAddress: params.ipAddress,
       previousValue: params.previousValue,
       newValue: params.newValue,
     };
@@ -4310,9 +4479,11 @@ export class HotelRepository {
 
 
   // --- STAFF ---
-  getStaff(): StaffMember[] {
-    const ALLOWED = new Set(['admin@sritayigrand.com', 'hari@sritayigrand.com', 'sagar@sritayigrand.com']);
-    return this.staff.filter((s) => s.is_active && ALLOWED.has(s.email.toLowerCase()));
+  getStaff(includeInactive: boolean = false): StaffMember[] {
+    if (includeInactive) {
+      return [...this.staff];
+    }
+    return this.staff.filter((s) => s.is_active);
   }
 
   // --- GOOGLE REVIEWS & TESTIMONIALS ---
@@ -5450,36 +5621,35 @@ export class HotelRepository {
 
   public getHospitalityAnalytics(range: 'today' | '7d' | '30d' | '90d' | 'ytd' = '30d') {
     const totalRooms = this.rooms.length || 25;
-    const occupiedRooms = this.rooms.filter(
-      (r) => r.operational_status === 'occupied' || r.housekeeping_status === 'dirty'
-    ).length;
+    const occupiedRooms = this.rooms.filter((r) => r.operational_status === 'occupied').length;
     const availableRooms = this.rooms.filter((r) => r.operational_status === 'available').length;
     const maintenanceRooms = this.rooms.filter((r) => r.operational_status === 'maintenance').length;
 
     const occupancyRate = totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 1000) / 10 : 0;
 
-    // Filter relevant bookings based on range
+    // Filter relevant bookings based on IST (Asia/Kolkata) calendar boundaries
     const now = new Date();
+    const todayIST = getISTTodayKey(now);
     let cutoffDays = 30;
     let cutoff: Date;
 
     if (range === 'today') {
       cutoffDays = 1;
-      cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+      cutoff = getISTDayStartUTC(todayIST);
     } else if (range === '7d') {
       cutoffDays = 7;
-      cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      cutoff = getISTDayStartUTC(getISTDaysAgoKey(6, now));
     } else if (range === '90d') {
       cutoffDays = 90;
-      cutoff = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+      cutoff = getISTDayStartUTC(getISTDaysAgoKey(89, now));
     } else if (range === 'ytd') {
-      const yearStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
-      cutoff = yearStart;
-      cutoffDays = Math.max(1, Math.round((now.getTime() - yearStart.getTime()) / (1000 * 60 * 60 * 24)));
+      const yearIST = Number(todayIST.slice(0, 4));
+      cutoff = getISTDayStartUTC(`${yearIST}-01-01`);
+      cutoffDays = Math.max(1, Math.ceil((now.getTime() - cutoff.getTime()) / (1000 * 60 * 60 * 24)));
     } else {
       // default '30d'
       cutoffDays = 30;
-      cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      cutoff = getISTDayStartUTC(getISTDaysAgoKey(29, now));
     }
 
     const periodBookings = this.bookings.filter(
@@ -5567,17 +5737,16 @@ export class HotelRepository {
       };
     });
 
-    // Real Dynamic Monthly Trajectory (Last 6 Months derived from current date)
+    // Real Dynamic Monthly Trajectory (Last 6 IST Months derived from current IST date)
     const monthlyTrajectory = [];
+    const currentISTYear = Number(todayIST.slice(0, 4));
+    const currentISTMonthIdx = Number(todayIST.slice(5, 7)) - 1;
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const year = d.getFullYear();
-      const mIdx = d.getMonth();
-      const monthLabel = d.toLocaleString('en-US', { month: 'short' });
-
-      const monthStart = new Date(year, mIdx, 1, 0, 0, 0);
-      const monthEnd = new Date(year, mIdx + 1, 0, 23, 59, 59);
-      const daysInMonth = monthEnd.getDate();
+      const totalMonthOffset = currentISTYear * 12 + currentISTMonthIdx - i;
+      const year = Math.floor(totalMonthOffset / 12);
+      const mIdx = totalMonthOffset % 12;
+      const { start: monthStart, end: monthEnd, daysInMonth, label: monthLabel } =
+        getISTMonthRangeUTC(year, mIdx);
 
       const mBookings = this.bookings.filter((b) => {
         if (b.status === 'cancelled') return false;
@@ -6490,6 +6659,7 @@ export class HotelRepository {
 
     staffMember.permissions = permissions;
     if (department) staffMember.department = department;
+    savePersistedData('staff.json', this.staff);
 
     this.broadcastEvent('staff_permissions_updated', { staff: staffMember });
     this.recordAuditLog({
@@ -6714,13 +6884,21 @@ export class HotelRepository {
     try {
       const pgStaff = await loadStaffFromSupabase();
       if (pgStaff && pgStaff.length > 0) {
-        const validPgStaff = pgStaff.filter((s) => s.is_active);
-        if (validPgStaff.length > 0) {
-          this.staff = validPgStaff;
-          savePersistedData('staff.json', this.staff);
+        const previousByKey = new Map<string, StaffMember>();
+        for (const s of this.staff) {
+          previousByKey.set(s.id, s);
+          if (s.email) previousByKey.set(s.email.toLowerCase(), s);
         }
-      } else {
-        this.staff = this.staff.filter((s) => s.is_active);
+        this.staff = pgStaff.map((pgMember) => {
+          const prev =
+            previousByKey.get(pgMember.id) ||
+            (pgMember.email ? previousByKey.get(pgMember.email.toLowerCase()) : undefined);
+          return {
+            ...pgMember,
+            department: prev?.department || pgMember.department,
+            permissions: prev?.permissions || pgMember.permissions,
+          };
+        });
         savePersistedData('staff.json', this.staff);
       }
     } catch (err) {

@@ -552,6 +552,7 @@ export interface StaffMember {
   shift?: ShiftType;
   emergency_contact?: string;
   monthly_salary?: number;
+  created_at?: string;
 }
 
 

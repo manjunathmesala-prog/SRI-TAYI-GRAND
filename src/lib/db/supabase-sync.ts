@@ -2512,18 +2512,18 @@ export async function loadStaffFromSupabase(): Promise<StaffMember[]> {
     try {
       const res = await client.query(`
         SELECT 
-          p.id,
+          p.id::text as id,
           p.full_name,
           u.email,
           p.phone,
           r.name as role_name,
           p.is_active,
-          p.last_login_at
+          p.last_login_at,
+          p.created_at
         FROM profiles p
         LEFT JOIN roles r ON p.role_id = r.id
         LEFT JOIN auth.users u ON p.id = u.id
-        WHERE p.is_active = true
-        ORDER BY p.created_at ASC;
+        ORDER BY p.is_active DESC, p.created_at ASC;
       `);
 
       if (!res.rows || res.rows.length === 0) return [];
@@ -2541,7 +2541,8 @@ export async function loadStaffFromSupabase(): Promise<StaffMember[]> {
           role,
           department: isManager ? 'Hotel Operations & Management' : isAdmin ? 'Executive Management' : 'Front Desk & Reception',
           is_active: row.is_active !== false,
-          last_login: row.last_login_at ? new Date(row.last_login_at).toISOString() : new Date().toISOString(),
+          last_login: row.last_login_at ? new Date(row.last_login_at).toISOString() : undefined,
+          created_at: row.created_at ? new Date(row.created_at).toISOString() : undefined,
           permissions: {
             can_override_rates: isAdmin || isManager,
             can_process_refunds: isAdmin || isManager,
@@ -2558,6 +2559,83 @@ export async function loadStaffFromSupabase(): Promise<StaffMember[]> {
   } catch (err: unknown) {
     console.warn('[SUPABASE LOAD STAFF WARN]', err instanceof Error ? err.message : String(err));
     return [];
+  }
+}
+
+export async function loadStaffMemberForAuthFromSupabase(email: string): Promise<StaffMember | null> {
+  if (typeof window !== 'undefined' || !email) return null;
+
+  const db = getSupabasePgPool();
+  if (!db) return null;
+
+  try {
+    const client = await db.connect();
+    try {
+      const res = await client.query(
+        `
+        SELECT 
+          p.id::text as id,
+          p.full_name,
+          u.email,
+          p.phone,
+          r.name as role_name,
+          p.is_active,
+          p.last_login_at,
+          p.created_at
+        FROM profiles p
+        LEFT JOIN roles r ON p.role_id = r.id
+        LEFT JOIN auth.users u ON p.id = u.id
+        WHERE LOWER(u.email) = LOWER($1)
+        LIMIT 1;
+        `,
+        [email.trim()]
+      );
+
+      if (!res.rows || res.rows.length === 0) return null;
+      const row = res.rows[0];
+      const role = (row.role_name || 'Front Desk') as StaffRole;
+      const isManager = role === 'Hotel Manager';
+      const isAdmin = role === 'Super Admin';
+
+      return {
+        id: row.id,
+        full_name: row.full_name,
+        email: row.email || email.trim().toLowerCase(),
+        phone: row.phone || '',
+        role,
+        department: isManager ? 'Hotel Operations & Management' : isAdmin ? 'Executive Management' : 'Front Desk & Reception',
+        is_active: row.is_active !== false,
+        last_login: row.last_login_at ? new Date(row.last_login_at).toISOString() : undefined,
+        created_at: row.created_at ? new Date(row.created_at).toISOString() : undefined,
+      };
+    } finally {
+      client.release();
+    }
+  } catch (err: unknown) {
+    console.warn('[SUPABASE AUTH STAFF LOOKUP WARN]', err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+export async function recordStaffLoginInSupabase(staffId: string): Promise<void> {
+  if (typeof window !== 'undefined' || !staffId) return;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(staffId)) return;
+
+  const db = getSupabasePgPool();
+  if (!db) return;
+
+  try {
+    const client = await db.connect();
+    try {
+      await client.query(
+        `UPDATE profiles SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1::uuid;`,
+        [staffId]
+      );
+    } finally {
+      client.release();
+    }
+  } catch (err: unknown) {
+    console.warn('[SUPABASE RECORD STAFF LOGIN WARN]', err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -2777,17 +2855,30 @@ export async function syncAuditLogToSupabase(log: AuditLogEntry): Promise<void> 
   const db = getSupabasePgPool();
   if (!db) return;
 
+  const isUuid =
+    Boolean(log.userId) &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(log.userId));
+
   try {
     const client = await db.connect();
     try {
       await client.query(
         `INSERT INTO audit_logs (
-          action, entity_name, entity_id, ip_address, created_at
-        ) VALUES ($1, $2, $3, $4, $5);`,
+          user_id, user_name, user_role, category, action, entity_name, entity_id,
+          details, old_state, new_state, log_id, ip_address, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);`,
         [
+          isUuid ? log.userId : null,
+          log.userName || 'System Lead',
+          log.userRole || 'Admin',
+          log.entityType || log.category || 'system',
           log.action,
           log.entityType || 'SYSTEM',
           log.entityId || null,
+          log.details || '',
+          log.previousValue ? JSON.stringify(log.previousValue) : null,
+          log.newValue ? JSON.stringify(log.newValue) : null,
+          log.id || null,
           log.ipAddress || '127.0.0.1',
           log.timestamp || new Date().toISOString(),
         ]
@@ -2811,10 +2902,16 @@ export async function loadAuditLogsFromSupabase(): Promise<AuditLogEntry[]> {
     try {
       const res = await client.query(`
         SELECT 
-          id::text as id,
+          COALESCE(log_id, id::text) as id,
+          user_id::text as user_id,
+          COALESCE(user_name, 'System Lead') as user_name,
+          COALESCE(user_role, 'Admin') as user_role,
           action,
-          COALESCE(entity_name, 'SYSTEM') as entity_type,
+          COALESCE(category, entity_name, 'system') as entity_type,
           entity_id,
+          COALESCE(details, '') as details,
+          old_state,
+          new_state,
           COALESCE(ip_address, '127.0.0.1') as ip_address,
           created_at
         FROM audit_logs
@@ -2825,13 +2922,15 @@ export async function loadAuditLogsFromSupabase(): Promise<AuditLogEntry[]> {
       return res.rows.map((row: any) => ({
         id: row.id,
         timestamp: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
-        userId: 'admin-user',
-        userName: 'Admin',
-        userRole: 'admin',
+        userId: row.user_id || 'system',
+        userName: row.user_name || 'System Lead',
+        userRole: row.user_role || 'Admin',
         action: row.action,
         entityType: row.entity_type as any,
         entityId: row.entity_id || 'system',
-        details: '',
+        details: row.details || `${row.action} (${row.entity_type}${row.entity_id ? `: ${row.entity_id}` : ''})`,
+        previousValue: row.old_state || undefined,
+        newValue: row.new_state || undefined,
         ipAddress: row.ip_address || '127.0.0.1',
       }));
     } finally {

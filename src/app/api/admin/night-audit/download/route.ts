@@ -4,10 +4,11 @@ import os from 'os';
 import path from 'path';
 import { getSupabasePgPool } from '@/lib/db/supabase-sync';
 import { verifyStaffRole } from '@/lib/auth';
-import { NightAuditService } from '@/lib/services/night-audit-service';
+import { NightAuditService, getISTDateString } from '@/lib/services/night-audit-service';
 import { PdfGenerationService } from '@/lib/services/pdf-service';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const auditService = new NightAuditService();
 const pdfService = new PdfGenerationService();
@@ -75,7 +76,7 @@ export async function GET(req: NextRequest) {
     }
 
     // 2. Generate on-the-fly for business date
-    const businessDate = dateParam || new Date().toISOString().split('T')[0];
+    const businessDate = getISTDateString(dateParam || new Date());
     const data = await auditService.generateAuditData(businessDate);
     const pdfBuffer = await pdfService.generateReportPdf(data);
 

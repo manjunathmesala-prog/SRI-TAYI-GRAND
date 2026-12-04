@@ -32,7 +32,8 @@ import {
   Layers,
   FileText,
 } from 'lucide-react';
-import { PhysicalRoom, Booking, PaymentRecord, RoomCategory } from '@/types';
+import { PhysicalRoom, Booking, PaymentRecord, RoomCategory, Expense } from '@/types';
+import { getISTDateKey, getISTTodayKey, getISTDaysAgoKey } from '@/lib/date-ist';
 import { useRealtimeSync, adminOperations, cashbookClient } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
@@ -74,6 +75,7 @@ export default function AdminDashboardPage() {
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   const [cashBalance, setCashBalance] = useState<number | null>(null);
   const [hasActiveCashShift, setHasActiveCashShift] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
@@ -128,6 +130,7 @@ export default function AdminDashboardPage() {
         setCategories(state.categories || []);
         setBookings(state.bookings || []);
         setPayments(state.payments || []);
+        setExpenses(state.expenses || []);
         if (state.cashBalance && typeof state.cashBalance.currentBalance === 'number') {
           setCashBalance(state.cashBalance.currentBalance);
           setHasActiveCashShift(Boolean(state.cashBalance.activeShift));
@@ -184,31 +187,24 @@ export default function AdminDashboardPage() {
 
   // Calculate IST Today String (Kadiri, AP)
   const todayStr = useMemo(() => {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    return getISTTodayKey();
   }, []);
 
-  // Filter Bookings by Selected Period
+  // Filter Bookings by Selected Period (IST business dates; prevents prior-day check-outs inflating Today revenue)
   const filteredBookings = useMemo(() => {
     if (filterPeriod === 'Today') {
       return bookings.filter((b) => {
-        const createdStr = b.created_at ? b.created_at.slice(0, 10) : '';
-        const checkInStr = b.check_in_date ? b.check_in_date.slice(0, 10) : '';
-        const checkOutStr = b.check_out_date ? b.check_out_date.slice(0, 10) : '';
-        return (
-          createdStr === todayStr ||
-          checkInStr === todayStr ||
-          (checkInStr <= todayStr && checkOutStr >= todayStr)
-        );
+        const createdStr = getISTDateKey(b.created_at);
+        const checkInStr = getISTDateKey(b.check_in_date);
+        return createdStr === todayStr || checkInStr === todayStr;
       });
     }
 
     if (filterPeriod === 'Last 7 Days') {
-      const pastDate = new Date();
-      pastDate.setDate(pastDate.getDate() - 7);
-      const minDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(pastDate);
+      const minDateStr = getISTDaysAgoKey(7);
       return bookings.filter((b) => {
-        const checkInStr = b.check_in_date ? b.check_in_date.slice(0, 10) : '';
-        const createdStr = b.created_at ? b.created_at.slice(0, 10) : '';
+        const checkInStr = getISTDateKey(b.check_in_date);
+        const createdStr = getISTDateKey(b.created_at);
         return checkInStr >= minDateStr || createdStr >= minDateStr;
       });
     }
@@ -216,8 +212,8 @@ export default function AdminDashboardPage() {
     if (filterPeriod === 'This Month') {
       const currentMonth = todayStr.slice(0, 7); // YYYY-MM
       return bookings.filter((b) => {
-        const checkInStr = b.check_in_date ? b.check_in_date.slice(0, 7) : '';
-        const createdStr = b.created_at ? b.created_at.slice(0, 7) : '';
+        const checkInStr = getISTDateKey(b.check_in_date).slice(0, 7);
+        const createdStr = getISTDateKey(b.created_at).slice(0, 7);
         return checkInStr === currentMonth || createdStr === currentMonth;
       });
     }
@@ -225,21 +221,19 @@ export default function AdminDashboardPage() {
     return bookings;
   }, [bookings, filterPeriod, todayStr]);
 
-  // Filter Payments by Selected Period
+  // Filter Payments by Selected Period (IST paid_at / created_at)
   const filteredPayments = useMemo(() => {
     if (filterPeriod === 'Today') {
       return payments.filter((p) => {
-        const paidStr = p.paid_at ? p.paid_at.slice(0, 10) : '';
+        const paidStr = getISTDateKey(p.paid_at || p.created_at);
         return paidStr === todayStr;
       });
     }
 
     if (filterPeriod === 'Last 7 Days') {
-      const pastDate = new Date();
-      pastDate.setDate(pastDate.getDate() - 7);
-      const minDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(pastDate);
+      const minDateStr = getISTDaysAgoKey(7);
       return payments.filter((p) => {
-        const paidStr = p.paid_at ? p.paid_at.slice(0, 10) : '';
+        const paidStr = getISTDateKey(p.paid_at || p.created_at);
         return paidStr >= minDateStr;
       });
     }
@@ -247,13 +241,30 @@ export default function AdminDashboardPage() {
     if (filterPeriod === 'This Month') {
       const currentMonth = todayStr.slice(0, 7);
       return payments.filter((p) => {
-        const paidStr = p.paid_at ? p.paid_at.slice(0, 7) : '';
+        const paidStr = getISTDateKey(p.paid_at || p.created_at).slice(0, 7);
         return paidStr === currentMonth;
       });
     }
 
     return payments;
   }, [payments, filterPeriod, todayStr]);
+
+  // Filter Expenses by Selected Period (IST expense_date / created_at)
+  const filteredExpenses = useMemo(() => {
+    const active = expenses.filter((e) => e.status !== 'rejected');
+    if (filterPeriod === 'Today') {
+      return active.filter((e) => getISTDateKey(e.expense_date || e.created_at) === todayStr);
+    }
+    if (filterPeriod === 'Last 7 Days') {
+      const minDateStr = getISTDaysAgoKey(7);
+      return active.filter((e) => getISTDateKey(e.expense_date || e.created_at) >= minDateStr);
+    }
+    if (filterPeriod === 'This Month') {
+      const currentMonth = todayStr.slice(0, 7);
+      return active.filter((e) => getISTDateKey(e.expense_date || e.created_at).slice(0, 7) === currentMonth);
+    }
+    return active;
+  }, [expenses, filterPeriod, todayStr]);
 
   // Operational Room Metrics
   const totalRooms = rooms.length || 25;
@@ -266,27 +277,30 @@ export default function AdminDashboardPage() {
   const occupancyRate =
     totalRooms > 0 ? Math.round(((occupiedRooms + reservedRooms) / totalRooms) * 100) : 0;
 
-  // Bookings metrics based on active filter
-  const checkedInCount = filteredBookings.filter((b) => b.status === 'checked_in').length;
-  const confirmedArrivals = filteredBookings.filter((b) => b.status === 'confirmed').length;
+  // Live In-House & Arrivals always reflect current operational room occupancy
+  const checkedInCount = bookings.filter((b) => b.status === 'checked_in').length;
+  const confirmedArrivals = bookings.filter((b) => b.status === 'confirmed').length;
 
-  // Financial Metrics
+  // Financial Metrics (Authoritative Subledger Totals)
   const totalPeriodRevenue = filteredBookings
     .filter((b) => b.status !== 'cancelled')
     .reduce((sum, b) => sum + (b.total_amount || 0), 0);
 
   const totalPeriodCollections = filteredPayments
     .filter((p) => p.status === 'successful')
-    .reduce((sum, p) => sum + (p.amount || 0), 0);
+    .reduce((sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)), 0);
 
-  // Counter Desk Collections (Today's Cash + UPI collected at front desk)
+  const totalPeriodExpenses = filteredExpenses
+    .reduce((sum, e) => sum + (e.amount || 0), 0);
+
+  // Counter Desk Collections (Today's Cash + UPI collected at front desk in IST)
   const todayDeskCollections = useMemo(() => {
     return payments
       .filter((p) => {
-        const pDate = p.paid_at ? p.paid_at.slice(0, 10) : '';
+        const pDate = getISTDateKey(p.paid_at || p.created_at);
         return pDate === todayStr && p.status === 'successful';
       })
-      .reduce((sum, p) => sum + (p.amount || 0), 0);
+      .reduce((sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)), 0);
   }, [payments, todayStr]);
 
   // Recent Bookings List
@@ -665,7 +679,9 @@ export default function AdminDashboardPage() {
             {canViewRevenue ? (
               <>
                 {formatCurrency(totalPeriodCollections)}{' '}
-                {isTelugu ? 'జమ చేయబడింది' : 'settled collections'}
+                {isTelugu ? 'జమ' : 'settled'}
+                {cashBalance !== null ? ` · Drawer ${formatCurrency(cashBalance)}` : ''}
+                {totalPeriodExpenses > 0 ? ` · Exp ${formatCurrency(totalPeriodExpenses)}` : ''}
               </>
             ) : hasActiveCashShift ? (
               <>

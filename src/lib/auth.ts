@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { StaffMember, StaffRole } from '@/types';
 import { INITIAL_STAFF } from './db/mock-data';
+import { loadStaffMemberForAuthFromSupabase } from './db/supabase-sync';
 
 export interface AuthSession {
   userId: string;
@@ -79,23 +80,10 @@ export function signSessionPayload(payload: object): string {
   return `${dataB64}.${signature}`;
 }
 
-/**
- * Validates staff credentials and produces an authenticated cryptographically signed session token
- */
-export function authenticateStaff(
-  email: string,
-  password: string
-): { success: boolean; session?: AuthSession; error?: string } {
-  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
-    return { success: false, error: 'Email and password are required' };
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
+function findLocalStaffByEmail(normalizedEmail: string): StaffMember | undefined {
   let staff = INITIAL_STAFF.find((s) => s.email.toLowerCase() === normalizedEmail);
-
   if (!staff) {
     try {
-      // Fallback check against persistent disk staff storage if present
       const fs = require('fs');
       const path = require('path');
       const staffFile = path.join(process.cwd(), 'data', 'staff.json');
@@ -105,9 +93,19 @@ export function authenticateStaff(
       }
     } catch {}
   }
+  return staff;
+}
 
-  if (!staff || !staff.is_active) {
-    return { success: false, error: 'Invalid credentials or staff account deactivated' };
+function verifyPasswordAndBuildSession(
+  staff: StaffMember | undefined,
+  normalizedEmail: string,
+  password: string
+): { success: boolean; session?: AuthSession; statusCode?: number; error?: string } {
+  if (!staff) {
+    return { success: false, statusCode: 401, error: 'Invalid credentials or unrecognized staff email' };
+  }
+  if (!staff.is_active) {
+    return { success: false, statusCode: 403, error: 'This staff account is disabled. Contact Super Admin.' };
   }
 
   // Constant-time password validation helper with optional exclamation mark tolerance
@@ -118,7 +116,6 @@ export function authenticateStaff(
     if (inputBuf.length === expectedBuf.length && crypto.timingSafeEqual(inputBuf, expectedBuf)) {
       return true;
     }
-    // Also accept matching without trailing '!' or with trailing '!'
     if (expectedPass.endsWith('!')) {
       const noExcl = expectedPass.slice(0, -1);
       const noExclBuf = Buffer.from(noExcl, 'utf8');
@@ -135,15 +132,14 @@ export function authenticateStaff(
     return false;
   };
 
-  if (AUTH_SECRET.length < 32) return { success: false, error: 'Staff authentication is not configured' };
+  if (AUTH_SECRET.length < 32) return { success: false, statusCode: 500, error: 'Staff authentication is not configured' };
 
-  // Check explicitly configured account credentials
   const roleCred = ROLE_CREDENTIALS[normalizedEmail];
   const isDedicatedMatch = roleCred?.expectedPassword ? verifyPasswordMatch(password, roleCred.expectedPassword) : false;
   const isMasterMatch = Boolean(MASTER_PASSWORD) && verifyPasswordMatch(password, MASTER_PASSWORD);
 
   if (!isDedicatedMatch && !isMasterMatch) {
-    return { success: false, error: 'Invalid password. Please check your credentials.' };
+    return { success: false, statusCode: 401, error: 'Invalid password. Please check your credentials.' };
   }
 
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 hours
@@ -168,6 +164,38 @@ export function authenticateStaff(
       expiresAt,
     },
   };
+}
+
+/**
+ * Synchronous staff authentication against local registry (preserved for backward compatibility)
+ */
+export function authenticateStaff(
+  email: string,
+  password: string
+): { success: boolean; session?: AuthSession; statusCode?: number; error?: string } {
+  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
+    return { success: false, statusCode: 400, error: 'Email and password are required' };
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const staff = findLocalStaffByEmail(normalizedEmail);
+  return verifyPasswordAndBuildSession(staff, normalizedEmail, password);
+}
+
+/**
+ * Authoritative Supabase-synchronized staff authentication.
+ * Reads live profiles + roles + auth.users to enforce active/disabled status and role integrity.
+ */
+export async function authenticateStaffWithDb(
+  email: string,
+  password: string
+): Promise<{ success: boolean; session?: AuthSession; statusCode?: number; error?: string }> {
+  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
+    return { success: false, statusCode: 400, error: 'Email and password are required' };
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const dbStaff = await loadStaffMemberForAuthFromSupabase(normalizedEmail);
+  const staff = dbStaff ?? findLocalStaffByEmail(normalizedEmail);
+  return verifyPasswordAndBuildSession(staff, normalizedEmail, password);
 }
 
 /**

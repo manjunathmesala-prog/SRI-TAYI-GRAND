@@ -554,15 +554,16 @@ export function StatutoryWalkInModal({
     setErrorMsg(null);
 
     try {
+      const uniqueRefSuffix = `${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
       let paymentRef = '';
       if (paymentMethod === 'cash') {
-        paymentRef = `CASH-DRAWER-₹${amountCollected}`;
+        paymentRef = `CASH-DRAWER-${uniqueRefSuffix}-₹${amountCollected}`;
       } else if (paymentMethod === 'upi') {
-        paymentRef = upiUtr.trim() ? `UPI-UTR-${upiUtr.trim().toUpperCase()}` : `UPI-VERIFIED-${Date.now().toString().slice(-6)}`;
+        paymentRef = upiUtr.trim() ? `UPI-UTR-${upiUtr.trim().toUpperCase()}-${uniqueRefSuffix}` : `UPI-VERIFIED-${uniqueRefSuffix}`;
       } else if (paymentMethod === 'card') {
         const last4Str = cardLast4.trim() ? `****${cardLast4.trim()}` : 'CARD';
         const authStr = cardAuthCode.trim() ? `AUTH-${cardAuthCode.trim().toUpperCase()}` : 'APPROVED';
-        paymentRef = `POS-${cardNetwork.toUpperCase()}-${last4Str}-${authStr}`;
+        paymentRef = `POS-${cardNetwork.toUpperCase()}-${last4Str}-${authStr}-${uniqueRefSuffix}`;
       }
 
       const notes = [

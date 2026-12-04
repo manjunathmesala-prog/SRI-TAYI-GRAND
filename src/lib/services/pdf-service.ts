@@ -130,8 +130,8 @@ export class PdfGenerationService {
     drawText(p1Cmds, 'F2', 9.5, 300, y - 14, `Extra Folio Charges:`);
     drawText(p1Cmds, 'F1', 9.5, 430, y - 14, `Rs. ${data.revenue.extraCharges.toLocaleString('en-IN')}`);
 
-    drawText(p1Cmds, 'F2', 9.5, 52, y - 30, `Convention Hall Revenue:`);
-    drawText(p1Cmds, 'F1', 9.5, 180, y - 30, `Rs. ${(data.revenue.hallRevenue || 0).toLocaleString('en-IN')}`);
+    drawText(p1Cmds, 'F2', 9.5, 52, y - 30, `Convention Hall / Discounts:`);
+    drawText(p1Cmds, 'F1', 9.5, 180, y - 30, `Rs. ${(data.revenue.hallRevenue || 0).toLocaleString('en-IN')} / -Rs. ${(data.revenue.discounts || 0).toLocaleString('en-IN')}`);
     drawText(p1Cmds, 'F2', 9.5, 300, y - 30, `Total GST (5% Standard):`);
     drawText(p1Cmds, 'F1', 9.5, 430, y - 30, `Rs. ${(data.revenue.totalGst || 0).toLocaleString('en-IN')} (CGST+SGST)`);
 
@@ -155,9 +155,9 @@ export class PdfGenerationService {
     drawText(p1Cmds, 'F2', 9, 300, y - 14, `Digital UPI Received:`);
     drawText(p1Cmds, 'F1', 9.5, 430, y - 14, `Rs. ${data.collections.upi.toLocaleString('en-IN')}`);
 
-    drawText(p1Cmds, 'F2', 9, 52, y - 30, `Card / Razorpay Inflow:`);
+    drawText(p1Cmds, 'F2', 9, 52, y - 30, `Card / POS Inflow:`);
     drawText(p1Cmds, 'F1', 9.5, 180, y - 30, `Rs. ${(data.collections.card || 0).toLocaleString('en-IN')}`);
-    drawText(p1Cmds, 'F2', 9, 300, y - 30, `Website Prepaid:`);
+    drawText(p1Cmds, 'F2', 9, 300, y - 30, `Online / Razorpay:`);
     drawText(p1Cmds, 'F1', 9.5, 430, y - 30, `Rs. ${(data.collections.online || 0).toLocaleString('en-IN')}`);
 
     drawText(p1Cmds, 'F2', 9, 52, y - 46, `Refunds Processed:`);
@@ -210,12 +210,28 @@ export class PdfGenerationService {
     drawSectionHeader(p2Cmds, 'SECTION E - CASH REGISTER STATUS & DRAWER RECONCILIATION', y);
     y -= 20;
 
-    const cReg = data.cashRegister || { activeShiftManager: 'Hari Achari (Manager on Duty)', openingBalance: 5000, cashCollections: data.collections.cash, cashExpenses: (data.expenses.dailyTotal || 0), expectedCashInDrawer: 5000 + data.collections.cash - (data.expenses.dailyTotal || 0), actualCashCounted: 5000 + data.collections.cash - (data.expenses.dailyTotal || 0), discrepancy: 0, isClosed: false };
+    const cReg = data.cashRegister || {
+      activeShiftManager: 'No Active Manager Clocked In',
+      shiftStatus: 'none',
+      openingBalance: 0,
+      cashCollections: data.collections.cash,
+      cashExpenses: data.expenses.cashExpenses ?? data.expenses.dailyTotal ?? 0,
+      expectedCashInDrawer: data.collections.cash - (data.expenses.cashExpenses ?? data.expenses.dailyTotal ?? 0),
+      actualCashCounted: data.collections.cash - (data.expenses.cashExpenses ?? data.expenses.dailyTotal ?? 0),
+      discrepancy: 0,
+      isClosed: false,
+    };
+
+    const drawerStatusLabel = cReg.isClosed
+      ? 'Closed & Verified'
+      : cReg.shiftStatus === 'open'
+      ? 'Open Shift Active'
+      : 'No Shift Opened';
 
     drawCard(p2Cmds, 40, y - 56, 515, 64, 0.98, 0.97, 0.95, 0.92, 0.88, 0.83);
     setColor(p2Cmds, 0.25, 0.2, 0.18);
     drawText(p2Cmds, 'F1', 9.5, 52, y - 14, `Manager on Duty: ${cReg.activeShiftManager}`);
-    drawText(p2Cmds, 'F2', 9, 320, y - 14, `Drawer Status: ${cReg.isClosed ? 'Closed & Verified' : 'Reconciled Active'}`);
+    drawText(p2Cmds, 'F2', 9, 320, y - 14, `Drawer Status: ${drawerStatusLabel}`);
 
     drawText(p2Cmds, 'F2', 9, 52, y - 30, `Opening Cash Float: Rs. ${cReg.openingBalance.toLocaleString('en-IN')}`);
     drawText(p2Cmds, 'F2', 9, 210, y - 30, `Cash Inflow: +Rs. ${cReg.cashCollections.toLocaleString('en-IN')}`);
@@ -236,12 +252,12 @@ export class PdfGenerationService {
     drawSectionHeader(p2Cmds, 'SECTION F - CONVENTION HALL UTILIZATION & REVENUE', y);
     y -= 20;
 
-    const hSum = data.hallSummary || { totalHalls: 2, hallBookingsCount: 0, hallEnquiriesCount: 1, hallRevenue: (data.revenue.hallRevenue || 0) };
+    const hSum = data.hallSummary || { totalHalls: 2, hallBookingsCount: 0, hallEnquiriesCount: 0, hallRevenue: (data.revenue.hallRevenue || 0) };
     drawCard(p2Cmds, 40, y - 36, 515, 42, 0.98, 0.97, 0.95, 0.92, 0.88, 0.83);
     setColor(p2Cmds, 0.25, 0.2, 0.18);
     drawText(p2Cmds, 'F1', 9, 52, y - 14, `Convention Halls: ${hSum.totalHalls} (Grand Hall + Mini Hall)`);
     drawText(p2Cmds, 'F2', 9, 260, y - 14, `Hall Bookings for Date: ${hSum.hallBookingsCount}`);
-    drawText(p2Cmds, 'F2', 9, 410, y - 14, `Enquiries Pending: ${hSum.hallEnquiriesCount}`);
+    drawText(p2Cmds, 'F2', 9, 410, y - 14, `Enquiries Today: ${hSum.hallEnquiriesCount}`);
     drawText(p2Cmds, 'F1', 9, 52, y - 28, `Hall Revenue Earned: Rs. ${hSum.hallRevenue.toLocaleString('en-IN')}`);
 
     // SECTION G: DAILY EXPENSES & DISCREPANCIES
@@ -253,53 +269,69 @@ export class PdfGenerationService {
     setColor(p2Cmds, 0.8, 0.1, 0.1);
     drawText(p2Cmds, 'F1', 10, 52, y - 14, `Total Daily Expenses: Rs. ${(data.expenses.dailyTotal || 0).toLocaleString('en-IN')}`);
     setColor(p2Cmds, 0.35, 0.3, 0.28);
-    drawText(p2Cmds, 'F2', 9, 260, y - 14, `Cash Expenses: Rs. ${(data.expenses.cashExpenses || data.expenses.dailyTotal || 0).toLocaleString('en-IN')}`);
-    drawText(p2Cmds, 'F2', 9, 410, y - 14, `Digital Expenses: Rs. ${(data.expenses.onlineExpenses || 0).toLocaleString('en-IN')}`);
+    drawText(p2Cmds, 'F2', 9, 260, y - 14, `Cash Expenses: Rs. ${(data.expenses.cashExpenses ?? 0).toLocaleString('en-IN')}`);
+    drawText(p2Cmds, 'F2', 9, 410, y - 14, `Digital Expenses: Rs. ${(data.expenses.onlineExpenses ?? 0).toLocaleString('en-IN')}`);
 
-    // List top categories
-    const cats = data.expenses.categoryBreakdown || [{ category: 'Housekeeping & Laundry', amount: data.expenses.dailyTotal }];
-    const catText = cats.slice(0, 4).map(c => `${c.category}: Rs. ${c.amount}`).join('  |  ');
+    const cats = data.expenses.categoryBreakdown && data.expenses.categoryBreakdown.length > 0
+      ? data.expenses.categoryBreakdown
+      : [{ category: 'No expenses recorded', amount: 0 }];
+    const catText = cats.slice(0, 4).map(c => `${c.category}: Rs. ${c.amount.toLocaleString('en-IN')}`).join('  |  ');
     setColor(p2Cmds, 0.45, 0.4, 0.38);
     drawText(p2Cmds, 'F2', 8, 52, y - 30, catText.slice(0, 95));
-    drawText(p2Cmds, 'F2', 7.5, 52, y - 44, `All cash expense disbursements backed by authorized hotel receipts and manager voucher logs.`);
+    drawText(p2Cmds, 'F2', 7.5, 52, y - 44, `Pending / Unapproved Vouchers Excluded: Rs. ${(data.expenses.pendingExpenses ?? 0).toLocaleString('en-IN')}`);
 
     // SECTION H: MANAGER & OPERATIONAL AUDIT
     y -= 76;
     drawSectionHeader(p2Cmds, 'SECTION H - MANAGER ON DUTY & OPERATIONAL AUDIT TRAIL', y);
     y -= 20;
 
-    const opAudit = data.operationalAudit || { activeManagerOnDuty: 'Hari Achari (Hotel Manager)', clockedInStaff: ['Hari Achari'], handoverEnforced: true, auditLogsRecordedToday: 24 };
+    const opAudit = data.operationalAudit || { activeManagerOnDuty: 'No Active Manager Clocked In', clockedInStaff: [], handoverEnforced: false, auditLogsRecordedToday: 0 };
     drawCard(p2Cmds, 40, y - 40, 515, 46, 0.98, 0.97, 0.95, 0.92, 0.88, 0.83);
     setColor(p2Cmds, 0.25, 0.2, 0.18);
     drawText(p2Cmds, 'F1', 9.5, 52, y - 14, `Active Manager on Duty: ${opAudit.activeManagerOnDuty}`);
-    setColor(p2Cmds, 0.05, 0.45, 0.25);
-    drawText(p2Cmds, 'F1', 9, 360, y - 14, `MOD Handover Protocol: ENFORCED`);
+    setColor(p2Cmds, opAudit.handoverEnforced ? 0.05 : 0.75, opAudit.handoverEnforced ? 0.45 : 0.35, opAudit.handoverEnforced ? 0.25 : 0.0);
+    drawText(p2Cmds, 'F1', 9, 360, y - 14, `MOD Handover: ${opAudit.handoverEnforced ? 'ACTIVE' : 'NOT OPENED'}`);
     setColor(p2Cmds, 0.45, 0.4, 0.38);
-    drawText(p2Cmds, 'F2', 8.5, 52, y - 30, `Staff On Duty: ${opAudit.clockedInStaff.join(', ')}  |  Total Audit Events Recorded: ${opAudit.auditLogsRecordedToday}`);
+    const staffListStr = opAudit.clockedInStaff && opAudit.clockedInStaff.length > 0 ? opAudit.clockedInStaff.join(', ') : 'None logged';
+    drawText(p2Cmds, 'F2', 8.5, 52, y - 30, `Staff Logged: ${staffListStr.slice(0, 48)}  |  Audit Events: ${opAudit.auditLogsRecordedToday}`);
 
     // SECTION I: EXCEPTIONAL EVENTS & REVIEWS
     y -= 60;
-    drawSectionHeader(p2Cmds, 'SECTION I - EXCEPTIONAL EVENTS, AUDITOR SIGN-OFF & REVIEWS', y);
+    drawSectionHeader(p2Cmds, 'SECTION I - RECONCILIATION STATUS, EXCEPTIONS & REVIEWS', y);
     y -= 20;
 
+    const fullyReconciled = data.reconciled !== false && isBalanced;
+    const warningsList = data.reconciliationWarnings && data.reconciliationWarnings.length > 0
+      ? data.reconciliationWarnings
+      : (data.exceptionalEvents || []);
+    const primaryFinding = warningsList[0] || 'All operational, room, folio, and cash drawer ledgers balanced.';
+    const secondaryFinding = warningsList[1] || (data.unavailableIntegrations && data.unavailableIntegrations.length > 0
+      ? `Unavailable Integrations: ${data.unavailableIntegrations.join(', ')}`
+      : 'Generated exclusively from persisted production records.');
+
     drawCard(p2Cmds, 40, y - 62, 515, 70, 0.98, 0.97, 0.95, 0.92, 0.88, 0.83);
-    setColor(p2Cmds, 0.25, 0.2, 0.18);
-    drawText(p2Cmds, 'F1', 9, 52, y - 14, `Auditor Verification Statement:`);
+    setColor(p2Cmds, fullyReconciled ? 0.05 : 0.8, fullyReconciled ? 0.45 : 0.1, fullyReconciled ? 0.2 : 0.1);
+    drawText(p2Cmds, 'F1', 9, 52, y - 14, `Reconciliation Status: ${fullyReconciled ? 'RECONCILED & BALANCED' : 'UNRECONCILED DISCREPANCY DETECTED'}`);
     setColor(p2Cmds, 0.4, 0.35, 0.32);
-    drawText(p2Cmds, 'F2', 8, 52, y - 26, `This night audit report was generated automatically from live database transactions.`);
-    drawText(p2Cmds, 'F2', 8, 52, y - 36, `Room folios, cash shifts, and digital gateway payments have been reconciled with zero unposted transactions.`);
+    drawText(p2Cmds, 'F2', 7.5, 52, y - 26, primaryFinding.slice(0, 92));
+    drawText(p2Cmds, 'F2', 7.5, 52, y - 36, secondaryFinding.slice(0, 92));
 
     if (data.featuredReviews && data.featuredReviews.length > 0) {
       const rev = data.featuredReviews[0];
-      const revSnippet = (rev.excerpt || rev.full_text || 'Excellent hotel in Kadiri!').slice(0, 90);
-      setColor(p2Cmds, 0.5, 0.35, 0.1);
-      drawText(p2Cmds, 'F3', 8, 52, y - 50, `Featured Review: "${revSnippet}" - ${rev.reviewer_name || 'Guest'}`);
+      const revSnippet = (rev.excerpt || rev.full_text || '').slice(0, 82);
+      if (revSnippet) {
+        setColor(p2Cmds, 0.5, 0.35, 0.1);
+        drawText(p2Cmds, 'F3', 7.5, 52, y - 50, `Review: "${revSnippet}" - ${rev.reviewer_name || 'Guest'}`);
+      }
+    } else {
+      setColor(p2Cmds, 0.5, 0.45, 0.42);
+      drawText(p2Cmds, 'F3', 7.5, 52, y - 50, `Guest Reviews: Not configured / unavailable for this period.`);
     }
 
     // Official Seal Stamp
-    drawCard(p2Cmds, 410, y - 58, 135, 24, 0.92, 0.95, 0.92, 0.2, 0.6, 0.3);
-    setColor(p2Cmds, 0.1, 0.45, 0.2);
-    drawText(p2Cmds, 'F1', 8, 420, y - 44, 'AUDITED & ARCHIVED');
+    drawCard(p2Cmds, 410, y - 58, 135, 24, fullyReconciled ? 0.92 : 0.98, fullyReconciled ? 0.95 : 0.92, 0.92, fullyReconciled ? 0.2 : 0.8, fullyReconciled ? 0.6 : 0.2, fullyReconciled ? 0.3 : 0.2);
+    setColor(p2Cmds, fullyReconciled ? 0.1 : 0.75, fullyReconciled ? 0.45 : 0.1, fullyReconciled ? 0.2 : 0.1);
+    drawText(p2Cmds, 'F1', 8, 420, y - 44, fullyReconciled ? 'AUDITED & ARCHIVED' : 'DISCREPANCY FLAGGED');
     drawText(p2Cmds, 'F2', 7, 432, y - 53, 'SRI TAYI GRAND PMS');
 
     // Page 2 Footer

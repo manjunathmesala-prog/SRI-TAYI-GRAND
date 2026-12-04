@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { authStorage } from '@/lib/auth-storage';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 const CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   laundry: 'Linen & Laundry',
@@ -50,7 +51,7 @@ export default function AdminExpensesPage() {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState<number>(1500);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
-  const [expenseDate, setExpenseDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [expenseDate, setExpenseDate] = useState<string>(() => getISTTodayKey());
   const [receiptRef, setReceiptRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +12,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: 403 });
     }
 
-    await repo.ensureCashbookLoaded();
+    await repo.ensureAllLoaded();
 
     const url = new URL(req.url);
     const dateStr = url.searchParams.get('date') || undefined;
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { closingDate, actualCashCounted, notes } = body;
 
-    const targetDate = closingDate || new Date().toISOString().split('T')[0];
+    const targetDate = closingDate || getISTTodayKey();
     if (actualCashCounted === undefined || isNaN(Number(actualCashCounted)) || Number(actualCashCounted) < 0) {
       return NextResponse.json(
         { success: false, error: 'actualCashCounted is required and must be a non-negative number.' },
@@ -51,7 +52,7 @@ export async function POST(req: NextRequest) {
     const closedByName = auth.session?.name || 'Accounts Auditor';
     const closedByRole = auth.session?.role || 'Accounts';
 
-    await repo.ensureCashbookLoaded();
+    await repo.ensureAllLoaded();
 
     const closing = await repo.performDailyClosing({
       closingDate: targetDate,

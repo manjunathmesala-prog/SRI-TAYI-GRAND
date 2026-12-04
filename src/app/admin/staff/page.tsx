@@ -205,13 +205,11 @@ export default function StaffAdminPage() {
     );
   };
 
-  const ALLOWED_STAFF_EMAILS = new Set(['admin@sritayigrand.com', 'hari@sritayigrand.com', 'sagar@sritayigrand.com']);
   const filteredStaff = staff.filter((s) => {
-    if (!ALLOWED_STAFF_EMAILS.has(s.email.toLowerCase())) return false;
     const matchesSearch =
       s.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       s.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.phone.includes(searchQuery) ||
+      (s.phone || '').includes(searchQuery) ||
       s.role.toLowerCase().includes(searchQuery.toLowerCase());
 
     if (!matchesSearch) return false;
@@ -307,7 +305,7 @@ export default function StaffAdminPage() {
                 <th className="py-3.5 px-4 font-semibold">Contact</th>
                 <th className="py-3.5 px-4 font-semibold">RBAC Permissions Granted</th>
                 <th className="py-3.5 px-4 font-semibold">Status</th>
-                <th className="py-3.5 px-4 font-semibold">Last Session</th>
+                <th className="py-3.5 px-4 font-semibold">Last Recorded Login</th>
                 <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
               </tr>
             </thead>
@@ -325,10 +323,10 @@ export default function StaffAdminPage() {
                     : 0;
 
                   return (
-                    <tr key={s.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
+                    <tr key={s.id} className={`hover:bg-[#FAF7F2]/60 transition-colors ${!s.is_active ? 'opacity-70 bg-stone-50/40' : ''}`}>
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-[#382216] flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-[#382216] text-[#D8AD56] flex items-center justify-center font-bold text-xs shadow-xs">
+                          <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs shadow-xs ${s.is_active ? 'bg-[#382216] text-[#D8AD56]' : 'bg-stone-300 text-stone-700'}`}>
                             {s.full_name.charAt(0)}
                           </div>
                           <div>
@@ -343,7 +341,7 @@ export default function StaffAdminPage() {
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="font-mono text-[#241912]">{s.phone}</div>
+                        <div className="font-mono text-[#241912]">{s.phone || '—'}</div>
                         <div className="text-[11px] text-[#786B61]">{s.email}</div>
                       </td>
 
@@ -386,18 +384,27 @@ export default function StaffAdminPage() {
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#E8F5E9] text-[#2E7D32]">
-                          ACTIVE
-                        </span>
+                        {s.is_active ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#E8F5E9] text-[#2E7D32]">
+                            ACTIVE
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                            DISABLED
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 text-[#786B61]">
-                        {s.last_login
-                          ? new Date(s.last_login).toLocaleString('en-IN', {
-                              dateStyle: 'short',
-                              timeStyle: 'short',
-                            })
-                          : 'Never'}
+                        {s.last_login ? (
+                          new Date(s.last_login).toLocaleString('en-IN', {
+                            timeZone: 'Asia/Kolkata',
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })
+                        ) : (
+                          <span className="text-[#A89F91] italic">No recorded login</span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 text-right">
