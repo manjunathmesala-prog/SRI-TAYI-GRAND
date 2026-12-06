@@ -59,9 +59,12 @@ export async function POST(
       }
     }
 
-    await repo.ensureCashbookLoaded();
+    await Promise.all([
+      repo.ensurePaymentsLoaded(),
+      repo.ensureCashbookLoaded(),
+    ]);
 
-    const result = repo.refundPayment(paymentId, amount, reason, auth.session?.name);
+    const result = await repo.refundPayment(paymentId, amount, reason, auth.session?.name);
     if (!result.success) {
       return NextResponse.json({ success: false, error: result.error }, { status: 400 });
     }

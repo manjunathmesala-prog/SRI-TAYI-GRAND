@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const tx = repo.recordCashTransaction(
+      const tx = await repo.recordCashTransactionAndSync(
         {
           shift_id: shiftId,
           type,
@@ -124,9 +124,6 @@ export async function POST(req: NextRequest) {
         },
         staffName
       );
-
-      // Persist to PostgreSQL
-      await syncCashTransactionToSupabase(tx);
 
       return NextResponse.json({
         success: true,

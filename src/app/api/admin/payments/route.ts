@@ -71,6 +71,12 @@ export async function POST(req: NextRequest) {
 
     const actor = auth.session?.name || body.staffName || 'Accounts Admin';
 
+    await Promise.all([
+      repo.ensureBookingsLoaded(),
+      repo.ensurePaymentsLoaded(),
+      repo.ensureCashbookLoaded(),
+    ]);
+
     const newPayment = await repo.recordPayment(
       {
         booking_reference: bookingReference,

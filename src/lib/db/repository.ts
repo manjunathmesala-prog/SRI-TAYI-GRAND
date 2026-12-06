@@ -2816,7 +2816,7 @@ export class HotelRepository {
               Math.abs(new Date(t.performed_at).getTime() - Date.now()) < 5000)
         );
         if (!existingTx) {
-          this.recordCashTransaction(
+          await this.recordCashTransactionAndSync(
             {
               type: 'cash_in',
               category: 'guest_payment',
@@ -2939,10 +2939,10 @@ export class HotelRepository {
     );
   }
 
-  createExpense(
+  async createExpense(
     data: Omit<Expense, 'id' | 'created_at' | 'status'> & { status?: 'approved' | 'pending' | 'rejected' },
     actor?: string
-  ): Expense {
+  ): Promise<Expense> {
     if (!data.amount || isNaN(data.amount) || data.amount <= 0) {
       throw new Error(`Expense amount must be a positive number. Received: ${data.amount}`);
     }
@@ -2954,13 +2954,13 @@ export class HotelRepository {
       created_at: new Date().toISOString(),
     };
     this.expenses.unshift(newExpense);
-    syncExpenseToSupabase(newExpense);
+    await syncExpenseToSupabase(newExpense);
     this.broadcastEvent('expense_created', newExpense, actor);
 
     // Auto-record cash out transaction in cashbook if paid in cash
     if (newExpense.payment_method === 'cash') {
       try {
-        this.recordCashTransaction(
+        await this.recordCashTransactionAndSync(
           {
             type: 'cash_out',
             category: 'expense_payout',
@@ -3512,7 +3512,7 @@ export class HotelRepository {
       throw new Error('Correction reason is required for audit compliance.');
     }
 
-    const tx = this.recordCashTransaction(
+    const tx = await this.recordCashTransactionAndSync(
       {
         shift_id: shift.id,
         type: params.adjustmentType,
@@ -3586,10 +3586,10 @@ export class HotelRepository {
     return list.sort((a, b) => new Date(b.performed_at).getTime() - new Date(a.performed_at).getTime());
   }
 
-  recordCashTransaction(
+  private createCashTransactionEntry(
     params: Omit<CashTransaction, 'id' | 'performed_at'>,
     actor?: string
-  ): CashTransaction {
+  ): { tx: CashTransaction; isDuplicateReplay: boolean } {
     if (!params.amount || params.amount <= 0) {
       throw new Error('Cash transaction amount must be positive.');
     }
@@ -3597,7 +3597,7 @@ export class HotelRepository {
     if (params.idempotency_key) {
       const existing = this.cashTransactions.find((t) => t.idempotency_key === params.idempotency_key);
       if (existing) {
-        return existing;
+        return { tx: existing, isDuplicateReplay: true };
       }
     }
 
@@ -3611,9 +3611,30 @@ export class HotelRepository {
 
     this.cashTransactions.unshift(newTx);
     savePersistedData('cash_transactions.json', this.cashTransactions);
-    syncCashTransactionToSupabase(newTx);
     this.broadcastEvent('cash_transaction_created', newTx, actor || params.performed_by);
-    return newTx;
+    return { tx: newTx, isDuplicateReplay: false };
+  }
+
+  recordCashTransaction(
+    params: Omit<CashTransaction, 'id' | 'performed_at'>,
+    actor?: string
+  ): CashTransaction {
+    const { tx, isDuplicateReplay } = this.createCashTransactionEntry(params, actor);
+    if (!isDuplicateReplay) {
+      syncCashTransactionToSupabase(tx);
+    }
+    return tx;
+  }
+
+  async recordCashTransactionAndSync(
+    params: Omit<CashTransaction, 'id' | 'performed_at'>,
+    actor?: string
+  ): Promise<CashTransaction> {
+    const { tx, isDuplicateReplay } = this.createCashTransactionEntry(params, actor);
+    if (!isDuplicateReplay) {
+      await syncCashTransactionToSupabase(tx);
+    }
+    return tx;
   }
 
   getCashBalance(specificShiftId?: string): {
@@ -5793,12 +5814,12 @@ export class HotelRepository {
   // RAZORPAY PAYMENT RECONCILIATION & IN-APP REFUNDS
   // ==============================================================================
 
-  public refundPayment(
+  public async refundPayment(
     paymentId: string,
     amount: number,
     reason: string,
     actor?: string
-  ): { success: boolean; payment?: PaymentRecord; error?: string } {
+  ): Promise<{ success: boolean; payment?: PaymentRecord; error?: string }> {
     const payment = this.payments.find((p) => p.id === paymentId);
     if (!payment) return { success: false, error: 'Payment record not found.' };
 
@@ -5813,10 +5834,12 @@ export class HotelRepository {
     payment.refund_reason = reason;
     payment.refunded_at = new Date().toISOString();
 
+    await syncPaymentToSupabase(payment);
+
     // Record reverse physical cash payout in Cashbook if original payment was cash
     if (payment.payment_method === 'cash') {
       try {
-        this.recordCashTransaction(
+        await this.recordCashTransactionAndSync(
           {
             type: 'cash_out',
             category: 'guest_refund',
