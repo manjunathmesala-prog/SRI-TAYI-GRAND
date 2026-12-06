@@ -2181,6 +2181,16 @@ export async function syncCashTransactionToSupabase(tx: CashTransaction): Promis
   try {
     const client = await db.connect();
     try {
+      if (tx.idempotency_key) {
+        const existingIdem = await client.query(
+          `SELECT id FROM cash_transactions WHERE idempotency_key = $1 LIMIT 1;`,
+          [tx.idempotency_key]
+        );
+        if (existingIdem.rows && existingIdem.rows.length > 0) {
+          return;
+        }
+      }
+
       await client.query(
         `INSERT INTO cash_transactions (
           id, shift_id, type, category, amount, reason, booking_reference, receipt_ref, performed_by, performed_at, idempotency_key, created_at

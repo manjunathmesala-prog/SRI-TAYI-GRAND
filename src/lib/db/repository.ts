@@ -2404,7 +2404,7 @@ export class HotelRepository {
   }
 
   // --- WALK-IN RECEPTION KIOSK METHODS ---
-  createWalkInBooking(params: {
+  async createWalkInBooking(params: {
     categoryId: string;
     guestName: string;
     guestPhone: string;
@@ -2418,7 +2418,7 @@ export class HotelRepository {
     walkInToken: string;
     specialRequests?: string;
     actor?: string;
-  }): Booking {
+  }): Promise<Booking> {
     const normalizedId = normalizeCategoryId(params.categoryId);
     const category =
       this.categories.find(
@@ -2527,7 +2527,7 @@ export class HotelRepository {
 
     // If paid online, record in financial payment ledger
     if (isFullyPaid) {
-      this.recordPayment(
+      await this.recordPayment(
         {
           booking_reference: bookingReference,
           guest_name: params.guestName,
@@ -2542,25 +2542,25 @@ export class HotelRepository {
     }
 
     this.broadcastEvent('walk_in_created', booking, params.actor);
-    syncBookingToSupabase(booking);
+    await syncBookingToSupabase(booking);
 
     return booking;
   }
 
-  assignRoomAndIssueWalkInKey(params: {
+  async assignRoomAndIssueWalkInKey(params: {
     bookingReference: string;
     roomNumber: string;
     staffName: string;
     cardUid?: string;
     markPaid?: boolean;
     paymentMethod?: PaymentMethod;
-  }): {
+  }): Promise<{
     success: boolean;
     booking?: Booking;
     room?: PhysicalRoom;
     card?: RFIDCard;
     error?: string;
-  } {
+  }> {
     const booking = this.getBookingByReference(params.bookingReference);
     if (!booking) {
       return { success: false, error: 'Booking reference not found' };
@@ -2626,7 +2626,7 @@ export class HotelRepository {
       if (params.paymentMethod) booking.payment_method = params.paymentMethod;
 
       if (remainingUnpaid > 0) {
-        this.recordPayment(
+        await this.recordPayment(
           {
             booking_reference: booking.booking_reference,
             guest_name: booking.guest_name,
@@ -2681,7 +2681,7 @@ export class HotelRepository {
       params.staffName
     );
 
-    syncBookingToSupabase(booking);
+    await syncBookingToSupabase(booking);
     return {
       success: true,
       booking,

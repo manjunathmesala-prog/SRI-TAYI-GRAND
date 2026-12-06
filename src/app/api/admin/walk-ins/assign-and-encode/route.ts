@@ -44,7 +44,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 1. Ensure booking is loaded from Supabase
+    // 1. Ensure authoritative booking, rooms, payments, and open shift are loaded from Supabase
+    await Promise.all([
+      repo.ensureRoomsLoaded(),
+      repo.ensurePaymentsLoaded(),
+      repo.ensureCashbookLoaded(),
+    ]);
     let booking = repo.getBookingByReference(ref);
     if (!booking) {
       booking = (await getBookingFromSupabase(undefined, ref)) || undefined;
@@ -52,7 +57,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Assign room and issue key in HotelRepository
-    const result = repo.assignRoomAndIssueWalkInKey({
+    const result = await repo.assignRoomAndIssueWalkInKey({
       bookingReference: ref,
       roomNumber: room,
       staffName: staff,

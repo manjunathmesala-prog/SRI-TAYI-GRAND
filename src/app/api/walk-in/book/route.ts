@@ -138,7 +138,7 @@ export async function POST(request: Request) {
     const isOnline = rawPayment === 'online' || rawPayment === 'upi' || rawPayment === 'card';
     const nights = parseInt(String(numNights || numberOfNights || number_of_nights || '1'), 10);
 
-    const booking = repo.createWalkInBooking({
+    const booking = await repo.createWalkInBooking({
       categoryId: catId,
       guestName: name,
       guestPhone: phone,

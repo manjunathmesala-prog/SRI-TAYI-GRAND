@@ -53,6 +53,13 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
 
+        await Promise.all([
+          repo.ensureBookingsLoaded(),
+          repo.ensurePaymentsLoaded(),
+          repo.ensureCashbookLoaded(),
+          repo.ensureRoomsLoaded(),
+        ]);
+
         const { bookingReference, roomId, roomNumber, issueRfid } = body;
         const booking = repo.getBookingByReference(bookingReference);
         if (!booking) {
@@ -202,6 +209,13 @@ export async function POST(req: NextRequest) {
         if (!auth.authorized) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
+
+        await Promise.all([
+          repo.ensureBookingsLoaded(),
+          repo.ensurePaymentsLoaded(),
+          repo.ensureCashbookLoaded(),
+          repo.ensureRoomsLoaded(),
+        ]);
 
         const { bookingReference, additionalCharges, chargeDescription, settlementMethod } = body;
         const booking = repo.getBookingByReference(bookingReference);
@@ -787,6 +801,12 @@ export async function POST(req: NextRequest) {
         if (!auth.authorized) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
+
+        await Promise.all([
+          repo.ensureBookingsLoaded(),
+          repo.ensurePaymentsLoaded(),
+          repo.ensureCashbookLoaded(),
+        ]);
 
         const { bookingReference, guestName, amount, paymentMethod } = body;
         if (!bookingReference || amount === undefined || isNaN(Number(amount)) || Number(amount) <= 0) {
