@@ -917,7 +917,7 @@ export class OtaBookingService {
         );
 
         await client.query(
-          `INSERT INTO public.audit_logs (id, action, entity_type, entity_id, user_name, user_role, category, details, created_at)
+          `INSERT INTO public.audit_logs (id, action, entity_name, entity_id, user_name, user_role, category, details, created_at)
            VALUES (gen_random_uuid(), 'OTA_BOOKING_CREATED', 'booking', $1, $2, $3, 'reservations', $4, NOW());`,
           [
             bookingRef,
@@ -1512,6 +1512,10 @@ export class OtaBookingService {
       throw new Error('Valid settlement date (YYYY-MM-DD) is required.');
     }
 
+    if (!['partially_settled', 'settled', 'disputed'].includes(params.reconciliationStatus)) {
+      throw new Error('Reconciliation status must be settled, partially_settled, or disputed.');
+    }
+
     const gross = Number(params.grossBookingAmount);
     const commission = Number(params.commissionAmount || 0);
     const commTax = Number(params.commissionTax || 0);
@@ -1659,7 +1663,7 @@ export class OtaBookingService {
         );
 
         await client.query(
-          `INSERT INTO public.audit_logs (id, action, entity_type, entity_id, user_name, user_role, category, details, created_at)
+          `INSERT INTO public.audit_logs (id, action, entity_name, entity_id, user_name, user_role, category, details, created_at)
            VALUES (gen_random_uuid(), 'OTA_SETTLEMENT_RECONCILED', 'booking', $1, $2, $3, 'finance', $4, NOW());`,
           [
             booking.booking_reference,

@@ -60,6 +60,7 @@ import { Booking, BookingStatus, PhysicalRoom, RoomCategory, FolioCharge } from 
 import { toast } from '@/components/ui/Toast';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { getAuthoritativeTariff, normalizeCategoryId } from '@/lib/pricing';
+import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 
 const isCategoryMatch = (c1?: string | null, c2?: string | null) => {
   if (!c1 || !c2) return false;
@@ -290,6 +291,12 @@ export default function BookingsAdminPage() {
         if (statusFilter === 'checked_in' && r.status !== 'checked_in') return false;
         if (statusFilter === 'completed' && r.status !== 'checked_out') return false;
         if (statusFilter === 'cancelled' && r.status !== 'cancelled') return false;
+        if (statusFilter === 'pending_settlement') {
+          if (r.status === 'cancelled' || r.status === 'no_show') return false;
+          const bal = getBookingBalanceBreakdown(r);
+          if (bal.balanceDue <= 0) return false;
+          if (bal.isPrepaidOta && Number(r.additional_charges_amount || 0) <= 0) return false;
+        }
       }
 
       // 2. Source Filter
@@ -507,9 +514,20 @@ export default function BookingsAdminPage() {
           </>
         )}
 
-        {/* Completed: Invoice + Folio */}
+        {/* Completed: Invoice + Folio + Settle if pending balance */}
         {r.status === 'checked_out' && (
           <>
+            {balance > 0 && (
+              <button
+                type="button"
+                onClick={() => setFolioModalBooking(r)}
+                className={`${layout === 'mobile' ? 'flex-1 justify-center' : ''} ${btnPad} rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center space-x-1 shadow-xs cursor-pointer`}
+                title={`Collect remaining pending balance ₹${balance.toLocaleString('en-IN')}`}
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>Settle ₹{balance.toLocaleString('en-IN')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -984,8 +1002,8 @@ export default function BookingsAdminPage() {
   return (
     <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto w-full min-w-0">
       {/* Header matching exact luxury design */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <span className="text-[10px] uppercase tracking-[0.2em] font-semibold text-[#8D672F] inline-flex items-center gap-1.5">
               <LotusBrandIcon size={14} className="w-3.5 h-3.5" />
@@ -1008,7 +1026,7 @@ export default function BookingsAdminPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
           <Link
             href="/admin/walk-in?channel=ota"
             className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-xs font-semibold shadow-sm transition-all flex items-center space-x-1.5 min-h-[40px] cursor-pointer"
@@ -1044,7 +1062,7 @@ export default function BookingsAdminPage() {
       </div>
 
       {/* Filter & Search Bar */}
-      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-[#E6D9C5] shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-[#E6D9C5] shadow-sm flex flex-col xl:flex-row xl:flex-wrap items-stretch xl:items-center justify-between gap-3">
         {/* Source Tabs */}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 bg-[#F8F3E9] p-1 rounded-xl w-full md:w-auto shrink-0">
           {[
@@ -1070,7 +1088,7 @@ export default function BookingsAdminPage() {
         </div>
 
         {/* Search Box */}
-        <div className="flex-1 flex items-center gap-2 w-full md:max-w-md">
+        <div className="flex-1 flex items-center gap-2 w-full min-w-[220px] xl:max-w-md">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-[#786A5B] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -1105,6 +1123,7 @@ export default function BookingsAdminPage() {
               { value: 'confirmed', label: 'Confirmed (Arrival Pending)' },
               { value: 'checked_in', label: 'Checked In (In-House)' },
               { value: 'completed', label: 'Completed (Checked Out)' },
+              { value: 'pending_settlement', label: 'Balance Pending (Settlement Due)' },
               { value: 'cancelled', label: 'Cancelled' },
             ]}
             className="w-full md:w-60"
@@ -1482,11 +1501,19 @@ export default function BookingsAdminPage() {
         booking={checkOutTarget}
         staffActorName="Front Desk Duty Officer"
         onClose={() => setCheckOutTarget(null)}
-        onSuccess={async ({ roomNumbers }) => {
+        onSuccess={async ({ departedBooking, roomNumbers }) => {
+          const remaining = Math.max(
+            0,
+            Math.round(((departedBooking.total_amount || 0) - (departedBooking.paid_amount || 0)) * 100) / 100
+          );
           toast.success(
-            `Guest checked out. ${
-              roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
-            } marked as Vacant Dirty for Housekeeping. Keycards deactivated.`
+            remaining > 0
+              ? `Guest checked out (${
+                  roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+                }). ₹${remaining.toLocaleString('en-IN')} balance remains pending.`
+              : `Guest checked out. ${
+                  roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+                } marked as Vacant Dirty for Housekeeping. Keycards deactivated.`
           );
           setCheckOutTarget(null);
           await fetchBookings();

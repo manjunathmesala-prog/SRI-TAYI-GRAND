@@ -223,13 +223,14 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           idempotency_key,
           room_preference,
           created_at,
-          updated_at
+          updated_at,
+          additional_charges_amount
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
           $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
           $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
           $31, $32, $33, $34, $35, $36, $37, $38, $39, $40,
-          $41, $42, $43, $44, COALESCE($45, NOW()), NOW()
+          $41, $42, $43, $44, COALESCE($45, NOW()), NOW(), $46
         )
         ON CONFLICT (booking_reference) DO UPDATE SET
           guest_id = COALESCE(EXCLUDED.guest_id, bookings.guest_id),
@@ -273,6 +274,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           ota_tax_supplied = COALESCE(EXCLUDED.ota_tax_supplied, bookings.ota_tax_supplied),
           ota_settlement_status = COALESCE(EXCLUDED.ota_settlement_status, bookings.ota_settlement_status),
           room_preference = COALESCE(EXCLUDED.room_preference, bookings.room_preference),
+          additional_charges_amount = EXCLUDED.additional_charges_amount,
           updated_at = NOW()
         RETURNING id;`,
         [
@@ -290,7 +292,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           (() => {
             const ps = (booking.payment_status as any) || 'pending';
             if (ps === 'paid' || ps === 'completed') return 'successful';
-            return ['pending', 'successful', 'failed', 'refunded', 'partially_refunded', 'pay_at_hotel'].includes(ps) ? ps : 'pending';
+            return ['pending', 'partial', 'successful', 'failed', 'refunded', 'partially_refunded', 'pay_at_hotel'].includes(ps) ? ps : 'pending';
           })(),
           booking.payment_method || 'online',
           Number(booking.subtotal_amount ?? booking.total_amount ?? 0),
@@ -330,6 +332,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           booking.idempotency_key || null,
           booking.room_preference || null,
           booking.created_at || null,
+          Number(booking.additional_charges_amount || 0),
         ]
       );
 
@@ -665,6 +668,7 @@ export async function loadBookingsFromSupabase(): Promise<Booking[] | null> {
           COALESCE(b.payment_method, 'online') as payment_method,
           COALESCE(b.subtotal_amount, 0)::float as subtotal_amount,
           COALESCE(b.tax_amount, 0)::float as tax_amount,
+          COALESCE(b.additional_charges_amount, 0)::float as additional_charges_amount,
           COALESCE(b.total_amount, 0)::float as total_amount,
           COALESCE(
             (SELECT SUM(amount) FROM payments WHERE (booking_id = b.id OR booking_reference = b.booking_reference) AND (status = 'successful' OR status IS NULL)),
@@ -769,7 +773,7 @@ export async function loadBookingsFromSupabase(): Promise<Booking[] | null> {
         subtotal_amount: row.subtotal_amount,
         room_charges_amount: row.subtotal_amount,
         tax_amount: row.tax_amount,
-        additional_charges_amount: 0,
+        additional_charges_amount: Number(row.additional_charges_amount) || 0,
         total_amount: row.total_amount,
         paid_amount: row.paid_amount,
         booking_source: row.booking_source,
@@ -859,6 +863,7 @@ export async function getBookingFromSupabase(code?: string, ref?: string): Promi
           COALESCE(b.payment_method, 'cash') as payment_method,
           COALESCE(b.subtotal_amount, 0)::float as subtotal_amount,
           COALESCE(b.tax_amount, 0)::float as tax_amount,
+          COALESCE(b.additional_charges_amount, 0)::float as additional_charges_amount,
           COALESCE(b.total_amount, 0)::float as total_amount,
           COALESCE(
             (SELECT SUM(amount) FROM payments WHERE (booking_id = b.id OR booking_reference = b.booking_reference) AND (status = 'successful' OR status IS NULL)),
@@ -951,7 +956,7 @@ export async function getBookingFromSupabase(code?: string, ref?: string): Promi
         subtotal_amount: Number(row.subtotal_amount) || 0,
         room_charges_amount: Number(row.subtotal_amount) || 0,
         tax_amount: Number(row.tax_amount) || 0,
-        additional_charges_amount: 0,
+        additional_charges_amount: Number(row.additional_charges_amount) || 0,
         total_amount: Number(row.total_amount) || 0,
         paid_amount: Number(row.paid_amount) || 0,
         booking_source: row.booking_source,
@@ -1161,7 +1166,10 @@ export async function deleteBookingFromSupabase(idOrRef: string): Promise<void> 
     const client = await db.connect();
     try {
       await client.query('BEGIN');
-      await client.query(`DELETE FROM folio_charges WHERE booking_reference = $1 OR booking_id = $1;`, [idOrRef]);
+      await client.query(
+        `DELETE FROM folio_charges WHERE booking_id = $1 OR booking_id IN (SELECT id::text FROM bookings WHERE id::text = $1 OR booking_reference = $1);`,
+        [idOrRef]
+      );
       await client.query(`DELETE FROM additional_charges WHERE booking_reference = $1;`, [idOrRef]);
       await client.query(
         `DELETE FROM booking_rooms WHERE booking_id IN (SELECT id FROM bookings WHERE id::text = $1 OR booking_reference = $1);`,
@@ -2895,7 +2903,7 @@ export async function syncFolioChargeToSupabase(charge: FolioCharge): Promise<vo
           desc,
           charge.category || 'other',
           Number(charge.amount || 0),
-          Number(charge.tax_rate || 0.05),
+          Number(charge.tax_rate ?? 0.05),
           Number(charge.tax_amount || 0),
           Number(charge.total_amount || 0),
           charge.posted_by || 'Staff',
@@ -2942,7 +2950,7 @@ export async function loadFolioChargesFromSupabase(): Promise<FolioCharge[]> {
         description: row.description,
         category: row.category,
         amount: Number(row.amount) || 0,
-        tax_rate: Number(row.tax_rate) || 0.05,
+        tax_rate: Number(row.tax_rate ?? 0.05),
         tax_amount: Number(row.tax_amount) || 0,
         total_amount: Number(row.total_amount) || Number(row.amount) || 0,
         posted_by: row.posted_by,

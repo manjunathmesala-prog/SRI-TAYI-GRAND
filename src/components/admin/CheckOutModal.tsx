@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { X, AlertCircle, RefreshCw } from 'lucide-react';
+import { X, AlertCircle, RefreshCw, Pencil, RotateCcw } from 'lucide-react';
 import { adminOperations } from '@/lib/realtime-client';
 import { checkoutPhysicalCard } from '@/lib/rfid/bridge-client';
 import { Booking } from '@/types';
@@ -31,6 +31,8 @@ export function CheckOutModal({
   const [chargeDescription, setChargeDescription] = useState('Extra Mineral Water & Tea');
   const [settlementMethod, setSettlementMethod] = useState<'cash' | 'upi' | 'card'>('cash');
   const [settlementRef, setSettlementRef] = useState('');
+  const [isEditingSettlement, setIsEditingSettlement] = useState(false);
+  const [customSettlementInput, setCustomSettlementInput] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,6 +43,8 @@ export function CheckOutModal({
     setChargeDescription('Extra Mineral Water & Tea');
     setSettlementMethod('cash');
     setSettlementRef('');
+    setIsEditingSettlement(false);
+    setCustomSettlementInput(null);
 
     const activeRooms: string[] =
       booking.booking_rooms && booking.booking_rooms.length > 0
@@ -89,6 +93,31 @@ export function CheckOutModal({
     Math.round((booking.total_amount + (Number(additionalCharges) || 0) - (booking.paid_amount || 0)) * 100) / 100
   );
 
+  const parsedCustomAmount =
+    customSettlementInput !== null && customSettlementInput.trim() !== ''
+      ? Number(customSettlementInput)
+      : balanceDue;
+
+  const isCustomSettlementInvalid =
+    balanceDue > 0 &&
+    customSettlementInput !== null &&
+    (customSettlementInput.trim() === '' ||
+      !Number.isFinite(parsedCustomAmount) ||
+      parsedCustomAmount < 0 ||
+      parsedCustomAmount > balanceDue + 0.01);
+
+  const effectiveSettlementAmount =
+    balanceDue <= 0
+      ? 0
+      : customSettlementInput !== null && Number.isFinite(parsedCustomAmount)
+      ? Math.max(0, Math.min(balanceDue, Math.round(parsedCustomAmount * 100) / 100))
+      : balanceDue;
+
+  const remainingAfterSettlement = Math.max(
+    0,
+    Math.round((balanceDue - effectiveSettlementAmount) * 100) / 100
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -96,6 +125,11 @@ export function CheckOutModal({
     const targetRooms = isMulti ? selectedRooms : selectedRooms.length > 0 ? selectedRooms : fallbackRooms;
     if (isMulti && targetRooms.length === 0) {
       setError('Please select at least one physical room number to check out.');
+      return;
+    }
+
+    if (isCustomSettlementInvalid) {
+      setError(`Please enter a valid settlement amount between ₹0 and ₹${balanceDue.toLocaleString('en-IN')}.`);
       return;
     }
 
@@ -108,6 +142,8 @@ export function CheckOutModal({
         additionalCharges: extraAmt,
         chargeDescription: extraAmt > 0 ? chargeDescription.trim() || 'Incidental Room Charge' : undefined,
         settlementMethod,
+        settlementAmount: effectiveSettlementAmount,
+        settlementRef: settlementRef.trim() || undefined,
         staffName: staffActorName,
       });
 
@@ -119,13 +155,24 @@ export function CheckOutModal({
         checkoutPhysicalCard(tr, staffActorName).catch(() => {});
       }
 
+      const fallbackTotal = booking.total_amount + extraAmt;
+      const fallbackPaid = Math.min(fallbackTotal, (booking.paid_amount || 0) + effectiveSettlementAmount);
+      const fallbackPayStatus =
+        fallbackPaid >= fallbackTotal && fallbackTotal > 0
+          ? 'successful'
+          : fallbackPaid > 0
+          ? 'partial'
+          : booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_status === 'pay_at_hotel'
+          ? 'pay_at_hotel'
+          : 'pending';
+
       const departedBooking: Booking = {
         ...booking,
         ...(res?.booking || {}),
         status: res?.booking?.status || 'checked_out',
-        total_amount: res?.booking?.total_amount ?? booking.total_amount + extraAmt,
-        paid_amount: res?.booking?.paid_amount ?? booking.total_amount + extraAmt,
-        payment_status: res?.booking?.payment_status ?? 'successful',
+        total_amount: res?.booking?.total_amount ?? fallbackTotal,
+        paid_amount: res?.booking?.paid_amount ?? fallbackPaid,
+        payment_status: res?.booking?.payment_status ?? fallbackPayStatus,
       };
 
       await onSuccess({ departedBooking, roomNumbers: targetRooms });
@@ -296,11 +343,119 @@ export function CheckOutModal({
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#EFE3D6]/50 border border-[#D8AD56]/30 flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#241912]">Net Balance Due at Settlement:</span>
-            <span className="font-serif text-lg font-bold text-[#382216]">
-              ₹ {balanceDue.toLocaleString('en-IN')}
-            </span>
+          <div className="p-3 rounded-xl bg-[#EFE3D6]/50 border border-[#D8AD56]/30 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#241912]">Net Balance Due at Settlement:</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-serif text-lg font-bold text-[#382216]">
+                  ₹ {balanceDue.toLocaleString('en-IN')}
+                </span>
+                {balanceDue > 0 && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      if (isEditingSettlement) {
+                        setIsEditingSettlement(false);
+                      } else {
+                        if (customSettlementInput === null) {
+                          setCustomSettlementInput(String(balanceDue));
+                        }
+                        setIsEditingSettlement(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[#382216] text-[#382216] hover:text-[#D8AD56] border border-[#D8AD56]/60 text-[11px] font-bold transition-colors shadow-2xs cursor-pointer"
+                    title="Edit settlement amount collected at check-out"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>{isEditingSettlement ? 'Done' : 'Edit'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {balanceDue > 0 && (isEditingSettlement || customSettlementInput !== null) && (
+              <div className="pt-2.5 border-t border-[#D8AD56]/30 space-y-2">
+                {isEditingSettlement && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-[11px] uppercase font-semibold text-[#786B61]">
+                        Amount Collecting Now (₹)
+                      </label>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setCustomSettlementInput(String(balanceDue))}
+                          className="text-[10px] font-bold text-[#8D672F] hover:underline cursor-pointer"
+                        >
+                          Full (₹{balanceDue.toLocaleString('en-IN')})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCustomSettlementInput('0')}
+                          className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
+                        >
+                          ₹0 (Pay Later)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomSettlementInput(null);
+                            setIsEditingSettlement(false);
+                          }}
+                          className="inline-flex items-center gap-0.5 text-[10px] font-bold text-gray-500 hover:text-black cursor-pointer"
+                          title="Reset to full balance"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" />
+                          <span>Reset</span>
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      max={balanceDue}
+                      step="any"
+                      value={customSettlementInput ?? String(balanceDue)}
+                      onChange={(e) => setCustomSettlementInput(e.target.value)}
+                      placeholder={`0 to ${balanceDue}`}
+                      className="w-full p-2.5 sm:p-2 rounded-lg border border-[#D8AD56] bg-white text-sm font-mono font-bold text-[#241912] focus:outline-none focus:ring-1 focus:ring-[#8D672F]"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#5C4A3A]">
+                    Collecting Now:{' '}
+                    <strong className="font-mono text-[#241912]">
+                      ₹ {effectiveSettlementAmount.toLocaleString('en-IN')}
+                    </strong>
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      remainingAfterSettlement > 0 ? 'text-amber-800' : 'text-emerald-700'
+                    }`}
+                  >
+                    {remainingAfterSettlement > 0
+                      ? `Pending After Check-Out: ₹ ${remainingAfterSettlement.toLocaleString('en-IN')}`
+                      : 'Full Balance Settled'}
+                  </span>
+                </div>
+
+                {isCustomSettlementInvalid && (
+                  <p className="text-[11px] font-semibold text-red-600">
+                    Enter an amount between ₹0 and ₹{balanceDue.toLocaleString('en-IN')}.
+                  </p>
+                )}
+
+                {!isCustomSettlementInvalid && remainingAfterSettlement > 0 && (
+                  <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                    <strong>Partial / Pending Settlement:</strong> Guest checks out with{' '}
+                    <strong>₹{remainingAfterSettlement.toLocaleString('en-IN')}</strong> remaining due. The pending balance stays collectable across Front Desk, Bookings, Folio &amp; Payments.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -354,7 +509,7 @@ export function CheckOutModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || (isMulti && selectedRooms.length === 0)}
+              disabled={submitting || isCustomSettlementInvalid || (isMulti && selectedRooms.length === 0)}
               className="px-5 py-2.5 rounded-xl bg-[#43001F] hover:bg-[#2E0015] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-2 shadow-sm transition-all cursor-pointer"
             >
               {submitting ? (
@@ -362,6 +517,14 @@ export function CheckOutModal({
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   <span>Processing...</span>
                 </>
+              ) : remainingAfterSettlement > 0 ? (
+                <span>
+                  {effectiveSettlementAmount > 0
+                    ? `Collect ₹${effectiveSettlementAmount.toLocaleString('en-IN')} & Check-Out`
+                    : `Complete Check-Out (₹${balanceDue.toLocaleString('en-IN')} Pending)`}
+                </span>
+              ) : balanceDue === 0 ? (
+                <span>Complete Check-Out</span>
               ) : (
                 <span>Settle &amp; Complete Check-Out</span>
               )}

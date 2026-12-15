@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import {
+  Booking,
   PaymentRecord,
   Expense,
   ExpenseCategory,
@@ -34,6 +35,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { useRealtimeSync, adminOperations, cashbookClient, getAdminHeaders } from '@/lib/realtime-client';
+import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
@@ -77,9 +79,10 @@ interface OtaSummaryMetrics {
 
 export default function PaymentsAdminPage() {
   const { t, formatCurrency, formatDate, translateStatus, isTelugu } = useAdminLanguage();
-  const [activeTab, setActiveTab] = useState<'payments' | 'expenses' | 'ota_settlements'>('payments');
+  const [activeTab, setActiveTab] = useState<'payments' | 'pending_settlements' | 'expenses' | 'ota_settlements'>('payments');
   const [searchQuery, setSearchQuery] = useState('');
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [otaBookings, setOtaBookings] = useState<OtaSettlementItem[]>([]);
   const [otaSummary, setOtaSummary] = useState<OtaSummaryMetrics>({
@@ -113,7 +116,7 @@ export default function PaymentsAdminPage() {
     () => getISTTodayKey()
   );
   const [recSettlementReference, setRecSettlementReference] = useState<string>('');
-  const [recStatus, setRecStatus] = useState<'pending' | 'partially_settled' | 'settled' | 'disputed'>('settled');
+  const [recStatus, setRecStatus] = useState<'partially_settled' | 'settled' | 'disputed'>('settled');
   const [recNotes, setRecNotes] = useState<string>('');
   const [savingOtaReconcile, setSavingOtaReconcile] = useState(false);
   const [savingPlatforms, setSavingPlatforms] = useState(false);
@@ -194,12 +197,24 @@ export default function PaymentsAdminPage() {
           if (Array.isArray(otaData.platforms)) setOtaPlatforms(otaData.platforms);
         }
       }
+
+      // Fetch guest bookings for pending checkout / folio settlements tracking
+      const bkRes = await fetch('/api/admin/bookings', {
+        headers: getAdminHeaders(),
+      });
+      if (bkRes.ok) {
+        const bkData = await bkRes.json();
+        if (bkData.success && Array.isArray(bkData.bookings)) {
+          setBookings(bkData.bookings);
+        }
+      }
     } catch {
       // Fallback
       const stateData = await adminOperations.fetchFullState();
       if (stateData.success) {
         setPayments(stateData.payments || []);
         setExpenses(stateData.expenses || []);
+        setBookings(stateData.bookings || []);
       }
     } finally {
       setLoading(false);
@@ -220,11 +235,11 @@ export default function PaymentsAdminPage() {
     setRecSettlementDate(item.settlement_date || getISTTodayKey());
     setRecSettlementReference(item.settlement_reference || '');
     setRecStatus(
-      item.ota_settlement_status === 'not_applicable'
-        ? 'settled'
-        : item.ota_settlement_status === 'pending'
-        ? 'settled'
-        : item.ota_settlement_status
+      item.ota_settlement_status === 'partially_settled' ||
+        item.ota_settlement_status === 'disputed' ||
+        item.ota_settlement_status === 'settled'
+        ? item.ota_settlement_status
+        : 'settled'
     );
     setRecNotes(item.notes || '');
   };
@@ -551,6 +566,44 @@ export default function PaymentsAdminPage() {
     return true;
   });
 
+  const pendingGuestSettlements = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bookings
+      .filter((b) => {
+        if (b.status === 'cancelled' || b.status === 'no_show') return false;
+        const bal = getBookingBalanceBreakdown(b);
+        if (bal.balanceDue <= 0) return false;
+        if (bal.isPrepaidOta && Number(b.additional_charges_amount || 0) <= 0) return false;
+        if (!q) return true;
+        return (
+          b.booking_reference.toLowerCase().includes(q) ||
+          b.guest_name.toLowerCase().includes(q) ||
+          b.guest_phone.includes(searchQuery.trim()) ||
+          (b.assigned_room_number || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        // Checked-out stays with pending balances appear first
+        const aOut = a.status === 'checked_out' ? 0 : 1;
+        const bOut = b.status === 'checked_out' ? 0 : 1;
+        if (aOut !== bOut) return aOut - bOut;
+        return new Date(b.checked_out_at || b.check_out_date).getTime() - new Date(a.checked_out_at || a.check_out_date).getTime();
+      });
+  }, [bookings, searchQuery]);
+
+  const checkedOutPendingCount = useMemo(
+    () => pendingGuestSettlements.filter((b) => b.status === 'checked_out').length,
+    [pendingGuestSettlements]
+  );
+
+  const openCollectForBooking = (b: Booking, dueAmount: number) => {
+    setPaymentBookingRef(b.booking_reference);
+    setPaymentGuestName(b.guest_name);
+    setPaymentAmount(dueAmount);
+    setPaymentMethod('cash');
+    setShowPaymentModal(true);
+  };
+
   const previewMessage = `Namaste! Sri Tayi Grand booking payment request for reference #${linkBookingRef || 'STG-BOOKING'}. Please complete your payment of ₹${Number(linkAmount || 0).toLocaleString('en-IN')} via: ${generatedLinkUrl || 'https://rzp.io/l/stg-preview'}. Thank you for choosing Sri Tayi Grand, Kadiri.`;
 
   return (
@@ -734,6 +787,22 @@ export default function PaymentsAdminPage() {
             }`}
           >
             Customer Collections ({payments.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('pending_settlements')}
+            className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'pending_settlements'
+                ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
+                : 'text-[#786A5B] hover:text-[#2A1D13]'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 text-[#B18A4A]" />
+            <span>Pending Settlements ({pendingGuestSettlements.length})</span>
+            {checkedOutPendingCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                {checkedOutPendingCount}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setActiveTab('expenses')}
@@ -1183,6 +1252,147 @@ export default function PaymentsAdminPage() {
                         </td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'pending_settlements' ? (
+        <div className="space-y-3">
+          {/* Mobile Pending Settlements Card View */}
+          <div className="md:hidden space-y-2.5">
+            {pendingGuestSettlements.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-8 text-center text-[#786B61] shadow-2xs">
+                <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+                <span className="font-semibold text-sm text-[#241912] block">All Guest Folios Settled</span>
+                <p className="text-xs text-[#786B61] mt-1">
+                  There are no pending checkout or stay settlement balances right now.
+                </p>
+              </div>
+            ) : (
+              pendingGuestSettlements.map((b) => {
+                const bal = getBookingBalanceBreakdown(b);
+                return (
+                  <div
+                    key={b.id}
+                    className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-3.5 shadow-2xs space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-xs text-[#8D672F] block truncate">
+                          {b.booking_reference}
+                        </span>
+                        <span className="font-semibold text-sm text-[#241912] block truncate">
+                          {b.guest_name}
+                        </span>
+                        <span className="text-[11px] text-[#786B61]">
+                          Room #{b.assigned_room_number || b.room_number || 'Unassigned'} &bull;{' '}
+                          {b.status === 'checked_out' ? 'Checked Out (Settlement Pending)' : b.status}
+                        </span>
+                      </div>
+                      <span className="font-mono font-bold text-base text-amber-800 shrink-0">
+                        ₹ {bal.balanceDue.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F3EBE0] text-xs">
+                      <span className="text-[11px] text-[#5C4A3A]">
+                        Total ₹{bal.total.toLocaleString('en-IN')} &bull; Paid ₹{bal.paid.toLocaleString('en-IN')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openCollectForBooking(b, bal.balanceDue)}
+                        className="px-3 py-2 min-h-[38px] rounded-xl bg-[#382216] text-[#D8AD56] text-xs font-bold cursor-pointer"
+                      >
+                        + Collect Balance
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Pending Settlements Table */}
+          <div className="hidden md:block bg-white rounded-2xl border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#FAF8F5] text-[#786A5B] uppercase tracking-wider text-[10px] border-b border-[#E6D9C5]/60">
+                  <tr>
+                    <th className="py-3.5 px-4 font-semibold">Booking Ref</th>
+                    <th className="py-3.5 px-4 font-semibold">Guest Details</th>
+                    <th className="py-3.5 px-4 font-semibold">Room &amp; Dates</th>
+                    <th className="py-3.5 px-4 font-semibold">Stay Status</th>
+                    <th className="py-3.5 px-4 font-semibold">Total Bill</th>
+                    <th className="py-3.5 px-4 font-semibold">Paid So Far</th>
+                    <th className="py-3.5 px-4 font-semibold">Pending Balance</th>
+                    <th className="py-3.5 px-4 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE3D6] text-[#33271D]">
+                  {pendingGuestSettlements.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-16 text-center text-[#786B61]">
+                        <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+                        <span className="font-semibold text-sm text-[#241912] block">All Guest Folios Settled</span>
+                        <span className="text-xs text-[#786B61]">
+                          No checked-out or active guest folios have pending balances due.
+                        </span>
+                      </td>
+                    </tr>
+                  ) : (
+                    pendingGuestSettlements.map((b) => {
+                      const bal = getBookingBalanceBreakdown(b);
+                      return (
+                        <tr key={b.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
+                          <td className="py-3.5 px-4 font-mono font-bold text-[#8D672F]">
+                            {b.booking_reference}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="font-semibold text-[#241912]">{b.guest_name}</div>
+                            <div className="text-[11px] text-[#786A5B]">{b.guest_phone}</div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="font-semibold">
+                              Room #{b.assigned_room_number || b.room_number || 'Unassigned'}
+                            </div>
+                            <div className="text-[11px] text-[#786A5B]">
+                              {b.check_in_date} &rarr; {b.check_out_date}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                b.status === 'checked_out'
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : 'bg-sky-50 text-sky-800 border border-sky-200'
+                              }`}
+                            >
+                              {b.status === 'checked_out' ? 'Checked Out · Due' : translateStatus(b.status)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-semibold">
+                            ₹{bal.total.toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-emerald-700 font-semibold">
+                            ₹{bal.paid.toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-bold text-sm text-amber-800">
+                            ₹{bal.balanceDue.toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openCollectForBooking(b, bal.balanceDue)}
+                              className="px-3 py-1.5 rounded-lg bg-[#382216] hover:bg-[#25150F] text-[#D8AD56] text-[11px] font-bold transition-all shadow-xs cursor-pointer"
+                            >
+                              + Collect Balance
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1970,7 +2180,6 @@ export default function PaymentsAdminPage() {
                     <option value="settled">Settled (Bank Verified)</option>
                     <option value="partially_settled">Partially Settled</option>
                     <option value="disputed">Disputed</option>
-                    <option value="pending">Settlement Pending</option>
                   </select>
                 </div>
               </div>

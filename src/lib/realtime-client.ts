@@ -430,6 +430,8 @@ export const adminOperations = {
     additionalCharges?: number;
     chargeDescription?: string;
     settlementMethod?: string;
+    settlementAmount?: number;
+    settlementRef?: string;
     staffName?: string;
   }) {
     adminOperations.invalidateFullState();

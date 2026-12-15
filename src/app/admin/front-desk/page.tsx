@@ -17,6 +17,7 @@ import {
   checkBridgeHealth,
 } from '@/lib/rfid/bridge-client';
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
+import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import {
   ConciergeBell,
   Search,
@@ -260,6 +261,30 @@ export default function FrontDeskPage() {
           (b.assigned_room_numbers && b.assigned_room_numbers.some((r) => r.includes(searchQuery))) ||
           b.guest_phone.includes(searchQuery))
     );
+  }, [bookings, searchQuery]);
+
+  const pendingSettlements = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return bookings
+      .filter((b) => {
+        if (b.status !== 'checked_out') return false;
+        const bal = getBookingBalanceBreakdown(b);
+        if (bal.balanceDue <= 0) return false;
+        if (bal.isPrepaidOta && Number(b.additional_charges_amount || 0) <= 0) return false;
+        return (
+          !q ||
+          b.guest_name.toLowerCase().includes(q) ||
+          b.booking_reference.toLowerCase().includes(q) ||
+          (b.assigned_room_number && b.assigned_room_number.includes(searchQuery)) ||
+          (b.assigned_room_numbers && b.assigned_room_numbers.some((r) => r.includes(searchQuery))) ||
+          b.guest_phone.includes(searchQuery)
+        );
+      })
+      .sort((a, b) => {
+        const tA = new Date(a.checked_out_at || a.check_out_date).getTime();
+        const tB = new Date(b.checked_out_at || b.check_out_date).getTime();
+        return tB - tA;
+      });
   }, [bookings, searchQuery]);
 
   // Operational metrics
@@ -969,6 +994,91 @@ export default function FrontDeskPage() {
         </div>
       </div>
 
+      {/* Pending Departure Settlements (Checked-out stays with remaining due balance) */}
+      {pendingSettlements.length > 0 && (
+        <div className="bg-amber-50/70 rounded-2xl border border-amber-300 p-4 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-amber-200">
+            <div>
+              <h2 className="font-serif text-lg font-bold text-[#241912] flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-600" />
+                <span>
+                  {isTelugu ? 'పెండింగ్ చెక్-అవుట్ సెటిల్‌మెంట్స్' : 'Pending Departure Settlements'} ({pendingSettlements.length})
+                </span>
+              </h2>
+              <p className="text-xs text-amber-900/80">
+                Checked-out guests with edited or deferred settlement balances remaining due
+              </p>
+            </div>
+            <Link
+              href="/admin/payments"
+              className="text-xs font-bold text-[#8D672F] hover:underline flex items-center gap-1"
+            >
+              <span>Open Payments Ledger</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pendingSettlements.map((b) => {
+              const bal = getBookingBalanceBreakdown(b);
+              return (
+                <div
+                  key={b.id}
+                  className="p-4 rounded-xl bg-white border border-amber-200 shadow-2xs flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-serif font-bold text-sm text-[#241912] truncate">
+                          {b.guest_name}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E6D9C5] text-[#8D672F]">
+                          {b.booking_reference}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#786B61] mt-0.5">
+                        {b.assigned_room_numbers && b.assigned_room_numbers.length > 1
+                          ? `Rooms #${b.assigned_room_numbers.join(', #')}`
+                          : `Room #${b.assigned_room_number || b.room_number || 'Stay'}`}{' '}
+                        &bull; Checked out {b.checked_out_at ? new Date(b.checked_out_at).toLocaleDateString('en-IN') : b.check_out_date}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                      Due ₹{bal.balanceDue.toLocaleString('en-IN')}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EFE3D6] text-xs">
+                    <div className="text-[11px] text-[#5C4A3A]">
+                      Total: <strong>₹{bal.total.toLocaleString('en-IN')}</strong> &bull; Paid:{' '}
+                      <strong className="text-emerald-700">₹{bal.paid.toLocaleString('en-IN')}</strong>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setInvoiceModalBooking(b)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E6D9C5] bg-white hover:bg-[#FAF7F2] text-[#382216] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Invoice</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFolioModalBooking(b)}
+                        className="px-3 py-1.5 rounded-lg bg-[#382216] hover:bg-[#25150F] text-[#D8AD56] text-[11px] font-bold flex items-center gap-1 shadow-xs cursor-pointer"
+                      >
+                        <Banknote className="w-3.5 h-3.5" />
+                        <span>Settle ₹{bal.balanceDue.toLocaleString('en-IN')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* CHECK-IN MODAL */}
       <CheckInModal
         booking={checkInModalBooking}
@@ -1003,13 +1113,22 @@ export default function FrontDeskPage() {
         staffActorName="Front Desk Receptionist"
         onClose={() => setCheckOutModalBooking(null)}
         onSuccess={async ({ departedBooking, roomNumbers }) => {
+          const remaining = Math.max(
+            0,
+            Math.round(((departedBooking.total_amount || 0) - (departedBooking.paid_amount || 0)) * 100) / 100
+          );
           setCheckOutSuccessRef(departedBooking.booking_reference);
           setLastCheckedOutBooking(departedBooking);
           setWalkInAlert({
             type: 'success',
-            message: `Stay ${departedBooking.booking_reference} checked out (${
-              roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
-            }). Room marked Vacant Dirty & keycard deactivated.`,
+            message:
+              remaining > 0
+                ? `Stay ${departedBooking.booking_reference} checked out (${
+                    roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+                  }). ₹${remaining.toLocaleString('en-IN')} balance remains pending for collection.`
+                : `Stay ${departedBooking.booking_reference} checked out (${
+                    roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+                  }). Room marked Vacant Dirty & keycard deactivated.`,
           });
           setCheckOutModalBooking(null);
           await fetchLiveState();

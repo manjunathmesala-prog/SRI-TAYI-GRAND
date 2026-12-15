@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
-import { PhysicalRoom, Booking, RoomCategory } from '@/types';
+import { PhysicalRoom, Booking, RoomCategory, FolioCharge } from '@/types';
 import { useRealtimeSync, adminOperations } from '@/lib/realtime-client';
 import {
   CalendarRange,
@@ -40,6 +40,8 @@ import {
   CalendarPlus,
 } from 'lucide-react';
 import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
+import { GuestFolioModal } from '@/components/admin/GuestFolioModal';
+import { PrintGstInvoiceModal } from '@/components/admin/PrintGstInvoiceModal';
 import { RfidHistoryTable } from '@/components/admin/RfidHistoryTable';
 import { CheckInModal } from '@/components/admin/CheckInModal';
 import { CheckOutModal } from '@/components/admin/CheckOutModal';
@@ -88,6 +90,9 @@ export default function RoomTapeChartPage() {
   const [checkInTarget, setCheckInTarget] = useState<Booking | null>(null);
   const [checkOutTarget, setCheckOutTarget] = useState<Booking | null>(null);
   const [extendStayBooking, setExtendStayBooking] = useState<Booking | null>(null);
+  const [folioModalBooking, setFolioModalBooking] = useState<Booking | null>(null);
+  const [printInvoiceBooking, setPrintInvoiceBooking] = useState<Booking | null>(null);
+  const [printInvoiceCharges, setPrintInvoiceCharges] = useState<FolioCharge[]>([]);
 
   // Room assignment guards for unallocated bookings on board
   const [activeCashShiftOpen, setActiveCashShiftOpen] = useState<boolean | null>(null);
@@ -1199,6 +1204,26 @@ export default function RoomTapeChartPage() {
                     </>
                   )}
 
+                  {(selectedBooking.status === 'checked_out' ||
+                    selectedBooking.status === 'checked_in' ||
+                    selectedBooking.status === 'partially_checked_in') &&
+                    getBookingBalanceBreakdown(selectedBooking).balanceDue > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const b = selectedBooking;
+                        setSelectedBooking(null);
+                        setFolioModalBooking(b);
+                      }}
+                      className="py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                    >
+                      <DollarSign className="w-3.5 h-3.5" />
+                      <span>
+                        Settle ₹{getBookingBalanceBreakdown(selectedBooking).balanceDue.toLocaleString('en-IN')}
+                      </span>
+                    </button>
+                  )}
+
                   <NextLink
                     href={`/admin/bookings?search=${encodeURIComponent(selectedBooking.booking_reference)}`}
                     className="py-2 px-3 rounded-xl border border-stone-300 hover:border-[#D8AD56] bg-stone-50 text-stone-800 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
@@ -1499,11 +1524,19 @@ export default function RoomTapeChartPage() {
         booking={checkOutTarget}
         staffActorName="Front Desk Matrix"
         onClose={() => setCheckOutTarget(null)}
-        onSuccess={async ({ roomNumbers }) => {
+        onSuccess={async ({ departedBooking, roomNumbers }) => {
+          const remaining = Math.max(
+            0,
+            Math.round(((departedBooking.total_amount || 0) - (departedBooking.paid_amount || 0)) * 100) / 100
+          );
           toast.success(
-            `Guest checked out. ${
-              roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
-            } marked as Vacant Dirty & RFID keycard deactivated.`
+            remaining > 0
+              ? `Guest checked out (${
+                  roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+                }). ₹${remaining.toLocaleString('en-IN')} balance pending settlement.`
+              : `Guest checked out. ${
+                  roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+                } marked as Vacant Dirty & RFID keycard deactivated.`
           );
           setCheckOutTarget(null);
           await fetchData(false);
@@ -1519,6 +1552,29 @@ export default function RoomTapeChartPage() {
         onStayExtended={async () => {
           await fetchData(false);
         }}
+      />
+
+      {/* GUEST FOLIO & SETTLEMENT MODAL */}
+      <GuestFolioModal
+        isOpen={!!folioModalBooking}
+        onClose={() => setFolioModalBooking(null)}
+        booking={folioModalBooking}
+        onOpenPrintInvoice={(b, charges) => {
+          setFolioModalBooking(null);
+          setPrintInvoiceBooking(b);
+          setPrintInvoiceCharges(charges);
+        }}
+        onBookingUpdated={async () => {
+          await fetchData(false);
+        }}
+      />
+
+      {/* PRINT GST TAX INVOICE MODAL */}
+      <PrintGstInvoiceModal
+        isOpen={!!printInvoiceBooking}
+        onClose={() => setPrintInvoiceBooking(null)}
+        booking={printInvoiceBooking}
+        folioCharges={printInvoiceCharges}
       />
     </div>
   );

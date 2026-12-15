@@ -320,7 +320,7 @@ export async function POST(req: NextRequest) {
           repo.ensureRoomsLoaded(),
         ]);
 
-        const { bookingReference, additionalCharges, chargeDescription, settlementMethod } = body;
+        const { bookingReference, additionalCharges, chargeDescription, settlementMethod, settlementAmount, settlementRef } = body;
         const booking = repo.getBookingByReference(bookingReference);
         if (!booking) {
           return NextResponse.json({ success: false, error: `Booking ${bookingReference} not found` }, { status: 404 });
@@ -345,30 +345,110 @@ export async function POST(req: NextRequest) {
         }
 
         const staffName = auth.session?.name || body.staffName || 'Front Desk';
+        const extraAmt = additionalCharges ? Math.max(0, Math.round(Number(additionalCharges) * 100) / 100) : 0;
 
-        // Add incidental charges if specified
-        if (additionalCharges && Number(additionalCharges) > 0) {
-          booking.additional_charges_amount = (booking.additional_charges_amount || 0) + Number(additionalCharges);
-          booking.total_amount += Number(additionalCharges);
-          booking.internal_notes = `${booking.internal_notes || ''}\nIncidental Charge: ₹${additionalCharges} (${chargeDescription || 'Extra Services'})`.trim();
+        // Pre-validate settlement collection amount BEFORE mutating folio charges or booking state
+        const authoritativePaidBefore = Math.max(
+          Number(booking.paid_amount || 0),
+          repo.calculateBookingPaidAmount(booking.booking_reference)
+        );
+        const projectedTotal = Math.round(((Number(booking.total_amount || 0)) + extraAmt) * 100) / 100;
+        const projectedBalance = Math.max(0, Math.round((projectedTotal - authoritativePaidBefore) * 100) / 100);
+
+        const hasExplicitSettlement =
+          settlementAmount !== undefined && settlementAmount !== null && String(settlementAmount).trim() !== '';
+        let amountToCollect = projectedBalance;
+        if (hasExplicitSettlement) {
+          const parsedSettlement = Number(settlementAmount);
+          if (!Number.isFinite(parsedSettlement) || parsedSettlement < 0) {
+            return NextResponse.json(
+              { success: false, error: 'Settlement amount must be a valid non-negative number.' },
+              { status: 400 }
+            );
+          }
+          if (parsedSettlement > projectedBalance + 0.01) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Settlement collection amount (₹${parsedSettlement.toLocaleString('en-IN')}) cannot exceed Net Balance Due (₹${projectedBalance.toLocaleString('en-IN')}).`,
+              },
+              { status: 400 }
+            );
+          }
+          amountToCollect = Math.min(projectedBalance, Math.round(parsedSettlement * 100) / 100);
         }
 
-        // Settle pending balance
-        const pendingBalance = booking.total_amount - booking.paid_amount;
+        // Add incidental charges if specified (recorded in FolioCharges + Additional Charges so folio & invoice match)
+        if (extraAmt > 0) {
+          await repo.addFolioCharge({
+            booking_id: booking.id,
+            booking_reference: booking.booking_reference,
+            category: 'room_service',
+            description: String(chargeDescription || '').trim() || 'Extra Services / Incidentals',
+            amount: extraAmt,
+            tax_rate: 0,
+            tax_amount: 0,
+            total_amount: extraAmt,
+            posted_by: staffName,
+          });
+          booking.internal_notes = `${booking.internal_notes || ''}\nIncidental Charge: ₹${extraAmt} (${chargeDescription || 'Extra Services'})`.trim();
+        }
+
+        // Refresh authoritative paid amount & pending balance after incidental posting
+        booking.paid_amount = Math.max(
+          Number(booking.paid_amount || 0),
+          repo.calculateBookingPaidAmount(booking.booking_reference)
+        );
+        const pendingBalance = Math.max(
+          0,
+          Math.round((Number(booking.total_amount || 0) - Number(booking.paid_amount || 0)) * 100) / 100
+        );
+        const finalCollectAmount = Math.min(pendingBalance, amountToCollect);
+        const cleanRef = typeof settlementRef === 'string' && settlementRef.trim() ? settlementRef.trim() : '';
+
         let settlementPayment = null;
-        if (pendingBalance > 0) {
+        if (finalCollectAmount > 0) {
+          const uniqueManualRef = cleanRef
+            ? `${cleanRef.replace(/\s+/g, '-').slice(0, 32)}-${Date.now().toString().slice(-4)}-${Math.floor(100 + Math.random() * 900)}`
+            : undefined;
           settlementPayment = await repo.recordPayment(
             {
               booking_reference: booking.booking_reference,
               guest_name: booking.guest_name,
-              amount: pendingBalance,
+              amount: finalCollectAmount,
               currency: 'INR',
               payment_method: (settlementMethod as PaymentMethod) || 'cash',
+              ...(uniqueManualRef ? { payment_reference: uniqueManualRef } : {}),
               status: 'successful',
               paid_at: new Date().toISOString(),
             },
             staffName
           );
+        }
+
+        // Reconcile paid_amount & payment_status accurately (especially for partial or ₹0 deferred checkout)
+        booking.paid_amount = Math.max(
+          Number(booking.paid_amount || 0),
+          repo.calculateBookingPaidAmount(booking.booking_reference)
+        );
+        const remainingAfterCheckout = Math.max(
+          0,
+          Math.round((Number(booking.total_amount || 0) - Number(booking.paid_amount || 0)) * 100) / 100
+        );
+        if (remainingAfterCheckout <= 0 && Number(booking.total_amount || 0) > 0) {
+          booking.payment_status = 'successful';
+        } else if (booking.paid_amount > 0) {
+          booking.payment_status = 'partial';
+        } else if (booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_method === 'pay_at_hotel') {
+          booking.payment_status = 'pay_at_hotel';
+        } else {
+          booking.payment_status = 'pending';
+        }
+
+        if (remainingAfterCheckout > 0) {
+          booking.internal_notes = `${booking.internal_notes || ''}\n[Checkout Settlement] Collected ₹${finalCollectAmount} via ${(settlementMethod || 'cash').toUpperCase()} at check-out; Pending Balance Due: ₹${remainingAfterCheckout}${cleanRef ? ` (Ref: ${cleanRef})` : ''}`.trim();
+        } else if (cleanRef && finalCollectAmount > 0) {
+          booking.internal_notes = `${booking.internal_notes || ''}\n[Checkout Settlement] Collected ₹${finalCollectAmount} via ${(settlementMethod || 'cash').toUpperCase()} (Ref: ${cleanRef})`.trim();
         }
 
         // Support partial checkout if roomNumbers is specified as an array
@@ -388,7 +468,7 @@ export async function POST(req: NextRequest) {
         }
 
         if (updatedBooking) {
-          syncBookingToSupabase(updatedBooking);
+          await syncBookingToSupabase(updatedBooking);
         }
 
         notifySuperAdmin({
@@ -398,17 +478,22 @@ export async function POST(req: NextRequest) {
             roomNumber: booking.assigned_room_number || 'Room',
             bookingReference: booking.booking_reference,
             checkOutTime: new Date().toISOString(),
-            balanceStatus: pendingBalance > 0 && !settlementPayment ? 'pending' : 'settled',
-            outstandingAmount: pendingBalance > 0 && !settlementPayment ? pendingBalance : 0,
+            balanceStatus: remainingAfterCheckout > 0 ? 'pending' : 'settled',
+            outstandingAmount: remainingAfterCheckout,
             staffName,
           },
         });
 
         return NextResponse.json({
           success: true,
-          message: `Guest ${booking.guest_name} successfully checked out. Room scheduled for housekeeping turnover.`,
+          message:
+            remainingAfterCheckout > 0
+              ? `Guest ${booking.guest_name} checked out (₹${finalCollectAmount.toLocaleString('en-IN')} collected, ₹${remainingAfterCheckout.toLocaleString('en-IN')} balance pending).`
+              : `Guest ${booking.guest_name} successfully checked out. Room scheduled for housekeeping turnover.`,
           booking: updatedBooking,
           settlementPayment,
+          collectedAmount: finalCollectAmount,
+          remainingBalance: remainingAfterCheckout,
         });
       }
 
