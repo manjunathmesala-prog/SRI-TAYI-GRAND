@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
-import { syncCashShiftToSupabase, syncCashTransactionToSupabase } from '@/lib/db/supabase-sync';
+import {
+  deleteCashTransactionWithCascade,
+  recordCashbookEntryWithFinancialSync,
+} from '@/lib/services/cashbook-expense-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,90 +53,57 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { action } = body;
     const staffName = auth.session?.name || body.performedBy || 'Front Desk Staff';
-    const staffId = auth.session?.userId || 'stf-current';
-
-    if (action === 'open_shift') {
-      const { openingFloat, notes } = body;
-      const shift = repo.openCashShift(
-        {
-          cashierId: staffId,
-          cashierName: staffName,
-          openingFloat: Number(openingFloat) || 0,
-          notes,
-        },
-        staffName
-      );
-
-      // Persist to PostgreSQL
-      await syncCashShiftToSupabase(shift);
-
-      return NextResponse.json({
-        success: true,
-        message: `Cash drawer shift #${shift.shift_number} successfully opened.`,
-        shift,
-      });
-    }
-
-    if (action === 'close_shift') {
-      const { shiftId, closingCashCounted, notes } = body;
-      if (!shiftId || closingCashCounted === undefined) {
-        return NextResponse.json(
-          { success: false, error: 'shiftId and closingCashCounted are required.' },
-          { status: 400 }
-        );
-      }
-      const shift = repo.closeCashShift(
-        {
-          shiftId,
-          closingCashCounted: Number(closingCashCounted),
-          notes,
-          closedByName: staffName,
-        },
-        staffName
-      );
-
-      // Persist to PostgreSQL
-      await syncCashShiftToSupabase(shift);
-
-      return NextResponse.json({
-        success: true,
-        message: `Shift #${shift.shift_number} closed with discrepancy ₹${shift.discrepancy}.`,
-        shift,
-      });
-    }
 
     if (action === 'record_transaction') {
-      const { type, category, amount, reason, bookingReference, receiptRef, shiftId } = body;
-      if (!type || !amount || Number(amount) <= 0 || !reason) {
+      const {
+        type,
+        category,
+        amount,
+        reason,
+        bookingReference,
+        guestName,
+        receiptRef,
+        shiftId,
+        expenseCategory,
+        expenseTitle,
+        expenseDate,
+      } = body;
+
+      const syncRes = await recordCashbookEntryWithFinancialSync({
+        shiftId,
+        type,
+        category: category || 'other',
+        amount: Number(amount),
+        reason,
+        bookingReference,
+        guestName,
+        receiptRef,
+        expenseCategory,
+        expenseTitle,
+        expenseDate,
+        performedBy: staffName,
+        performedRole: auth.session?.role,
+      });
+
+      if (!syncRes.ok) {
         return NextResponse.json(
-          { success: false, error: 'type (cash_in/cash_out), positive amount, and reason are required.' },
-          { status: 400 }
+          { success: false, error: syncRes.error },
+          { status: syncRes.status }
         );
       }
 
-      const tx = await repo.recordCashTransactionAndSync(
-        {
-          shift_id: shiftId,
-          type,
-          category: category || 'other',
-          amount: Number(amount),
-          reason,
-          booking_reference: bookingReference,
-          receipt_ref: receiptRef,
-          performed_by: staffName,
-        },
-        staffName
-      );
-
       return NextResponse.json({
         success: true,
-        message: `Cash ${type === 'cash_in' ? 'receipt' : 'payout'} of ₹${tx.amount} recorded.`,
-        transaction: tx,
+        message: syncRes.message,
+        transaction: syncRes.transaction,
+        linkedExpense: syncRes.linkedExpense,
+        syncedPayment: syncRes.syncedPayment,
+        remainingBalance: syncRes.remainingBalance,
       });
     }
 
     return NextResponse.json(
-      { success: false, error: 'Invalid action. Supported: open_shift, close_shift, record_transaction' },
+      { success: false, error: 'Invalid action. Supported: record_transaction (manage shifts via /api/admin/shifts/unified)' },
       { status: 400 }
     );
   } catch (err: any) {
@@ -153,13 +123,16 @@ export async function DELETE(req: NextRequest) {
     const txId = searchParams.get('txId') || searchParams.get('transactionId');
 
     if (txId) {
-      const ok = await repo.deleteCashTransaction(txId, auth.session?.name);
-      if (!ok) {
-        return NextResponse.json({ success: false, error: 'Cash transaction record not found.' }, { status: 404 });
+      const delRes = await deleteCashTransactionWithCascade(txId, auth.session?.name);
+      if (!delRes.ok) {
+        return NextResponse.json({ success: false, error: delRes.error }, { status: delRes.status });
       }
       return NextResponse.json({
         success: true,
-        message: `Cash transaction #${txId} successfully deleted.`,
+        linkedDeletedId: delRes.linkedDeletedId,
+        message: delRes.linkedDeletedId
+          ? `Cash transaction #${txId} and linked Operating Expense #${delRes.linkedDeletedId} deleted.`
+          : `Cash transaction #${txId} successfully deleted.`,
       });
     }
 

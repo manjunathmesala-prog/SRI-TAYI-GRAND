@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 
-const AUTH_SECRET = 'sri_tayi_grand_secure_default_hmac_jwt_secret_kadiri_2026_enterprise';
+const AUTH_SECRET = (process.env.ADMIN_JWT_SECRET || '');
 function signSessionPayload(payload) {
   const dataB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const signature = crypto.createHmac('sha256', AUTH_SECRET).update(dataB64).digest('base64url');

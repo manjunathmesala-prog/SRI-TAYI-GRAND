@@ -33,16 +33,24 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const { data } = await supabaseAdmin
-      .from('profiles')
-      .select('preferred_language')
-      .or(`full_name.eq.${session.name},id.eq.${session.userId}`)
-      .limit(1)
-      .maybeSingle();
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (supabaseAdmin && uuidPattern.test(session.userId)) {
+      const { data } = await supabaseAdmin
+        .from('profiles')
+        .select('preferred_language')
+        .eq('id', session.userId)
+        .limit(1)
+        .maybeSingle();
+
+      return NextResponse.json({
+        success: true,
+        preferred_language: data?.preferred_language || 'en',
+      });
+    }
 
     return NextResponse.json({
       success: true,
-      preferred_language: data?.preferred_language || 'en',
+      preferred_language: 'en',
     });
   } catch (err: any) {
     return NextResponse.json({ success: true, preferred_language: 'en' });
@@ -68,17 +76,22 @@ export async function POST(req: NextRequest) {
             [preferred_language, session.name, session.userId]
           );
         } catch {
-          // Fallback to Supabase admin
+          const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          if (supabaseAdmin && uuidPattern.test(session.userId)) {
+            await supabaseAdmin
+              .from('profiles')
+              .update({ preferred_language, updated_at: new Date().toISOString() })
+              .eq('id', session.userId);
+          }
+        }
+      } else {
+        const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (supabaseAdmin && uuidPattern.test(session.userId)) {
           await supabaseAdmin
             .from('profiles')
             .update({ preferred_language, updated_at: new Date().toISOString() })
-            .or(`full_name.eq.${session.name},id.eq.${session.userId}`);
+            .eq('id', session.userId);
         }
-      } else {
-        await supabaseAdmin
-          .from('profiles')
-          .update({ preferred_language, updated_at: new Date().toISOString() })
-          .or(`full_name.eq.${session.name},id.eq.${session.userId}`);
       }
     }
 

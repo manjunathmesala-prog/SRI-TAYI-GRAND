@@ -345,6 +345,8 @@ export interface PaymentOrder {
   guest_name?: string;
   guest_email?: string;
   guest_phone?: string;
+  payment_purpose?: 'full' | 'advance' | 'balance';
+  booking_total_rupees?: number;
   amount_paise: number;
   amount_rupees: number;
   currency: string;
@@ -430,8 +432,11 @@ export interface HotelSettings {
   check_out_time: string;
   tax_percentage: number;
   allow_pay_at_hotel: boolean;
+  allow_partial_advance?: boolean;
   require_advance_payment: boolean;
   advance_percentage: number;
+  min_advance_percentage?: number;
+  min_advance_fixed_rupees?: number;
   hold_timeout_minutes: number;
   billing_unit?: 'night' | 'day' | '24_hour';
   extra_person_tariff_paise?: number;
@@ -581,6 +586,8 @@ export interface Expense {
   expense_date: string;
   receipt_ref?: string;
   status?: 'approved' | 'pending' | 'rejected';
+  linked_cash_tx_id?: string;
+  idempotency_key?: string;
   created_at: string;
 }
 
@@ -669,6 +676,8 @@ export interface CashTransaction {
   performed_at: string;
   created_at?: string;
   idempotency_key?: string;
+  linked_expense_id?: string;
+  expense_category?: ExpenseCategory;
 }
 
 // ==============================================================================

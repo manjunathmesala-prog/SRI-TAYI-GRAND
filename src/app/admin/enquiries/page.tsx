@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import NextLink from 'next/link';
 import {
   MessageSquare,
   Building,
@@ -249,7 +250,7 @@ export default function EnquiriesPipelinePage() {
   });
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E6D9C5]/60 pb-4">
         <div>
@@ -310,7 +311,7 @@ export default function EnquiriesPipelinePage() {
       {/* Dual Tab Switcher & Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex flex-col md:flex-row md:items-center justify-between gap-4">
         {/* Dual Tabs */}
-        <div className="inline-flex p-1 bg-[#FAF8F5] rounded-xl border border-[#E6D9C5]/80">
+        <div className="inline-flex flex-wrap max-w-full p-1 bg-[#FAF8F5] rounded-xl border border-[#E6D9C5]/80 gap-1">
           <button
             onClick={() => {
               setActiveTab('convention');
@@ -539,6 +540,16 @@ export default function EnquiriesPipelinePage() {
                     </a>
                   </div>
 
+                  {enquiry.type === 'convention' && (
+                    <NextLink
+                      href={`/admin/convention-hall?enquiryId=${encodeURIComponent(enquiry.id)}`}
+                      className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[#43001F] hover:bg-[#2E0015] text-xs font-semibold text-white shadow-xs transition-all"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-[#D8AD56]" />
+                      <span>Build Banquet Quotation</span>
+                    </NextLink>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2">
                     {/* Status Changer Modal Trigger */}
                     <button
@@ -571,8 +582,8 @@ export default function EnquiriesPipelinePage() {
       {/* RECORD NEW ENQUIRY MODAL */}
       {/* ========================================================================= */}
       {isNewModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-[#E6D9C5] shadow-2xl relative my-8">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 border border-[#E6D9C5] shadow-2xl relative max-h-[90dvh] overflow-y-auto my-auto">
             <button
               onClick={() => setIsNewModalOpen(false)}
               className="absolute top-5 right-5 text-[#786A5B] hover:text-[#33271D]"
@@ -733,8 +744,8 @@ export default function EnquiriesPipelinePage() {
       {/* STATUS CHANGER MODAL */}
       {/* ========================================================================= */}
       {statusModalEnquiry && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 border border-[#E6D9C5] shadow-2xl relative">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 sm:p-6 border border-[#E6D9C5] shadow-2xl relative max-h-[90dvh] overflow-y-auto my-auto">
             <button
               onClick={() => setStatusModalEnquiry(null)}
               className="absolute top-4 right-4 text-[#786A5B] hover:text-[#33271D]"
@@ -782,8 +793,8 @@ export default function EnquiriesPipelinePage() {
       {/* ADMIN NOTES EDITOR MODAL */}
       {/* ========================================================================= */}
       {notesModalEnquiry && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-[#E6D9C5] shadow-2xl relative">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-[#E6D9C5] shadow-2xl relative max-h-[90dvh] overflow-y-auto my-auto">
             <button
               onClick={() => setNotesModalEnquiry(null)}
               className="absolute top-4 right-4 text-[#786A5B] hover:text-[#33271D]"

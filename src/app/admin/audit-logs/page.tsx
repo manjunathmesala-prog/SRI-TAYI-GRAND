@@ -195,7 +195,7 @@ export default function AdminAuditLogsPage() {
   };
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-12">
       {/* Feedback Banner */}
       {feedback && (
         <div
@@ -253,7 +253,7 @@ export default function AdminAuditLogsPage() {
       {/* Filter and Search Navigation Bar */}
       <div className="bg-white rounded-2xl p-4 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex flex-col md:flex-row items-center justify-between gap-4">
         {/* Category Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1 md:pb-0 no-scrollbar">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 w-full md:w-auto pb-1 md:pb-0">
           {[
             { id: 'all', label: 'All Events' },
             { id: 'booking', label: 'Bookings' },

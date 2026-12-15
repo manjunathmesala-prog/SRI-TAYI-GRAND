@@ -36,24 +36,9 @@ export function AdminHeader() {
   const [cashBalance, setCashBalance] = useState<number | null>(null);
   const [hasActiveShift, setHasActiveShift] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<string>('');
-  const [userName, setUserName] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getUserName() || 'Staff';
-    }
-    return 'Staff';
-  });
-  const [userRole, setUserRole] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getRole() || 'Staff';
-    }
-    return 'Staff';
-  });
-  const [userEmail, setUserEmail] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getUserEmail() || 'staff@sritayigrand.com';
-    }
-    return 'staff@sritayigrand.com';
-  });
+  const [userName, setUserName] = useState<string>('Staff');
+  const [userRole, setUserRole] = useState<string>('Staff');
+  const [userEmail, setUserEmail] = useState<string>('staff@sritayigrand.com');
   const [profileOpen, setProfileOpen] = useState(false);
 
   const fetchCashBalance = async (force = false) => {
@@ -202,9 +187,9 @@ export function AdminHeader() {
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-[#FAF8F5]/95 backdrop-blur-md border-b border-[#E6D9C5] px-3 sm:px-5 lg:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 shadow-2xs w-full min-w-0">
+    <header className="sticky top-14 md:top-0 z-20 bg-[#FAF8F5]/95 backdrop-blur-md border-b border-[#E6D9C5] px-3 sm:px-5 lg:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 shadow-2xs w-full min-w-0">
       {/* Left: Page Title & Realtime Live Status */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
         <h1 className="text-sm sm:text-base lg:text-lg font-serif font-bold text-[#2A1D13] tracking-tight leading-tight truncate">
           {getPageTitle()}
         </h1>
@@ -265,7 +250,7 @@ export function AdminHeader() {
 
         {/* Quick Walk-In Button */}
         <Link
-          href="/admin/front-desk"
+          href="/admin/walk-in"
           prefetch={false}
           className="hidden md:flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] text-xs font-medium shadow-2xs active:scale-95 transition-all shrink-0 whitespace-nowrap"
         >

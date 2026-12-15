@@ -1,6 +1,6 @@
 const { Pool } = require('pg');
 const pool = new Pool({
-  connectionString: 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
+  connectionString: (process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || ''),
   ssl: { rejectUnauthorized: false }
 });
 

@@ -49,7 +49,7 @@ async function run() {
   const loginRes = await makeRequest({
     method: 'POST',
     path: '/api/admin/auth',
-    body: { email: 'sagar@sritayigrand.com', password: 'GrandHotel@Kadiri2026!' },
+    body: { email: 'sagar@sritayigrand.com', password: (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || '') },
   });
 
   if (!loginRes.data.success || !loginRes.data.session) {

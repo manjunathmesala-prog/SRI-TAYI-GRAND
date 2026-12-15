@@ -9,6 +9,15 @@ export interface NotificationPayload {
   data: Record<string, unknown>;
 }
 
+function escapeHtml(input: unknown): string {
+  return String(input ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function sendNotification(payload: NotificationPayload): Promise<boolean> {
   console.log(`[NOTIFICATION DISPATCH] [${payload.type.toUpperCase()}] to ${payload.recipient}:`, {
     template: payload.template,
@@ -17,13 +26,14 @@ export async function sendNotification(payload: NotificationPayload): Promise<bo
 
   if (payload.type === 'email' && payload.recipient) {
     try {
-      const subject = payload.data?.subject
+      const rawSubject = payload.data?.subject
         ? String(payload.data.subject)
         : `Sri Tayi Grand - Notification (${payload.template.replace(/_/g, ' ').toUpperCase()})`;
+      const subject = rawSubject.replace(/[\r\n]+/g, ' ').trim();
 
       const content = Object.entries(payload.data)
         .filter(([k]) => k !== 'subject')
-        .map(([k, v]) => `<p style="margin: 4px 0;"><strong>${k}:</strong> ${String(v)}</p>`)
+        .map(([k, v]) => `<p style="margin: 4px 0;"><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</p>`)
         .join('');
 
       const html = `<div style="font-family: sans-serif; padding: 20px; background: #FAF7F2; border: 1px solid #EFE3D6; border-radius: 8px;">

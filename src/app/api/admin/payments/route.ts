@@ -1,21 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
+import { recordAdminFolioPayment } from '@/lib/services/admin-payment-service';
 import { PaymentMethod, PaymentStatus } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk']);
+    const { searchParams } = new URL(req.url);
+    const bookingRefParam = searchParams.get('bookingReference');
+    const search = searchParams.get('search') || bookingRefParam;
+
+    // Booking-scoped payment lookup is needed by Front Desk/Receptionist for GRC & GST Invoices;
+    // full unscoped ledger queries remain restricted to Accounts/Managers/Super Admin.
+    const allowedRoles = bookingRefParam?.trim()
+      ? ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk', 'Receptionist']
+      : ['Super Admin', 'Hotel Manager', 'Accounts'];
+
+    const auth = verifyStaffRole(req, allowedRoles as any);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     await repo.ensurePaymentsLoaded();
-
-    const { searchParams } = new URL(req.url);
-    const search = searchParams.get('search') || searchParams.get('bookingReference');
 
     let payments = repo.getPayments();
 
@@ -56,43 +67,35 @@ export async function POST(req: NextRequest) {
   try {
     const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
-    }
-
-    const body = await req.json();
-    const { bookingReference, guestName, amount, paymentMethod, status } = body;
-
-    if (!bookingReference || !amount || Number(amount) <= 0) {
       return NextResponse.json(
-        { success: false, error: 'bookingReference and valid positive amount are required.' },
-        { status: 400 }
+        { success: false, error: auth.error },
+        { status: auth.session ? 403 : 401 }
       );
     }
 
-    const actor = auth.session?.name || body.staffName || 'Accounts Admin';
+    const body = await req.json();
+    const result = await recordAdminFolioPayment({
+      bookingReference: body.bookingReference,
+      guestName: body.guestName,
+      amount: Number(body.amount),
+      paymentMethod: body.paymentMethod as PaymentMethod,
+      paymentReference: body.paymentReference,
+      status: body.status as PaymentStatus,
+      actor: auth.session?.name || body.staffName || 'Accounts Admin',
+      requireBookingExists: false,
+    });
 
-    await Promise.all([
-      repo.ensureBookingsLoaded(),
-      repo.ensurePaymentsLoaded(),
-      repo.ensureCashbookLoaded(),
-    ]);
-
-    const newPayment = await repo.recordPayment(
-      {
-        booking_reference: bookingReference,
-        guest_name: guestName || 'Walk-in / Direct Guest',
-        amount: Number(amount),
-        currency: 'INR',
-        payment_method: (paymentMethod || 'cash') as PaymentMethod,
-        status: (status || 'successful') as PaymentStatus,
-        paid_at: new Date().toISOString(),
-      },
-      actor
-    );
+    if (!result.ok) {
+      return NextResponse.json(
+        { success: false, error: result.error },
+        { status: result.status }
+      );
+    }
 
     return NextResponse.json({
       success: true,
-      payment: newPayment,
+      payment: result.payment,
+      remainingBalance: result.remainingBalance,
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });

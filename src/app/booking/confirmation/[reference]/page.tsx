@@ -17,7 +17,14 @@ import {
   AlertCircle,
   X,
   RefreshCw,
+  CreditCard,
 } from 'lucide-react';
+
+declare global {
+  interface Window {
+    Razorpay: any;
+  }
+}
 
 interface ConfirmationPageProps {
   params: Promise<{ reference: string }>;
@@ -27,22 +34,53 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
   const resolvedParams = use(params);
   const reference = resolvedParams.reference;
 
-  const [booking, setBooking] = useState<Booking | null>(null);
+  const [booking, setBooking] = useState<(Booking & { guestVerified?: boolean }) | null>(null);
+  const [guestVerified, setGuestVerified] = useState<boolean>(true);
+  const [verifyContact, setVerifyContact] = useState('');
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     if (!booking && reference) {
-      fetch(`/api/bookings/verify?reference=${encodeURIComponent(reference)}`)
+      fetch(`/api/bookings/verify?reference=${encodeURIComponent(reference)}`, {
+        credentials: 'same-origin',
+      })
         .then((res) => res.json())
         .then((data) => {
           if (data.success && data.booking) {
             setBooking(data.booking);
+            setGuestVerified(data.guestVerified !== false && data.booking.guestVerified !== false);
           }
         })
         .catch(() => {})
         .finally(() => setIsLoading(false));
     }
   }, [booking, reference]);
+
+  const handleVerifyContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyContact.trim()) return;
+    setVerifyLoading(true);
+    setVerifyError(null);
+    try {
+      const res = await fetch(
+        `/api/bookings/verify?reference=${encodeURIComponent(reference)}&verifyContact=${encodeURIComponent(verifyContact.trim())}`,
+        { credentials: 'same-origin' }
+      );
+      const data = await res.json();
+      if (data.success && data.booking && data.guestVerified) {
+        setBooking(data.booking);
+        setGuestVerified(true);
+      } else {
+        setVerifyError('Phone number or email does not match this reservation.');
+      }
+    } catch {
+      setVerifyError('Unable to verify reservation right now.');
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
 
   // Modals state
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -55,6 +93,23 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
   const [newCheckOut, setNewCheckOut] = useState(booking?.check_out_date || '');
   const [rescheduleLoading, setRescheduleLoading] = useState(false);
   const [rescheduleError, setRescheduleError] = useState<string | null>(null);
+
+  const [payingBalance, setPayingBalance] = useState(false);
+  const [balancePayError, setBalancePayError] = useState<string | null>(null);
+  const [balancePaySuccess, setBalancePaySuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.Razorpay) return;
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    document.body.appendChild(script);
+    return () => {
+      if (document.body.contains(script)) {
+        document.body.removeChild(script);
+      }
+    };
+  }, []);
 
   if (isLoading) {
     return (
@@ -80,12 +135,15 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
     setCancelLoading(true);
     setCancelError(null);
     try {
+      const contactValue = verifyContact.trim();
       const res = await fetch('/api/bookings/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({
           bookingReference: booking.booking_reference,
           reason: cancelReason,
+          ...(contactValue.includes('@') ? { guestEmail: contactValue } : contactValue ? { guestPhone: contactValue } : {}),
         }),
       });
       const data = await res.json();
@@ -106,13 +164,16 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
     setRescheduleLoading(true);
     setRescheduleError(null);
     try {
+      const contactValue = verifyContact.trim();
       const res = await fetch('/api/bookings/reschedule', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({
           bookingReference: booking.booking_reference,
           newCheckInDate: newCheckIn,
           newCheckOutDate: newCheckOut,
+          ...(contactValue.includes('@') ? { guestEmail: contactValue } : contactValue ? { guestPhone: contactValue } : {}),
         }),
       });
       const data = await res.json();
@@ -132,6 +193,99 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
 
   const isCancelled = booking.status === 'cancelled';
   const isConfirmed = booking.status === 'confirmed';
+  const totalAmount = Number(booking.total_amount || 0);
+  const paidAmount = Number(booking.paid_amount || 0);
+  const remainingBalance = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
+
+  const handlePayRemainingBalance = async () => {
+    if (!booking || remainingBalance <= 0) return;
+    setPayingBalance(true);
+    setBalancePayError(null);
+    setBalancePaySuccess(null);
+
+    try {
+      const orderRes = await fetch('/api/razorpay/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookingReference: booking.booking_reference,
+          paymentPlan: 'balance',
+        }),
+      });
+      const orderData = await orderRes.json();
+      if (!orderRes.ok || !orderData.success || !orderData.orderId) {
+        throw new Error(orderData.error || 'Could not initiate balance payment.');
+      }
+      const activeKey = orderData.keyId || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || '';
+      if (!activeKey || typeof window.Razorpay !== 'function') {
+        throw new Error('Razorpay payment window is unavailable right now.');
+      }
+
+      const rzp = new window.Razorpay({
+        key: activeKey,
+        amount: orderData.amount,
+        currency: orderData.currency || 'INR',
+        name: 'SRI TAYI GRAND',
+        description: `Balance Payment • Booking #${booking.booking_reference}`,
+        order_id: orderData.orderId,
+        image: '/images/hotel/tayi-grand-logo.png',
+        prefill: {
+          name: booking.guest_name,
+          email: booking.guest_email,
+          contact: booking.guest_phone ? booking.guest_phone.replace(/\D/g, '').slice(-10) : undefined,
+        },
+        theme: { color: '#43001F' },
+        handler: async (resp: any) => {
+          try {
+            const verifyRes = await fetch('/api/bookings/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                bookingReference: booking.booking_reference,
+                razorpayOrderId: resp.razorpay_order_id || orderData.orderId,
+                razorpayPaymentId: resp.razorpay_payment_id,
+                razorpaySignature: resp.razorpay_signature,
+              }),
+            });
+            const verifyData = await verifyRes.json();
+            if (!verifyRes.ok || !verifyData.success) {
+              throw new Error(verifyData.error || 'Payment verification failed.');
+            }
+            if (verifyData.booking) {
+              setBooking(verifyData.booking);
+            } else {
+              setBooking((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      paid_amount: totalAmount,
+                      payment_status: 'successful',
+                      payment_method: 'online',
+                    }
+                  : prev
+              );
+            }
+            setBalancePaySuccess('Remaining balance settled cleanly!');
+          } catch (vErr: any) {
+            setBalancePayError(vErr?.message || 'Verification failed. Contact front desk.');
+          } finally {
+            setPayingBalance(false);
+          }
+        },
+        modal: {
+          ondismiss: () => setPayingBalance(false),
+        },
+      });
+      rzp.on('payment.failed', (resp: any) => {
+        setBalancePayError(resp.error?.description || 'Payment failed. Please try again.');
+        setPayingBalance(false);
+      });
+      rzp.open();
+    } catch (err: any) {
+      setBalancePayError(err?.message || 'Unable to start balance payment.');
+      setPayingBalance(false);
+    }
+  };
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F8F1E9]">
@@ -183,8 +337,39 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
               </div>
             </div>
 
-            {/* Stay Details */}
+              {/* Stay Details */}
             <div className="p-7 sm:p-9 space-y-6">
+              {!guestVerified && (
+                <form
+                  onSubmit={handleVerifyContact}
+                  className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#D8AD56]/50 space-y-2.5 print:hidden"
+                >
+                  <p className="text-xs font-medium text-[#241912]">
+                    Verify your registered phone number or email to unlock full guest details and booking modifications:
+                  </p>
+                  {verifyError && (
+                    <p className="text-[11px] text-red-700 font-medium">{verifyError}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={verifyContact}
+                      onChange={(e) => setVerifyContact(e.target.value)}
+                      placeholder="10-digit mobile number or email"
+                      className="flex-1 px-3 py-2 rounded-xl border border-[#EFE3D6] bg-white text-xs text-[#241912]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={verifyLoading}
+                      className="px-4 py-2 rounded-xl bg-[#43001F] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {verifyLoading ? 'Verifying...' : 'Verify'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
               <div className="flex flex-wrap items-baseline justify-between gap-2 pb-5 border-b border-[#F8F1E9]">
                 <div>
                   <h2 className="font-serif text-xl font-medium text-[#241912]">
@@ -243,13 +428,60 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
                 <div className="flex justify-between">
                   <span>Payment Method</span>
                   <span className="text-[#241912] font-medium">
-                    {booking.payment_method === 'pay_at_hotel' ? 'Pay upon arrival' : 'Online Paid'}
+                    {booking.payment_status === 'partial'
+                      ? 'Partial Advance Paid (Online)'
+                      : booking.payment_method === 'pay_at_hotel'
+                      ? 'Pay upon arrival'
+                      : 'Online Paid'}
                   </span>
                 </div>
                 <div className="pt-3 border-t border-[#F8F1E9] flex justify-between text-base font-medium text-[#241912]">
                   <span>Total Amount</span>
-                  <span className="font-serif text-lg">₹{booking.total_amount.toLocaleString('en-IN')}</span>
+                  <span className="font-serif text-lg">₹{totalAmount.toLocaleString('en-IN')}</span>
                 </div>
+                {(paidAmount > 0 || remainingBalance > 0) && (
+                  <div className="p-3.5 rounded-2xl bg-[#FAF7F2] border border-[#EFE3D6] space-y-1.5">
+                    <div className="flex justify-between text-xs font-medium">
+                      <span className="text-[#786B61]">Advance Paid</span>
+                      <span className="text-emerald-700 font-bold">₹{paidAmount.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div className="flex justify-between text-xs font-medium">
+                      <span className="text-[#786B61]">Remaining Balance Due at Check-In</span>
+                      <span className={`font-bold ${remainingBalance > 0 ? 'text-amber-800' : 'text-emerald-700'}`}>
+                        {remainingBalance > 0 ? `₹${remainingBalance.toLocaleString('en-IN')}` : '₹0 (Settled)'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {balancePaySuccess && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+                    {balancePaySuccess}
+                  </div>
+                )}
+                {balancePayError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                    {balancePayError}
+                  </div>
+                )}
+
+                {!isCancelled && booking.status !== 'checked_out' && remainingBalance > 0 && (
+                  <div className="pt-1 print:hidden">
+                    <button
+                      type="button"
+                      onClick={handlePayRemainingBalance}
+                      disabled={payingBalance}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#20120B] hover:bg-[#382216] text-[#D8AD56] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>
+                        {payingBalance
+                          ? 'Opening Payment Gateway...'
+                          : `Pay Remaining Balance (₹${remainingBalance.toLocaleString('en-IN')}) Online`}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Action Buttons */}
@@ -387,6 +619,11 @@ export default function ConfirmationPage({ params }: ConfirmationPageProps) {
             <p className="text-xs text-[#786B61] leading-relaxed">
               Are you sure you want to cancel booking <strong>{booking.booking_reference}</strong>? 
               This action will immediately release your reserved room.
+              {paidAmount > 0 && remainingBalance > 0 && (
+                <span className="block mt-2 text-amber-800 font-medium">
+                  Advance paid so far: ₹{paidAmount.toLocaleString('en-IN')} (balance ₹{remainingBalance.toLocaleString('en-IN')} unpaid). Any eligible refund is based strictly on ₹{paidAmount.toLocaleString('en-IN')}.
+                </span>
+              )}
             </p>
 
             <form onSubmit={handleCancelBooking} className="space-y-4 text-xs">

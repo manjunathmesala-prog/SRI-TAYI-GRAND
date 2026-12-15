@@ -155,6 +155,7 @@ class RealtimeSingleton {
         'cash_shift_opened',
         'cash_shift_closed',
         'cash_transaction_created',
+        'cash_transaction_deleted',
         'maintenance_ticket_created',
         'maintenance_ticket_updated',
         'maintenance_ticket_deleted',
@@ -321,7 +322,7 @@ export const cashbookClient = {
     pendingCashStatusPromise = (async (): Promise<CashbookStatusSummary | null> => {
       try {
         const res = await fetch('/api/admin/cashbook', {
-          headers: getAdminHeaders({ 'x-staff-role': 'Super Admin' }),
+          headers: getAdminHeaders(),
         });
         const data = await res.json();
         if (data.success && typeof data.balance === 'number') {
@@ -405,6 +406,8 @@ export const adminOperations = {
     collectPayment?: boolean;
     paymentAmount?: number;
     paymentMethod?: string;
+    paymentReference?: string;
+    cardUid?: string;
   }) {
     adminOperations.invalidateFullState();
     const res = await fetch('/api/admin/operations', {
@@ -480,7 +483,8 @@ export const adminOperations = {
   },
 
   async assignRoom(params: {
-    roomId: string;
+    roomId?: string;
+    roomNumbers?: string[];
     bookingReference: string;
     guestName?: string;
     staffName?: string;
@@ -575,6 +579,7 @@ export const adminOperations = {
     guestName: string;
     amount: number;
     paymentMethod: string;
+    paymentReference?: string;
     pricingMode?: string;
     staffName?: string;
   }) {
@@ -641,14 +646,23 @@ export const adminOperations = {
   },
 
   async statutoryWalkIn(params: {
+    channelMode?: 'direct' | 'ota';
+    otaPlatform?: string;
+    otaPlatformName?: string;
+    otaVoucherId?: string;
+    otaExternalConfirmationNo?: string;
+    otaPaymentResponsibility?: 'prepaid_by_ota' | 'pay_at_hotel';
+    otaPaymentReference?: string;
+    otaTotalAmount?: number;
+    idempotencyKey?: string;
     guestName: string;
     guestPhone: string;
     guestEmail?: string;
     nationality?: string;
     cityOfOrigin?: string;
-    idProofType: string;
-    idProofNumber: string;
-    purposeOfVisit: string;
+    idProofType?: string;
+    idProofNumber?: string;
+    purposeOfVisit?: string;
     categoryId?: string;
     roomNumber?: string;
     rooms?: Array<{
@@ -671,6 +685,7 @@ export const adminOperations = {
     amountCollected?: number;
     paymentReference?: string;
     issueKeycard?: boolean;
+    instantCheckIn?: boolean;
     cardUid?: string;
     specialRequests?: string;
     staffName?: string;

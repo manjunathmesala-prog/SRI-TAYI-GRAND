@@ -137,7 +137,7 @@ export default function RoomInventoryPage() {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/60">
         <div>
@@ -166,13 +166,15 @@ export default function RoomInventoryPage() {
 
       {/* Filters Bar */}
       <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-4 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Filter className="w-4 h-4 text-[#786A5B]" />
-          <span className="text-xs font-semibold text-[#2A1D13]">
-            {isTelugu ? 'ఫిల్టర్:' : 'Filter:'}
-          </span>
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Filter className="w-4 h-4 text-[#786A5B]" />
+            <span className="text-xs font-semibold text-[#2A1D13]">
+              {isTelugu ? 'ఫిల్టర్:' : 'Filter:'}
+            </span>
+          </div>
 
-          <div className="w-44">
+          <div className="w-full xs:flex-1 sm:w-44 min-w-[140px]">
             <LuxurySelect
               size="sm"
               variant="admin"
@@ -187,7 +189,7 @@ export default function RoomInventoryPage() {
             />
           </div>
 
-          <div className="w-44">
+          <div className="w-full xs:flex-1 sm:w-44 min-w-[140px]">
             <LuxurySelect
               size="sm"
               variant="admin"
@@ -270,7 +272,7 @@ export default function RoomInventoryPage() {
                   setNewHkStatus(room.housekeeping_status);
                   setNotes(room.notes || '');
                 }}
-                className="w-full py-1.5 text-center text-xs font-semibold rounded-lg bg-[#FAF7F2] hover:bg-[#EFE3D6] text-[#382216] transition-colors cursor-pointer"
+                className="w-full py-2 min-h-[40px] text-center text-xs font-semibold rounded-lg bg-[#FAF7F2] hover:bg-[#EFE3D6] text-[#382216] transition-colors cursor-pointer"
               >
                 {t('rooms.editRoom', 'Update Status')}
               </button>
@@ -281,8 +283,8 @@ export default function RoomInventoryPage() {
 
       {/* Edit Status Modal */}
       {editingRoom && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-md w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase font-semibold text-[#D8AD56]">

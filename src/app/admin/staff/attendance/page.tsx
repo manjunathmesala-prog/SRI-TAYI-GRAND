@@ -294,7 +294,7 @@ export default function AdminStaffAttendancePage() {
   };
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-12">
       {/* Feedback Banner */}
       {feedback && (
         <div
@@ -332,7 +332,7 @@ export default function AdminStaffAttendancePage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={() => fetchAttendance()}
             disabled={loading}
@@ -358,7 +358,7 @@ export default function AdminStaffAttendancePage() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         <div className="bg-white rounded-2xl p-4 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)]">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-[#786A5B]">Total Staff</span>
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[#786A5B]">Active Staff</span>
             <Users className="w-4 h-4 text-[#8D672F]" />
           </div>
           <p className="text-2xl font-bold font-serif text-[#2A1D13]">{stats.totalStaff}</p>
@@ -400,7 +400,7 @@ export default function AdminStaffAttendancePage() {
       {/* Date Picker Bar & Filter Controls */}
       <div className="bg-white rounded-2xl p-3 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex flex-col md:flex-row items-center justify-between gap-3">
         {/* Date Navigator */}
-        <div className="flex items-center gap-2 w-full md:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <button
             onClick={() => handleDateChange(-1)}
             className="p-2 rounded-xl border border-[#E6D9C5] hover:bg-[#FAF8F5] text-[#786A5B] transition-colors"
@@ -436,7 +436,7 @@ export default function AdminStaffAttendancePage() {
         </div>
 
         {/* Shift Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto no-scrollbar">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 w-full md:w-auto">
           {[
             { id: 'all', label: 'All Shifts' },
             { id: 'morning', label: 'Morning' },
@@ -507,7 +507,7 @@ export default function AdminStaffAttendancePage() {
                   <tr key={item.id} className="hover:bg-[#FAF8F5]/60 transition-colors">
                     {/* Staff Member */}
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <div className="w-8 h-8 rounded-full bg-[#2A1D13] text-[#EAD8B8] flex items-center justify-center font-bold text-xs shrink-0 shadow-xs">
                           {item.staff_name.slice(0, 2).toUpperCase()}
                         </div>
@@ -550,10 +550,18 @@ export default function AdminStaffAttendancePage() {
 
                     {/* Work Hours */}
                     <td className="py-3 px-4 text-center whitespace-nowrap font-mono font-bold text-[#2A1D13]">
-                      {item.work_hours !== undefined ? (
+                      {item.clock_out && item.work_hours !== undefined ? (
                         `${item.work_hours} hrs`
-                      ) : isOnDuty ? (
-                        <span className="text-[#786A5B] font-normal text-[11px]">Calculating...</span>
+                      ) : isOnDuty && item.clock_in ? (
+                        <span className="text-emerald-700 font-semibold">
+                          {Math.max(
+                            0,
+                            Math.round(((Date.now() - new Date(item.clock_in).getTime()) / 3600000) * 100) / 100
+                          ).toFixed(2)}{' '}
+                          hrs <span className="text-[10px] font-normal text-[#786A5B]">(live)</span>
+                        </span>
+                      ) : item.work_hours !== undefined ? (
+                        `${item.work_hours} hrs`
                       ) : (
                         '—'
                       )}
@@ -625,8 +633,8 @@ export default function AdminStaffAttendancePage() {
       {/* MODAL: QUICK CLOCK-IN GENERAL STAFF */}
       {/* ========================================================================= */}
       {isClockInModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#E6D9C5] space-y-5">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-[#E6D9C5] space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#E6D9C5]/60 pb-3.5">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-[#2A1D13] text-[#EAD8B8] flex items-center justify-center shadow-xs">

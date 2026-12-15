@@ -3,14 +3,21 @@ import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
 import { ExpenseCategory, PaymentMethod } from '@/types';
 import { getISTTodayKey } from '@/lib/date-ist';
+import {
+  createExpenseWithCashbookSync,
+  deleteExpenseWithCascade,
+} from '@/lib/services/cashbook-expense-service';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk', 'Housekeeping']);
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized' },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     await repo.ensureExpensesLoaded();
@@ -35,9 +42,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk', 'Housekeeping']);
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     const body = await req.json().catch(() => null);
@@ -60,28 +70,37 @@ export async function POST(req: NextRequest) {
     }
 
     const recordedBy = auth.session?.name || 'Staff Member';
+    const effectiveDate = expense_date || getISTTodayKey();
+    const todayIST = getISTTodayKey();
+    const paymentMethod = (payment_method as PaymentMethod) || 'cash';
+    const shouldDeductFromCashDrawer =
+      paymentMethod === 'cash'
+        ? typeof body.deductFromCashDrawer === 'boolean'
+          ? body.deductFromCashDrawer
+          : effectiveDate === todayIST
+        : false;
 
-    await Promise.all([repo.ensureExpensesLoaded(), repo.ensureCashbookLoaded()]);
-
-    const newExpense = await repo.createExpense(
-      {
-        category: category as ExpenseCategory,
-        title: String(title).trim(),
-        description: description ? String(description).trim() : undefined,
-        amount: Number(amount),
-        payment_method: (payment_method as PaymentMethod) || 'cash',
-        recorded_by: recordedBy,
-        expense_date: expense_date || getISTTodayKey(),
-        receipt_ref: receipt_ref ? String(receipt_ref).trim() : undefined,
-        status: 'approved',
-      },
-      recordedBy
-    );
+    const newExpense = await createExpenseWithCashbookSync({
+      category: category as ExpenseCategory,
+      title: String(title).trim(),
+      description: description ? String(description).trim() : undefined,
+      amount: Number(amount),
+      payment_method: paymentMethod,
+      recorded_by: recordedBy,
+      expense_date: effectiveDate,
+      receipt_ref: receipt_ref ? String(receipt_ref).trim() : undefined,
+      status: 'approved',
+      deductFromCashDrawer: shouldDeductFromCashDrawer,
+      actor: recordedBy,
+    });
 
     return NextResponse.json({
       success: true,
-      message: `Expense '${newExpense.title}' for ₹${newExpense.amount} recorded.`,
+      message: newExpense.linked_cash_tx_id
+        ? `Expense '${newExpense.title}' for ₹${newExpense.amount} recorded & synced to Cashbook.`
+        : `Expense '${newExpense.title}' for ₹${newExpense.amount} recorded.`,
       expense: newExpense,
+      deductedFromCashDrawer: Boolean(newExpense.linked_cash_tx_id),
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
@@ -107,15 +126,17 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Missing expense id' }, { status: 400 });
     }
 
-    await repo.ensureExpensesLoaded();
-    const deleted = repo.deleteExpense(id, auth.session?.name || 'Accounts Staff');
-    if (!deleted) {
-      return NextResponse.json({ success: false, error: 'Expense record not found' }, { status: 404 });
+    const delRes = await deleteExpenseWithCascade(id, auth.session?.name || 'Accounts Staff');
+    if (!delRes.ok) {
+      return NextResponse.json({ success: false, error: delRes.error }, { status: delRes.status });
     }
 
     return NextResponse.json({
       success: true,
-      message: 'Expense record successfully removed from financial ledger.',
+      linkedDeletedId: delRes.linkedDeletedId,
+      message: delRes.linkedDeletedId
+        ? 'Expense record and linked Cashbook payout successfully removed.'
+        : 'Expense record successfully removed from financial ledger.',
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });

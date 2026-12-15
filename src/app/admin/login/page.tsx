@@ -85,20 +85,19 @@ function AdminLoginContent() {
   const [activePreset, setActivePreset] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
-  // Fast auto-redirect if staff already has an active, valid session
+  // Fast auto-redirect if staff already has an active, valid httpOnly session cookie
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const existingToken = authStorage.getToken();
-      if (existingToken) {
-        fetch('/api/admin/auth')
-          .then((r) => r.json())
-          .then((d) => {
-            if (d.success && d.session) {
-              window.location.href = redirectPath;
-            }
-          })
-          .catch(() => {});
-      }
+    if (typeof window !== 'undefined' && authStorage.getRole()) {
+      fetch('/api/admin/auth', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.success && d.session) {
+            window.location.href = redirectPath;
+          } else {
+            authStorage.clearSession();
+          }
+        })
+        .catch(() => {});
     }
   }, [redirectPath]);
 
@@ -123,7 +122,7 @@ function AdminLoginContent() {
       const res = await fetch('/api/admin/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: staffEmail, password: staffPass }),
+        body: JSON.stringify({ email: staffEmail, password: staffPass, rememberMe }),
       });
 
       const data = await res.json();
@@ -131,14 +130,13 @@ function AdminLoginContent() {
         throw new Error(data.error || t('auth.invalidCredentials', 'Authentication failed. Please check credentials.'));
       }
 
-      // Persist authenticated session claims using sessionStorage (with optional rememberMe)
+      // Persist non-secret UI display metadata only (actual token stays in httpOnly cookie)
       if (data.session) {
         authStorage.setSession(
           {
-            token: data.session.token,
             role: data.session.role,
             name: data.session.name,
-            email: staffEmail,
+            email: data.session.email || staffEmail,
           },
           rememberMe
         );

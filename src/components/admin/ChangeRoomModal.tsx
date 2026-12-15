@@ -271,8 +271,8 @@ export function ChangeRoomModal({
   const pastTransfers: RoomTransferRecord[] = booking.room_transfers || [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-[#FCFAF7] border border-[#D8AD56]/40 rounded-2xl shadow-2xl overflow-hidden my-auto">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+      <div className="relative w-full max-w-2xl bg-[#FCFAF7] border border-[#D8AD56]/40 rounded-2xl shadow-2xl max-h-[90dvh] overflow-y-auto my-auto">
         {/* Header */}
         <div className="bg-gradient-to-r from-[#382216] via-[#2A180F] to-[#1E110A] text-[#EFE3D6] p-5 sm:p-6 border-b border-[#D8AD56]/40">
           <div className="flex items-start justify-between">
@@ -437,7 +437,7 @@ export function ChangeRoomModal({
             </div>
 
             {/* Keycard Invalidation Notice */}
-            <div className="pt-2 border-t border-[#EFE3D6] flex items-center justify-between text-xs text-[#786B61]">
+            <div className="pt-2 border-t border-[#EFE3D6] flex flex-wrap items-center justify-between gap-2 text-xs text-[#786B61]">
               <span className="flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-amber-700" />
                 <span>{isTelugu ? `పాత గది #${currentRoomNumber} కీకార్డు ఆటోమేటిక్‌గా రద్దు చేయబడుతుంది.` : `Old Room #${currentRoomNumber} keycard will be deactivated.`}</span>
@@ -482,7 +482,7 @@ export function ChangeRoomModal({
           )}
 
           {/* Action Footer */}
-          <div className="pt-2 flex items-center justify-end gap-3 border-t border-[#EFE3D6]">
+          <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 border-t border-[#EFE3D6]">
             <button
               type="button"
               onClick={onClose}

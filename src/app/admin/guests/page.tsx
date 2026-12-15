@@ -250,11 +250,11 @@ export default function GuestsAdminPage() {
   });
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
+    <div className="space-y-8 max-w-7xl mx-auto w-full min-w-0">
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
             toast.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : 'bg-rose-50 text-rose-900 border-rose-200'
@@ -304,10 +304,10 @@ export default function GuestsAdminPage() {
       </div>
 
       {/* Tier Filter Tabs */}
-      <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar w-fit border border-[#E6D9C5]/60">
+      <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar max-w-full w-full sm:w-fit border border-[#E6D9C5]/60">
         <button
           onClick={() => setTierFilter('all')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+          className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
             tierFilter === 'all'
               ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
               : 'text-[#786A5B] hover:text-[#2A1D13]'
@@ -357,7 +357,7 @@ export default function GuestsAdminPage() {
         </button>
         <button
           onClick={() => setTierFilter('blacklisted')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+          className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
             tierFilter === 'blacklisted'
               ? 'bg-rose-700 text-white shadow-xs'
               : 'text-rose-700 hover:bg-rose-50'
@@ -367,9 +367,112 @@ export default function GuestsAdminPage() {
         </button>
       </div>
 
-      {/* Guest Directory Table */}
+      {/* Guest Directory: Mobile Cards (< md) & Desktop Table (>= md) */}
       <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="block md:hidden divide-y divide-[#EFE3D6]">
+          {filteredGuests.length === 0 ? (
+            <div className="py-12 px-4 text-center text-xs text-[#786B61]">
+              {searchQuery || tierFilter !== 'all' ? 'No guests matching filters' : 'No guest profiles recorded'}
+            </div>
+          ) : (
+            filteredGuests.map((g) => {
+              const cleanPhone = g.phone.replace(/[^0-9]/g, '');
+              const waMessage = `Namaste ${g.full_name}, greetings from Sri Tayi Grand, Kadiri! How may we assist your upcoming visit?`;
+
+              return (
+                <div
+                  key={g.id}
+                  className={`p-4 space-y-3 text-xs ${g.is_blacklisted ? 'bg-rose-50/40' : ''}`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                          g.vip_tier === 'vip_platinum'
+                            ? 'bg-gradient-to-tr from-purple-700 to-amber-500 text-white'
+                            : g.vip_tier === 'gold'
+                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                            : 'bg-[#FAF7F2] border border-[#EFE3D6] text-[#D8AD56]'
+                        }`}
+                      >
+                        {g.full_name.charAt(0)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm text-[#382216] truncate">{g.full_name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          {renderVIPBadge(g.vip_tier)}
+                          {g.is_blacklisted && (
+                            <span className="text-[9px] px-1.5 py-0.5 bg-red-600 text-white rounded font-bold uppercase">
+                              Blacklisted
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="font-bold text-sm text-[#241912]">
+                        ₹ {(g.total_spend || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E8F5E9] text-[#2E7D32] inline-flex items-center gap-0.5">
+                        {g.total_stays} {g.total_stays === 1 ? 'Stay' : 'Stays'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FAF7F2] px-3 py-2 rounded-xl border border-[#EFE3D6]">
+                    <div className="min-w-0">
+                      <span className="font-mono font-medium text-[#241912] block">{g.phone}</span>
+                      <span className="text-[10px] text-[#786B61]">
+                        {g.city ? `${g.city}, ${g.state || ''}` : 'India'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <a
+                        href={`tel:${cleanPhone}`}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-stone-100 text-stone-700"
+                        title="Direct Phone Call"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-[#382216]" />
+                      </a>
+                      <a
+                        href={`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(waMessage)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-emerald-100 text-emerald-800"
+                        title="Chat on WhatsApp"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 text-emerald-700" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleOpenEditModal(g)}
+                      className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-[#382216] text-xs font-bold border border-stone-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-[#D8AD56]" />
+                      <span>Edit Profile</span>
+                    </button>
+                    <button
+                      onClick={() => handleOpenBlacklistModal(g)}
+                      className={`flex-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                        g.is_blacklisted
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      {g.is_blacklisted ? 'Reinstate' : 'Blacklist'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto touch-scroll">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#FAF8F5] text-[#786A5B] font-semibold text-[11px] border-b border-[#E6D9C5]/80">
               <tr>
@@ -585,8 +688,8 @@ export default function GuestsAdminPage() {
 
       {/* MODAL: EDIT GUEST PROFILE */}
       {editModalGuest && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-lg w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <Edit3 className="w-5 h-5 text-[#D8AD56]" />
@@ -603,7 +706,7 @@ export default function GuestsAdminPage() {
             </div>
 
             <form onSubmit={handleSaveProfile} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
                     Phone (WhatsApp) *
@@ -630,7 +733,7 @@ export default function GuestsAdminPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
                     City
@@ -786,8 +889,8 @@ export default function GuestsAdminPage() {
 
       {/* MODAL: TOGGLE BLACKLIST */}
       {blacklistModalGuest && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-rose-300 p-6 max-w-md w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-rose-300 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2 text-rose-700">
                 <AlertTriangle className="w-5 h-5" />

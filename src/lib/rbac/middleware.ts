@@ -46,16 +46,8 @@ export function getAuthenticatedSession(req: Request): AuthSession | null {
 
   if (!token) {
     const cookieHeader = req.headers.get('cookie') || '';
-    const match = cookieHeader.match(/stg_session=([^;]+)/);
+    const match = cookieHeader.match(/(?:^|;\s*)stg_session=([^;]+)/);
     if (match) token = match[1];
-  }
-
-  if (!token) {
-    try {
-      const url = new URL(req.url);
-      const queryToken = url.searchParams.get('token');
-      if (queryToken) token = queryToken;
-    } catch {}
   }
 
   return verifySessionToken(token);

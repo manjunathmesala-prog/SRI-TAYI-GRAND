@@ -43,7 +43,7 @@ export class EmailDeliveryService {
       port,
       secure,
       auth: { user, pass },
-      tls: { rejectUnauthorized: false },
+      tls: { rejectUnauthorized: true },
     });
 
     return this.smtpTransporter;

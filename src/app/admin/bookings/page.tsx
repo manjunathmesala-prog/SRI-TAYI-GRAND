@@ -47,14 +47,14 @@ import {
 } from 'lucide-react';
 import TayiBrandIcon from '@/components/anantha/TayiBrandIcon';
 const LotusBrandIcon = TayiBrandIcon;
-import LuxurySelect from '@/components/anantha/LuxurySelect';
-import { RecordOtaBookingModal } from '@/components/admin/RecordOtaBookingModal';
+import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { ChangeRoomModal } from '@/components/admin/ChangeRoomModal';
 import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
 import { GuestFolioModal } from '@/components/admin/GuestFolioModal';
 import { PrintGstInvoiceModal } from '@/components/admin/PrintGstInvoiceModal';
 import { RfidHistoryTable } from '@/components/admin/RfidHistoryTable';
-import { issuePhysicalKeycard, checkoutPhysicalCard, playChimeSound } from '@/lib/rfid/bridge-client';
+import { CheckInModal } from '@/components/admin/CheckInModal';
+import { CheckOutModal } from '@/components/admin/CheckOutModal';
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
 import { Booking, BookingStatus, PhysicalRoom, RoomCategory, FolioCharge } from '@/types';
 import { toast } from '@/components/ui/Toast';
@@ -134,7 +134,6 @@ export default function BookingsAdminPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
-  const [showOtaModal, setShowOtaModal] = useState(false);
 
   // Full Folio / Details inspection modal
   const [selectedRes, setSelectedRes] = useState<Booking | null>(null);
@@ -158,6 +157,8 @@ export default function BookingsAdminPage() {
   // Add / Assign Room modal
   const [assignRoomTarget, setAssignRoomTarget] = useState<Booking | null>(null);
   const [selectedAssignRoomId, setSelectedAssignRoomId] = useState('');
+  const [selectedAssignRoomIds, setSelectedAssignRoomIds] = useState<string[]>([]);
+  const [activeCashShiftOpen, setActiveCashShiftOpen] = useState<boolean | null>(null);
 
   // Add Extra Room modal
   const [addExtraRoomTarget, setAddExtraRoomTarget] = useState<Booking | null>(null);
@@ -177,26 +178,9 @@ export default function BookingsAdminPage() {
   const [printInvoiceBooking, setPrintInvoiceBooking] = useState<Booking | null>(null);
   const [printInvoiceCharges, setPrintInvoiceCharges] = useState<FolioCharge[]>([]);
 
-  // Quick Check-In modal
+  // Check-In & Check-Out modal targets
   const [checkInTarget, setCheckInTarget] = useState<Booking | null>(null);
-  const [selectedRoomNumber, setSelectedRoomNumber] = useState('');
-  const [checkInSelectedRooms, setCheckInSelectedRooms] = useState<string[]>([]);
-  const [issueRfidCard, setIssueRfidCard] = useState(true);
-  const [checkInIdType, setCheckInIdType] = useState('aadhaar');
-  const [checkInIdNumber, setCheckInIdNumber] = useState('');
-
-  // Quick Check-Out & Folio Settlement modal
   const [checkOutTarget, setCheckOutTarget] = useState<Booking | null>(null);
-  const [checkOutSelectedRooms, setCheckOutSelectedRooms] = useState<string[]>([]);
-  const [settlementMethod, setSettlementMethod] = useState<'cash' | 'card' | 'upi'>('cash');
-  const [settlementAmount, setSettlementAmount] = useState<string>('0');
-  const [settlementRef, setSettlementRef] = useState('');
-
-  // Add Incidental Charge modal
-  const [chargeTarget, setChargeTarget] = useState<Booking | null>(null);
-  const [chargeCategory, setChargeCategory] = useState<'room' | 'dining' | 'laundry' | 'beverage' | 'service' | 'misc'>('dining');
-  const [chargeDescription, setChargeDescription] = useState('');
-  const [chargeAmount, setChargeAmount] = useState('');
 
   // Extend Stay modal
   const [extendStayBooking, setExtendStayBooking] = useState<Booking | null>(null);
@@ -215,6 +199,9 @@ export default function BookingsAdminPage() {
         setBookings(data.bookings || []);
         setPhysicalRooms(data.rooms || []);
         setCategories(data.categories || []);
+        if (data.cashBalance !== undefined) {
+          setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
+        }
       }
     } catch (err: any) {
       console.error('Failed to load reservations:', err);
@@ -256,7 +243,6 @@ export default function BookingsAdminPage() {
         setCheckOutTarget(null);
         setAssignRoomTarget(null);
         setCancelCheckoutTarget(null);
-        setChargeTarget(null);
         setSelectedRes(null);
         setActionMenuBooking(null);
         setEditOtaTarget(null);
@@ -265,7 +251,6 @@ export default function BookingsAdminPage() {
         setPrintInvoiceBooking(null);
         setExtendStayBooking(null);
         setGeneratedPaymentLink(null);
-        setShowOtaModal(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -462,50 +447,24 @@ export default function BookingsAdminPage() {
     );
   };
 
-  const openCheckInModal = (r: Booking) => {
-    setCheckInTarget(r);
-    const allRooms =
-      r.assigned_room_numbers && r.assigned_room_numbers.length > 0
-        ? r.assigned_room_numbers
-        : r.assigned_room_number
-        ? [r.assigned_room_number]
-        : [];
-    const pendingRooms: string[] =
-      r.booking_rooms && r.booking_rooms.length > 0
-        ? (r.booking_rooms
-            .filter((bm) => bm.status !== 'checked_in' && bm.status !== 'checked_out')
-            .map((bm) => bm.room_number || '')
-            .filter(Boolean) as string[])
-        : allRooms;
-    setCheckInSelectedRooms(pendingRooms.length > 0 ? pendingRooms : allRooms);
-    setSelectedRoomNumber(pendingRooms[0] || allRooms[0] || '');
-    setCheckInIdType(r.id_proof_type || 'aadhaar');
-    setCheckInIdNumber(r.id_proof_number || '');
-  };
-
-  const openCheckOutModal = (r: Booking, balance: number) => {
-    setCheckOutTarget(r);
-    setSettlementAmount(balance.toString());
-    const activeRooms: string[] =
-      r.booking_rooms && r.booking_rooms.length > 0
-        ? (r.booking_rooms
-            .filter((bm) => bm.status !== 'checked_out')
-            .map((bm) => bm.room_number || '')
-            .filter(Boolean) as string[])
-        : r.assigned_room_numbers && r.assigned_room_numbers.length > 0
-        ? r.assigned_room_numbers
-        : r.assigned_room_number
-        ? [r.assigned_room_number]
-        : [];
-    setCheckOutSelectedRooms(activeRooms);
-  };
+  useEffect(() => {
+    if (!assignRoomTarget) {
+      setSelectedAssignRoomIds([]);
+      return;
+    }
+    const count = Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0);
+    const existing = assignRoomTarget.assigned_room_numbers || (assignRoomTarget.assigned_room_number ? [assignRoomTarget.assigned_room_number] : []);
+    setSelectedAssignRoomIds(
+      Array.from({ length: count }, (_, idx) => existing[idx] || '')
+    );
+  }, [assignRoomTarget]);
 
   const renderRowActions = (r: Booking, balance: number, layout: 'mobile' | 'desktop') => {
     const isCheckedIn = r.status === 'checked_in';
     const isConfirmed = r.status === 'confirmed';
     const isInHouse =
       isCheckedIn || r.status === 'partially_checked_in' || r.status === 'partially_checked_out';
-    const btnPad = layout === 'mobile' ? 'py-2 px-3 min-h-[40px] text-xs' : 'px-2.5 py-1.5 text-[11px]';
+    const btnPad = layout === 'mobile' ? 'py-2.5 px-3 min-h-[44px] text-xs' : 'px-2.5 py-1.5 text-[11px]';
 
     return (
       <div
@@ -517,7 +476,7 @@ export default function BookingsAdminPage() {
         {(isConfirmed || r.status === 'partially_checked_in') && (
           <button
             type="button"
-            onClick={() => openCheckInModal(r)}
+            onClick={() => setCheckInTarget(r)}
             className={`${layout === 'mobile' ? 'flex-1 justify-center' : ''} ${btnPad} rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center space-x-1 shadow-sm cursor-pointer`}
           >
             <LogIn className="w-3.5 h-3.5" />
@@ -539,7 +498,7 @@ export default function BookingsAdminPage() {
             </button>
             <button
               type="button"
-              onClick={() => openCheckOutModal(r, balance)}
+              onClick={() => setCheckOutTarget(r)}
               className={`${layout === 'mobile' ? 'flex-1 justify-center' : ''} ${btnPad} rounded-xl bg-[#21180F] hover:bg-black text-[#B18A4A] font-bold flex items-center space-x-1 shadow-sm cursor-pointer`}
             >
               <LogOut className="w-3.5 h-3.5 text-white" />
@@ -589,7 +548,7 @@ export default function BookingsAdminPage() {
         <button
           type="button"
           onClick={() => setActionMenuBooking(r)}
-          className={`${layout === 'mobile' ? 'py-2 px-3 min-h-[40px]' : 'px-2 py-1.5'} rounded-xl border border-[#E6D9C5] bg-[#FAF6EE] hover:bg-[#EFE3D6] text-[#33271D] text-xs font-semibold flex items-center space-x-1 cursor-pointer`}
+          className={`${layout === 'mobile' ? 'py-2.5 px-3 min-h-[44px]' : 'px-2 py-1.5'} rounded-xl border border-[#E6D9C5] bg-[#FAF6EE] hover:bg-[#EFE3D6] text-[#33271D] text-xs font-semibold flex items-center space-x-1 cursor-pointer`}
           title="All actions for this reservation"
         >
           <MoreVertical className="w-3.5 h-3.5 text-[#8D672F]" />
@@ -667,27 +626,49 @@ export default function BookingsAdminPage() {
     return displayName;
   };
 
-  // Action: Confirm Room Assignment
+  // Action: Confirm Room Assignment (single or multi-room advance allocation)
   const handleConfirmAssignRoom = async () => {
     if (!assignRoomTarget) return;
-    if (!selectedAssignRoomId) {
-      toast.warning('Please select a clean physical room to assign.');
+    const expectedCount = Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0);
+    const isMultiUnassigned = expectedCount > 1;
+    const roomsList = isMultiUnassigned
+      ? selectedAssignRoomIds.map((id) => id.trim()).filter(Boolean)
+      : selectedAssignRoomId
+      ? [selectedAssignRoomId.trim()]
+      : [];
+
+    if (isMultiUnassigned ? roomsList.length < expectedCount : roomsList.length === 0) {
+      toast.warning(
+        isMultiUnassigned
+          ? `Please select all ${expectedCount} clean physical room numbers.`
+          : 'Please select a clean physical room to assign.'
+      );
+      return;
+    }
+    if (new Set(roomsList).size !== roomsList.length) {
+      toast.warning('Duplicate room numbers selected. Each room in the reservation must be unique.');
       return;
     }
 
     setActionLoading(true);
     try {
       const res = await adminOperations.assignRoom({
-        roomId: selectedAssignRoomId,
+        roomId: roomsList[0],
+        roomNumbers: roomsList,
         bookingReference: assignRoomTarget.booking_reference,
         guestName: assignRoomTarget.guest_name,
         staffName: 'Front Desk Duty Officer',
       });
 
       if (res.success) {
-        toast.success(`Room #${selectedAssignRoomId} successfully assigned to ${assignRoomTarget.guest_name}.`);
+        toast.success(
+          roomsList.length > 1
+            ? `Rooms #${roomsList.join(', #')} assigned to ${assignRoomTarget.guest_name}.`
+            : `Room #${roomsList[0]} successfully assigned to ${assignRoomTarget.guest_name}.`
+        );
         setAssignRoomTarget(null);
         setSelectedAssignRoomId('');
+        setSelectedAssignRoomIds([]);
         await fetchBookings();
       } else {
         toast.error(res.error || 'Failed to assign room');
@@ -762,146 +743,6 @@ export default function BookingsAdminPage() {
     }
   };
 
-  // Action: Confirm Check-In
-  const handleConfirmCheckIn = async () => {
-    if (!checkInTarget) return;
-
-    const isMulti = Boolean(
-      (checkInTarget.assigned_room_numbers && checkInTarget.assigned_room_numbers.length > 1) ||
-      (checkInTarget.booking_rooms && checkInTarget.booking_rooms.length > 1)
-    );
-
-    const roomsToCheckIn = isMulti
-      ? checkInSelectedRooms.length > 0
-        ? checkInSelectedRooms
-        : (checkInTarget.assigned_room_numbers && checkInTarget.assigned_room_numbers.length > 0
-          ? checkInTarget.assigned_room_numbers
-          : (checkInTarget.booking_rooms?.map((bm) => bm.room_number).filter(Boolean) as string[]) || [])
-      : selectedRoomNumber
-      ? [selectedRoomNumber]
-      : checkInTarget.assigned_room_number
-      ? [checkInTarget.assigned_room_number]
-      : (checkInTarget.assigned_room_numbers && checkInTarget.assigned_room_numbers.length > 0)
-      ? [checkInTarget.assigned_room_numbers[0]]
-      : (checkInTarget.booking_rooms && checkInTarget.booking_rooms.length > 0 && checkInTarget.booking_rooms[0].room_number)
-      ? [checkInTarget.booking_rooms[0].room_number]
-      : [];
-
-    if (roomsToCheckIn.length === 0) {
-      toast.warning('Please select at least one physical room number to check in.');
-      return;
-    }
-
-    setActionLoading(true);
-    try {
-      const res = await adminOperations.checkIn({
-        bookingReference: checkInTarget.booking_reference,
-        roomNumber: roomsToCheckIn[0],
-        roomNumbers: roomsToCheckIn,
-        issueRfid: issueRfidCard,
-        idProofType: checkInIdType,
-        idProofNumber: checkInIdNumber.trim() || undefined,
-        staffName: 'Front Desk Duty Officer',
-      });
-
-      if (res.success) {
-        if (issueRfidCard) {
-          for (const rNum of roomsToCheckIn) {
-            try {
-              const hwRes = await issuePhysicalKeycard({
-                roomNumber: rNum,
-                guestName: checkInTarget.guest_name,
-                staffUser: 'Front Desk Duty Officer',
-                bookingRef: checkInTarget.booking_reference,
-              });
-              if (hwRes.success) {
-                playChimeSound(true);
-              }
-            } catch (hwErr) {
-              console.warn('[HARDWARE RFID NON-BLOCKING NOTICE]:', hwErr);
-            }
-          }
-        }
-
-        toast.success(
-          `Guest ${checkInTarget.guest_name} checked in to Room${
-            roomsToCheckIn.length > 1 ? `s #${roomsToCheckIn.join(', #')}` : ` #${roomsToCheckIn[0]}`
-          }.${issueRfidCard ? ' RFID Keycard(s) activated.' : ''}`
-        );
-        setCheckInTarget(null);
-        await fetchBookings();
-      } else {
-        toast.error(res.error || 'Check-in failed');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Network error while checking in guest');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Action: Confirm Check-Out & Settlement
-  const handleConfirmCheckOut = async () => {
-    if (!checkOutTarget) return;
-
-    const isMulti = Boolean(
-      (checkOutTarget.assigned_room_numbers && checkOutTarget.assigned_room_numbers.length > 1) ||
-      (checkOutTarget.booking_rooms && checkOutTarget.booking_rooms.length > 1)
-    );
-
-    const targetRooms = isMulti
-      ? checkOutSelectedRooms.length > 0
-        ? checkOutSelectedRooms
-        : (checkOutTarget.assigned_room_numbers && checkOutTarget.assigned_room_numbers.length > 0
-          ? checkOutTarget.assigned_room_numbers
-          : (checkOutTarget.booking_rooms?.map((bm) => bm.room_number).filter(Boolean) as string[]) || [])
-      : checkOutTarget.assigned_room_number
-      ? [checkOutTarget.assigned_room_number]
-      : (checkOutTarget.assigned_room_numbers && checkOutTarget.assigned_room_numbers.length > 0)
-      ? [checkOutTarget.assigned_room_numbers[0]]
-      : (checkOutTarget.booking_rooms && checkOutTarget.booking_rooms.length > 0 && checkOutTarget.booking_rooms[0].room_number)
-      ? [checkOutTarget.booking_rooms[0].room_number]
-      : checkOutTarget.room_number
-      ? [checkOutTarget.room_number]
-      : [];
-
-    if (targetRooms.length === 0) {
-      toast.warning('Please select at least one physical room number to check out.');
-      return;
-    }
-
-    setActionLoading(true);
-    try {
-      const res = await adminOperations.checkOut({
-        bookingReference: checkOutTarget.booking_reference,
-        roomNumbers: targetRooms,
-        settlementMethod,
-        additionalCharges: 0,
-        staffName: 'Front Desk Duty Officer',
-      });
-
-      if (res.success) {
-        for (const tr of targetRooms) {
-          checkoutPhysicalCard(tr, 'Front Desk Duty Officer').catch(() => {});
-        }
-
-        toast.success(
-          `Guest checked out. ${
-            targetRooms.length > 1 ? `Rooms #${targetRooms.join(', #')}` : `Room #${targetRooms[0] || 'Room'}`
-          } marked as Vacant Dirty for Housekeeping. Keycards deactivated.`
-        );
-        setCheckOutTarget(null);
-        await fetchBookings();
-      } else {
-        toast.error(res.error || 'Check-out failed');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Network error while checking out guest');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
   // Action: Remove specific room from multi-room booking
   const handleRemoveRoomFromBooking = async (roomNumber: string) => {
     if (!selectedRes) return;
@@ -934,38 +775,6 @@ export default function BookingsAdminPage() {
       }
     } catch (err: any) {
       toast.error(err.message || 'Error removing room from booking');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Action: Add Folio Charge
-  const handleAddFolioCharge = async () => {
-    if (!chargeTarget || !chargeDescription.trim() || !chargeAmount) {
-      toast.warning('Please enter charge description and amount.');
-      return;
-    }
-
-    setActionLoading(true);
-    try {
-      const res = await adminOperations.addFolioCharge(chargeTarget.booking_reference, {
-        category: (chargeCategory as any) || 'room_service',
-        description: chargeDescription.trim(),
-        amount: Number(chargeAmount),
-        posted_by: 'Front Desk Duty Officer',
-      });
-
-      if (res.success) {
-        toast.success('Folio incidentals charge added successfully.');
-        setChargeTarget(null);
-        setChargeDescription('');
-        setChargeAmount('');
-        await fetchBookings();
-      } else {
-        toast.error(res.error || 'Failed to post charge');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Network error while adding folio charge');
     } finally {
       setActionLoading(false);
     }
@@ -1147,17 +956,17 @@ export default function BookingsAdminPage() {
 
     setActionLoading(true);
     try {
-      const res = await fetch('/api/admin/payments', {
-        method: 'POST',
-        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          bookingReference: ref,
-          amount: totalAmount,
-          paymentMethod: 'cash',
-          notes: 'Marked paid by Front Desk Duty Officer',
-        }),
+      const targetBooking =
+        selectedRes?.booking_reference === ref
+          ? selectedRes
+          : bookings.find((b) => b.booking_reference === ref);
+      const data = await adminOperations.recordPayment({
+        bookingReference: ref,
+        guestName: targetBooking?.guest_name || 'Guest',
+        amount: totalAmount,
+        paymentMethod: 'cash',
+        staffName: 'Front Desk Duty Officer',
       });
-      const data = await res.json();
       if (data.success) {
         toast.success('Reservation marked as paid successfully.');
         setSelectedRes(null);
@@ -1173,7 +982,7 @@ export default function BookingsAdminPage() {
   };
 
   return (
-    <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto w-full">
+    <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto w-full min-w-0">
       {/* Header matching exact luxury design */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
         <div>
@@ -1200,16 +1009,16 @@ export default function BookingsAdminPage() {
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto">
-          <button
-            onClick={() => setShowOtaModal(true)}
+          <Link
+            href="/admin/walk-in?channel=ota"
             className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-xs font-semibold shadow-sm transition-all flex items-center space-x-1.5 min-h-[40px] cursor-pointer"
           >
             <Globe className="w-3.5 h-3.5 text-[#B18A4A]" />
             <span>{t('bookings.recordOta', '+ Record OTA Booking')}</span>
-          </button>
+          </Link>
 
           <Link
-            href="/admin/front-desk"
+            href="/admin/walk-in"
             className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-[#8D672F] hover:bg-[#6D4E21] text-white text-xs font-semibold shadow-sm transition-all flex items-center space-x-1.5 min-h-[40px] cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5 text-amber-300" />
@@ -1237,7 +1046,7 @@ export default function BookingsAdminPage() {
       {/* Filter & Search Bar */}
       <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-[#E6D9C5] shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
         {/* Source Tabs */}
-        <div className="flex items-center space-x-1 bg-[#F8F3E9] p-1 rounded-xl overflow-x-auto no-scrollbar touch-scroll shrink-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 bg-[#F8F3E9] p-1 rounded-xl w-full md:w-auto shrink-0">
           {[
             { id: 'all', label: 'All Sources', icon: null },
             { id: 'walk_in', label: 'Walk-In', icon: Zap },
@@ -1249,7 +1058,7 @@ export default function BookingsAdminPage() {
               <button
                 key={s.id}
                 onClick={() => setSourceFilter(s.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-0 sm:py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap flex-1 sm:flex-initial transition-all cursor-pointer ${
                   sourceFilter === s.id ? 'bg-[#8D672F] text-white shadow-sm' : 'text-[#786A5B] hover:text-[#33271D]'
                 }`}
               >
@@ -1427,7 +1236,9 @@ export default function BookingsAdminPage() {
                             <div className="font-bold text-[#33271D]">₹{r.total_amount.toLocaleString('en-IN')}</div>
                             <div className={`text-[10px] font-bold ${balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                               {balance > 0
-                                ? `Due: ₹${balance.toLocaleString('en-IN')}`
+                                ? r.paid_amount > 0
+                                  ? `Partial Paid (₹${r.paid_amount.toLocaleString('en-IN')}) · Due: ₹${balance.toLocaleString('en-IN')}`
+                                  : `Due: ₹${balance.toLocaleString('en-IN')}`
                                 : r.ota_payment_responsibility === 'prepaid_by_ota'
                                 ? 'Room Covered by OTA'
                                 : 'Fully Paid'}
@@ -1448,19 +1259,19 @@ export default function BookingsAdminPage() {
                   <p className="font-medium text-[#33271D]">No matching reservations found</p>
                   <div className="flex items-center justify-center gap-2 pt-1">
                     <Link
-                      href="/admin/front-desk"
+                      href="/admin/walk-in"
                       className="px-3.5 py-1.5 rounded-xl bg-[#8D672F] text-white text-xs font-semibold hover:bg-[#6D4E21] inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
                     >
                       <UserPlus className="w-3.5 h-3.5" />
                       <span>Create Walk-In</span>
                     </Link>
-                    <button
-                      onClick={() => setShowOtaModal(true)}
+                    <Link
+                      href="/admin/walk-in?channel=ota"
                       className="px-3.5 py-1.5 rounded-xl border border-[#8D672F] text-[#8D672F] text-xs font-semibold hover:bg-[#8D672F]/10 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Globe className="w-3.5 h-3.5" />
                       <span>Record OTA</span>
-                    </button>
+                    </Link>
                   </div>
                 </div>
               )}
@@ -1571,7 +1382,9 @@ export default function BookingsAdminPage() {
                             <div>₹{r.total_amount.toLocaleString('en-IN')}</div>
                             <div className={`text-[10px] font-bold ${balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                               {balance > 0
-                                ? `Due: ₹${balance.toLocaleString('en-IN')}`
+                                ? r.paid_amount > 0
+                                  ? `Partial (₹${r.paid_amount.toLocaleString('en-IN')}) · Due ₹${balance.toLocaleString('en-IN')}`
+                                  : `Due: ₹${balance.toLocaleString('en-IN')}`
                                 : r.ota_payment_responsibility === 'prepaid_by_ota'
                                 ? 'OTA Prepaid'
                                 : 'Fully Paid'}
@@ -1620,19 +1433,19 @@ export default function BookingsAdminPage() {
                         <p className="text-xs text-[#786A5B] mb-4">Clear filters or register a new guest directly at the front desk.</p>
                         <div className="flex items-center justify-center gap-3">
                           <Link
-                            href="/admin/front-desk"
+                            href="/admin/walk-in"
                             className="px-4 py-2 rounded-xl bg-[#8D672F] text-white text-xs font-semibold hover:bg-[#6D4E21] inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
                             <span>New Walk-In Guest</span>
                           </Link>
-                          <button
-                            onClick={() => setShowOtaModal(true)}
+                          <Link
+                            href="/admin/walk-in?channel=ota"
                             className="px-4 py-2 rounded-xl border border-[#8D672F] text-[#8D672F] text-xs font-semibold hover:bg-[#8D672F]/10 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <Globe className="w-3.5 h-3.5" />
                             <span>Record OTA Booking</span>
-                          </button>
+                          </Link>
                         </div>
                       </td>
                     </tr>
@@ -1644,409 +1457,41 @@ export default function BookingsAdminPage() {
         )}
       </div>
 
-      {/* --- MODAL 1: CHECK-IN GUEST WITH RFID KEYCARD ENCODING OPTION --- */}
-      {checkInTarget && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setCheckInTarget(null);
-          }}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3.5 sm:p-4"
-        >
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-[#E6D9C5] space-y-4 sm:space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
-              <div>
-                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">Front Desk Arrival</span>
-                <h3 className="text-lg font-serif text-[#33271D] font-bold">Check In: {checkInTarget.guest_name}</h3>
-              </div>
-              <button onClick={() => setCheckInTarget(null)} className="text-xs text-[#786A5B] hover:text-black cursor-pointer">&times;</button>
-            </div>
+      {/* --- SHARED CHECK-IN & CHECK-OUT MODALS --- */}
+      <CheckInModal
+        booking={checkInTarget}
+        rooms={physicalRooms}
+        allBookings={bookings}
+        activeCashShiftOpen={activeCashShiftOpen}
+        staffActorName="Front Desk Duty Officer"
+        showStatutoryDetails={false}
+        isTelugu={isTelugu}
+        onClose={() => setCheckInTarget(null)}
+        onSuccess={async ({ completedBooking, roomNumbers, rfidEncoded }) => {
+          toast.success(
+            `Guest ${completedBooking.guest_name} checked in to Room${
+              roomNumbers.length > 1 ? `s #${roomNumbers.join(', #')}` : ` #${roomNumbers[0]}`
+            }.${rfidEncoded ? ' RFID Keycard(s) activated.' : ''}`
+          );
+          setCheckInTarget(null);
+          await fetchBookings();
+        }}
+      />
 
-            <div className="space-y-4 text-xs">
-              <div className="p-3 rounded-2xl bg-[#F8F3E9]/50 border border-[#E6D9C5] space-y-1">
-                <div><b>Booking Reference:</b> {checkInTarget.booking_reference}</div>
-                <div><b>Category:</b> {checkInTarget.category_name}</div>
-                <div><b>Dates:</b> {checkInTarget.check_in_date} to {checkInTarget.check_out_date}</div>
-                {renderOtaPaymentBadges(checkInTarget)}
-              </div>
-
-              {checkInTarget.assigned_room_numbers && checkInTarget.assigned_room_numbers.length > 1 ? (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-[#33271D]">
-                      Select Rooms to Check In ({checkInTarget.assigned_room_numbers.length} Rooms Allocated) *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (checkInSelectedRooms.length === checkInTarget.assigned_room_numbers!.length) {
-                          setCheckInSelectedRooms([]);
-                        } else {
-                          setCheckInSelectedRooms([...checkInTarget.assigned_room_numbers!]);
-                        }
-                      }}
-                      className="text-[10px] text-[#8D672F] font-bold hover:underline cursor-pointer"
-                    >
-                      {checkInSelectedRooms.length === checkInTarget.assigned_room_numbers.length
-                        ? 'Deselect All'
-                        : 'Select All'}
-                    </button>
-                  </div>
-                  <div className="space-y-1.5 p-2 rounded-2xl bg-[#FAF7F2] border border-[#E6D9C5]">
-                    {checkInTarget.assigned_room_numbers.map((rNum) => {
-                      const roomDetail = checkInTarget.booking_rooms?.find((bm) => bm.room_number === rNum);
-                      const isAlreadyCheckedIn = roomDetail?.status === 'checked_in';
-                      const isChecked = checkInSelectedRooms.includes(rNum);
-                      return (
-                        <label
-                          key={rNum}
-                          className={`flex items-center justify-between p-2 rounded-xl border text-xs cursor-pointer transition-all ${
-                            isAlreadyCheckedIn
-                              ? 'bg-emerald-50/50 border-emerald-200 text-emerald-800 opacity-80'
-                              : isChecked
-                              ? 'bg-white border-[#8D672F] shadow-xs'
-                              : 'bg-white/60 border-[#E6D9C5] text-gray-600'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              disabled={isAlreadyCheckedIn}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setCheckInSelectedRooms((prev) => [...prev, rNum]);
-                                } else {
-                                  setCheckInSelectedRooms((prev) => prev.filter((r) => r !== rNum));
-                                }
-                              }}
-                              className="w-4 h-4 rounded text-[#8D672F] focus:ring-[#8D672F]"
-                            />
-                            <div>
-                              <span className="font-bold font-mono">Room #{rNum}</span>
-                              {roomDetail?.category_name && (
-                                <span className="text-[10px] text-[#786A5B] ml-2">({roomDetail.category_name})</span>
-                              )}
-                            </div>
-                          </div>
-                          {isAlreadyCheckedIn ? (
-                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                              Already In-House
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-semibold text-[#8D672F]">
-                              {isChecked ? 'Ready to Check In' : 'Pending'}
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-xs font-semibold text-[#33271D] mb-1.5">
-                    Allocate Physical Room Number *
-                  </label>
-                  <LuxurySelect<string>
-                    value={selectedRoomNumber}
-                    onChange={(val) => setSelectedRoomNumber(val)}
-                    placeholder="-- Choose Clean Physical Room --"
-                    options={(() => {
-                      const matched = physicalRooms.filter(
-                        (pr) =>
-                          !checkInTarget.category_id ||
-                          isCategoryMatch(pr.category_id, checkInTarget.category_id) ||
-                          pr.room_number === checkInTarget.assigned_room_number
-                      );
-                      const roomList = matched.length > 0 ? matched : physicalRooms;
-                      return [
-                        { value: '', label: '-- Choose Clean Physical Room --' },
-                        ...roomList.map((pr) => {
-                          const conflict = findConflictingRoomBooking(pr.room_number, checkInTarget, bookings);
-                          return {
-                            value: pr.room_number,
-                            label: `Room #${pr.room_number} (Floor ${pr.floor_number}) — ${
-                              conflict
-                                ? `Blocked (${conflict.booking_reference})`
-                                : pr.operational_status === 'available'
-                                ? 'Available Clean'
-                                : pr.operational_status
-                            }`,
-                          };
-                        }),
-                      ];
-                    })()}
-                    className="w-full"
-                  />
-                </div>
-              )}
-
-              {/* Guest Statutory Identity Proof */}
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#5C4A3A] mb-1">ID Proof Type</label>
-                  <select
-                    value={checkInIdType}
-                    onChange={(e) => setCheckInIdType(e.target.value)}
-                    className="w-full p-2 rounded-xl border border-[#D5C7B5] bg-white text-xs text-[#33271D]"
-                  >
-                    <option value="aadhaar">Aadhaar Card</option>
-                    <option value="passport">Passport</option>
-                    <option value="driving_license">Driving License</option>
-                    <option value="voter_id">Voter ID</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#5C4A3A] mb-1">ID Number</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 5678 1234 9012"
-                    value={checkInIdNumber}
-                    onChange={(e) => setCheckInIdNumber(e.target.value)}
-                    className="w-full p-2 rounded-xl border border-[#D5C7B5] bg-white text-xs font-mono text-[#33271D]"
-                  />
-                </div>
-              </div>
-
-              {/* RFID Keycard Checkbox */}
-              <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#FAF5EB] border border-[#E2D5BE] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={issueRfidCard}
-                  onChange={(e) => setIssueRfidCard(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 rounded text-[#8D672F] focus:ring-[#8D672F]"
-                />
-                <div>
-                  <div className="font-bold text-[#8a6a2a] flex items-center gap-1.5">
-                    <Key className="w-3.5 h-3.5 text-[#9b7a3e]" />
-                    <span>Encode & Activate RFID Room Keycard</span>
-                  </div>
-                  <div className="text-[10px] text-[#786A5B] mt-0.5">
-                    Registers physical keycard for door lock access during stay. Automatically deactivated on check-out.
-                  </div>
-                </div>
-              </label>
-
-              <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#E6D9C5]">
-                <button
-                  type="button"
-                  onClick={() => setCheckInTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E6D9C5] text-xs text-[#786A5B] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    actionLoading ||
-                    (checkInTarget.assigned_room_numbers && checkInTarget.assigned_room_numbers.length > 1
-                      ? checkInSelectedRooms.length === 0
-                      : !selectedRoomNumber)
-                  }
-                  onClick={handleConfirmCheckIn}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
-                >
-                  {actionLoading ? 'Checking In...' : 'Confirm Arrival & Check In'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* --- MODAL 2: CHECK-OUT GUEST & SETTLE FOLIO (AUTOMATIC KEYCARD DEACTIVATION) --- */}
-      {checkOutTarget && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setCheckOutTarget(null);
-          }}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3.5 sm:p-4"
-        >
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-[#E6D9C5] space-y-4 sm:space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
-              <div>
-                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">Front Desk Departure</span>
-                <h3 className="text-lg font-serif text-[#33271D] font-bold">
-                  Check Out: {checkOutTarget.assigned_room_numbers && checkOutTarget.assigned_room_numbers.length > 1
-                    ? `Rooms #${checkOutTarget.assigned_room_numbers.join(', #')} (${checkOutTarget.assigned_room_numbers.length} Rooms)`
-                    : `Room #${checkOutTarget.assigned_room_number || checkOutTarget.room_number || 'Room'}`}
-                </h3>
-              </div>
-              <button onClick={() => setCheckOutTarget(null)} className="text-xs text-[#786A5B] hover:text-black cursor-pointer">&times;</button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div className="p-3 rounded-2xl bg-[#F8F3E9]/50 border border-[#E6D9C5] space-y-1">
-                <div><b>Guest:</b> {checkOutTarget.guest_name}</div>
-                <div><b>Total Folio:</b> ₹{checkOutTarget.total_amount.toLocaleString('en-IN')}</div>
-                <div><b>Amount Paid / Covered:</b> ₹{checkOutTarget.paid_amount.toLocaleString('en-IN')}</div>
-                <div className="text-sm font-bold text-amber-800 pt-1 border-t border-[#E6D9C5]">
-                  Balance Due at Reception: ₹{Math.max(0, checkOutTarget.total_amount - checkOutTarget.paid_amount).toLocaleString('en-IN')}
-                </div>
-                {renderOtaPaymentBadges(checkOutTarget)}
-                {(checkOutTarget.ota_payment_responsibility === 'prepaid_by_ota') && (
-                  <div className="mt-1.5 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-semibold">
-                    Room tariff is PREPAID VIA OTA – DO NOT COLLECT AGAIN from guest. Collect only incidental extras if Balance Due &gt; ₹0.
-                  </div>
-                )}
-                {(checkOutTarget.ota_payment_responsibility === 'pay_at_hotel' || checkOutTarget.payment_status === 'pay_at_hotel') && (
-                  <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-semibold">
-                    PAY AT HOTEL – COLLECT FROM GUEST directly at front desk.
-                  </div>
-                )}
-              </div>
-
-              {/* Multi-Room Departure Selector */}
-              {checkOutTarget.assigned_room_numbers && checkOutTarget.assigned_room_numbers.length > 1 && (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-[#33271D]">
-                      Select Rooms Checking Out ({checkOutTarget.assigned_room_numbers.length} Rooms Allocated) *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const allActive: string[] = checkOutTarget.booking_rooms
-                          ? (checkOutTarget.booking_rooms.filter((bm) => bm.status !== 'checked_out').map((bm) => bm.room_number || '').filter(Boolean) as string[])
-                          : (checkOutTarget.assigned_room_numbers || []);
-                        if (checkOutSelectedRooms.length === allActive.length) {
-                          setCheckOutSelectedRooms([]);
-                        } else {
-                          setCheckOutSelectedRooms([...allActive]);
-                        }
-                      }}
-                      className="text-[10px] text-[#8D672F] font-bold hover:underline cursor-pointer"
-                    >
-                      {checkOutSelectedRooms.length === checkOutTarget.assigned_room_numbers.length ? 'Deselect All' : 'Select All'}
-                    </button>
-                  </div>
-                  <div className="space-y-1.5 p-2 rounded-2xl bg-[#FAF7F2] border border-[#E6D9C5]">
-                    {checkOutTarget.assigned_room_numbers.map((rNum) => {
-                      const roomDetail = checkOutTarget.booking_rooms?.find((bm) => bm.room_number === rNum);
-                      const isAlreadyCheckedOut = roomDetail?.status === 'checked_out';
-                      const isChecked = checkOutSelectedRooms.includes(rNum);
-                      return (
-                        <label
-                          key={rNum}
-                          className={`flex items-center justify-between p-2 rounded-xl border text-xs cursor-pointer transition-all ${
-                            isAlreadyCheckedOut
-                              ? 'bg-slate-50 border-slate-200 text-slate-500 opacity-70'
-                              : isChecked
-                              ? 'bg-white border-[#21180F] shadow-xs'
-                              : 'bg-white/60 border-[#E6D9C5] text-gray-600'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              disabled={isAlreadyCheckedOut}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setCheckOutSelectedRooms((prev) => [...prev, rNum]);
-                                } else {
-                                  setCheckOutSelectedRooms((prev) => prev.filter((r) => r !== rNum));
-                                }
-                              }}
-                              className="w-4 h-4 rounded text-[#21180F] focus:ring-[#21180F]"
-                            />
-                            <div>
-                              <span className="font-bold font-mono">Room #{rNum}</span>
-                              {roomDetail?.category_name && (
-                                <span className="text-[10px] text-[#786A5B] ml-2">({roomDetail.category_name})</span>
-                              )}
-                            </div>
-                          </div>
-                          {isAlreadyCheckedOut ? (
-                            <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                              Already Checked Out
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-semibold text-amber-800">
-                              {isChecked ? 'Will Check Out' : 'Remain In-House'}
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-[#33271D] mb-1">
-                  Settlement Collection Amount (₹)
-                </label>
-                <input
-                  type="number"
-                  value={settlementAmount}
-                  onChange={(e) => setSettlementAmount(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/30 text-xs font-mono font-bold text-[#33271D] outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: 'cash', label: 'Cash' },
-                  { id: 'card', label: 'POS Card' },
-                  { id: 'upi', label: 'UPI' },
-                ].map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setSettlementMethod(m.id as any)}
-                    className={`p-2 rounded-xl border text-xs font-semibold cursor-pointer ${
-                      settlementMethod === m.id ? 'bg-[#8D672F] text-white border-[#8D672F]' : 'border-[#E6D9C5] text-[#33271D]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#33271D] mb-1">
-                  Receipt / Transaction Ref (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={settlementRef}
-                  onChange={(e) => setSettlementRef(e.target.value)}
-                  placeholder="e.g. POS-1029 or Cash Counter"
-                  className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/30 text-xs text-[#33271D] outline-none"
-                />
-              </div>
-
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 leading-relaxed">
-                Checking out will release selected room(s), automatically mark as <b>Vacant Dirty</b> for Housekeeping, and <b>deactivate associated physical RFID keycards</b>.
-              </div>
-
-              <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#E6D9C5]">
-                <button
-                  type="button"
-                  onClick={() => setCheckOutTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E6D9C5] text-xs text-[#786A5B] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    actionLoading ||
-                    (checkOutTarget.assigned_room_numbers && checkOutTarget.assigned_room_numbers.length > 1
-                      ? checkOutSelectedRooms.length === 0
-                      : false)
-                  }
-                  onClick={handleConfirmCheckOut}
-                  className="px-5 py-2.5 rounded-xl bg-[#21180F] hover:bg-black text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
-                >
-                  {actionLoading ? 'Processing...' : 'Settle & Complete Check-Out'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <CheckOutModal
+        booking={checkOutTarget}
+        staffActorName="Front Desk Duty Officer"
+        onClose={() => setCheckOutTarget(null)}
+        onSuccess={async ({ roomNumbers }) => {
+          toast.success(
+            `Guest checked out. ${
+              roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+            } marked as Vacant Dirty for Housekeeping. Keycards deactivated.`
+          );
+          setCheckOutTarget(null);
+          await fetchBookings();
+        }}
+      />
 
       {/* --- MODAL 2A: ASSIGN / ADD PHYSICAL ROOM TO RESERVATION --- */}
       {assignRoomTarget && (
@@ -2085,45 +1530,101 @@ export default function BookingsAdminPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#33271D] mb-1.5">
-                  Select Clean Physical Room Number *
-                </label>
-                <LuxurySelect<string>
-                  value={selectedAssignRoomId}
-                  onChange={(val) => setSelectedAssignRoomId(val)}
-                  placeholder="-- Choose Physical Room --"
-                  options={[
-                    { value: '', label: '-- Choose Physical Room --' },
-                    ...physicalRooms
-                      .filter(
-                        (pr) =>
-                          isCategoryMatch(pr.category_id, assignRoomTarget.category_id) ||
-                          pr.room_number === assignRoomTarget.assigned_room_number ||
-                          pr.operational_status === 'available'
-                      )
-                      .map((pr) => {
-                        const exactCat = isCategoryMatch(pr.category_id, assignRoomTarget.category_id);
-                        const conflict = findConflictingRoomBooking(pr.room_number, assignRoomTarget, bookings);
-                        const isAvailable = pr.operational_status === 'available';
-                        const statusTag = conflict
-                          ? `Blocked (${conflict.booking_reference})`
-                          : isAvailable
-                          ? 'Clean & Ready'
-                          : pr.operational_status;
-                        const matchTag = exactCat ? 'Exact Category' : 'Upgrade/Cross-type';
-                        return {
-                          value: pr.room_number,
-                          label: `Room #${pr.room_number} (Floor ${pr.floor_number}) • ${matchTag} [${statusTag}]`,
-                        };
-                      }),
-                  ]}
-                  className="w-full"
-                />
-              </div>
+              {Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0) > 1 ? (
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-semibold text-[#33271D]">
+                    Select {Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0)} Clean Physical Rooms *
+                  </label>
+                  {Array.from({
+                    length: Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0),
+                  }).map((_, slotIdx) => {
+                    const slotCatId = assignRoomTarget.booking_rooms?.[slotIdx]?.category_id || assignRoomTarget.category_id;
+                    return (
+                      <div key={slotIdx} className="space-y-1">
+                        <span className="text-[10px] font-bold uppercase text-[#786A5B]">
+                          Room #{slotIdx + 1} ({assignRoomTarget.booking_rooms?.[slotIdx]?.category_name || assignRoomTarget.category_name})
+                        </span>
+                        <LuxurySelect<string>
+                          value={selectedAssignRoomIds[slotIdx] || ''}
+                          onChange={(val) => {
+                            setSelectedAssignRoomIds((prev) => {
+                              const next = [...prev];
+                              next[slotIdx] = val;
+                              return next;
+                            });
+                          }}
+                          placeholder="-- Choose Physical Room --"
+                          options={[
+                            { value: '', label: '-- Choose Physical Room --' },
+                            ...physicalRooms
+                              .filter(
+                                (pr) =>
+                                  isCategoryMatch(pr.category_id, slotCatId) ||
+                                  pr.operational_status === 'available'
+                              )
+                              .map((pr) => {
+                                const exactCat = isCategoryMatch(pr.category_id, slotCatId);
+                                const conflict = findConflictingRoomBooking(pr.room_number, assignRoomTarget, bookings);
+                                const isAvailable = pr.operational_status === 'available';
+                                const statusTag = conflict
+                                  ? `Blocked (${conflict.booking_reference})`
+                                  : isAvailable
+                                  ? 'Clean & Ready'
+                                  : pr.operational_status;
+                                const matchTag = exactCat ? 'Exact Category' : 'Upgrade/Cross-type';
+                                return {
+                                  value: pr.room_number,
+                                  label: `Room #${pr.room_number} (Floor ${pr.floor_number}) • ${matchTag} [${statusTag}]`,
+                                };
+                              }),
+                          ]}
+                          className="w-full"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-[#33271D] mb-1.5">
+                    Select Clean Physical Room Number *
+                  </label>
+                  <LuxurySelect<string>
+                    value={selectedAssignRoomId}
+                    onChange={(val) => setSelectedAssignRoomId(val)}
+                    placeholder="-- Choose Physical Room --"
+                    options={[
+                      { value: '', label: '-- Choose Physical Room --' },
+                      ...physicalRooms
+                        .filter(
+                          (pr) =>
+                            isCategoryMatch(pr.category_id, assignRoomTarget.category_id) ||
+                            pr.room_number === assignRoomTarget.assigned_room_number ||
+                            pr.operational_status === 'available'
+                        )
+                        .map((pr) => {
+                          const exactCat = isCategoryMatch(pr.category_id, assignRoomTarget.category_id);
+                          const conflict = findConflictingRoomBooking(pr.room_number, assignRoomTarget, bookings);
+                          const isAvailable = pr.operational_status === 'available';
+                          const statusTag = conflict
+                            ? `Blocked (${conflict.booking_reference})`
+                            : isAvailable
+                            ? 'Clean & Ready'
+                            : pr.operational_status;
+                          const matchTag = exactCat ? 'Exact Category' : 'Upgrade/Cross-type';
+                          return {
+                            value: pr.room_number,
+                            label: `Room #${pr.room_number} (Floor ${pr.floor_number}) • ${matchTag} [${statusTag}]`,
+                          };
+                        }),
+                    ]}
+                    className="w-full"
+                  />
+                </div>
+              )}
 
               <div className="p-3 bg-[#FAF5EB] border border-[#E2D5BE] rounded-xl text-[11px] text-[#786A5B] leading-relaxed">
-                Allocating a room locks this physical door key for the reservation. Once assigned, front desk staff can directly issue physical RFID keycards or check in the arrival.
+                Allocating room(s) locks the physical door keys for the reservation. Once assigned, front desk staff can directly issue physical RFID keycards or check in the arrival.
               </div>
 
               <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#E6D9C5]">
@@ -2136,12 +1637,19 @@ export default function BookingsAdminPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={actionLoading || !selectedAssignRoomId}
+                  disabled={
+                    actionLoading ||
+                    (Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0) > 1
+                      ? selectedAssignRoomIds.length < Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0) ||
+                        selectedAssignRoomIds.some((id) => !id) ||
+                        new Set(selectedAssignRoomIds).size !== selectedAssignRoomIds.length
+                      : !selectedAssignRoomId)
+                  }
                   onClick={handleConfirmAssignRoom}
                   className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider flex items-center space-x-1.5 shadow-sm cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{actionLoading ? 'Assigning...' : 'Assign Physical Room'}</span>
+                  <span>{actionLoading ? 'Assigning...' : 'Assign Physical Room(s)'}</span>
                 </button>
               </div>
             </div>
@@ -2409,88 +1917,6 @@ export default function BookingsAdminPage() {
         </div>
       )}
 
-      {/* --- MODAL 3: POST INCIDENTAL CHARGE --- */}
-      {chargeTarget && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setChargeTarget(null);
-          }}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3.5 sm:p-4"
-        >
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-[#E6D9C5] space-y-4 sm:space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
-              <div>
-                <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">In-House Room Service</span>
-                <h3 className="text-lg font-serif text-[#33271D] font-bold">
-                  Post Charge: Room #{chargeTarget.assigned_room_number || chargeTarget.room_number || 'Room'}
-                </h3>
-              </div>
-              <button onClick={() => setChargeTarget(null)} className="text-xs text-[#786A5B] hover:text-black cursor-pointer">&times;</button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="block text-xs font-semibold text-[#33271D] mb-1">Category</label>
-                <LuxurySelect<any>
-                  value={chargeCategory}
-                  onChange={(val) => setChargeCategory(val)}
-                  options={[
-                    { value: 'dining', label: 'In-Room Dining / Restaurant' },
-                    { value: 'laundry', label: 'Laundry / Dry Cleaning' },
-                    { value: 'beverage', label: 'Beverage / Minibar' },
-                    { value: 'service', label: 'Extra Bed / Amenities' },
-                    { value: 'misc', label: 'Miscellaneous' },
-                  ]}
-                  className="w-full"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#33271D] mb-1">Charge Description *</label>
-                <input
-                  type="text"
-                  value={chargeDescription}
-                  onChange={(e) => setChargeDescription(e.target.value)}
-                  placeholder="e.g. Andhra Thali lunch (2x)"
-                  className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/30 text-xs text-[#33271D] outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#33271D] mb-1">Amount (₹) *</label>
-                <input
-                  type="number"
-                  value={chargeAmount}
-                  onChange={(e) => setChargeAmount(e.target.value)}
-                  placeholder="500"
-                  className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/30 text-xs font-mono font-bold text-[#33271D] outline-none"
-                  required
-                />
-              </div>
-
-              <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#E6D9C5]">
-                <button
-                  type="button"
-                  onClick={() => setChargeTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E6D9C5] text-xs text-[#786A5B] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={actionLoading || !chargeDescription || !chargeAmount}
-                  onClick={handleAddFolioCharge}
-                  className="px-5 py-2.5 rounded-xl bg-[#8D672F] hover:bg-[#6D4E21] disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
-                >
-                  {actionLoading ? 'Posting...' : 'Post Charge to Folio'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* --- MODAL 4: FULL FOLIO INSPECTOR & RAZORPAY GATEWAY AUDIT --- */}
       {selectedRes && (
         <div
@@ -2563,7 +1989,7 @@ export default function BookingsAdminPage() {
                   {((selectedRes.booking_rooms && selectedRes.booking_rooms.length > 0) ||
                     (selectedRes.assigned_room_numbers && selectedRes.assigned_room_numbers.length > 0) ||
                     selectedRes.assigned_room_number) && (
-                    <div className="col-span-2 p-3 rounded-2xl bg-[#FAF6EE] border border-[#E6D9C5] space-y-2">
+                    <div className="col-span-1 sm:col-span-2 p-3 rounded-2xl bg-[#FAF6EE] border border-[#E6D9C5] space-y-2">
                       <div className="flex items-center justify-between text-xs font-bold text-[#33271D]">
                         <span className="flex items-center gap-1.5">
                           <BedDouble className="w-4 h-4 text-[#8D672F]" />
@@ -2855,7 +2281,7 @@ export default function BookingsAdminPage() {
 
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#E6D9C5]">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
                 {selectedRes.status === 'checked_in' && (
                   <button
                     type="button"
@@ -3043,19 +2469,6 @@ export default function BookingsAdminPage() {
         }}
       />
 
-      {/* --- MODAL 8: RECORD OTA BOOKING MODAL --- */}
-      <RecordOtaBookingModal
-        isOpen={showOtaModal}
-        onClose={() => setShowOtaModal(false)}
-        onSuccess={() => {
-          fetchBookings();
-        }}
-        onInspectExisting={(existing) => {
-          setShowOtaModal(false);
-          setSelectedRes(existing as Booking);
-        }}
-      />
-
       {/* --- MODAL 11: EDIT / MODIFY OTA STAY MODAL --- */}
       {editOtaTarget && (
         <div
@@ -3083,7 +2496,7 @@ export default function BookingsAdminPage() {
             </div>
 
             <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[#33271D] mb-1">Check-in Date</label>
                   <input
@@ -3203,9 +2616,9 @@ export default function BookingsAdminPage() {
           onClick={(e) => {
             if (e.target === e.currentTarget) setActionMenuBooking(null);
           }}
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto"
         >
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-[#E6D9C5] space-y-3">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-[#E6D9C5] space-y-3 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-start justify-between pb-3 border-b border-[#EFE3D6]">
               <div>
                 <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold block">

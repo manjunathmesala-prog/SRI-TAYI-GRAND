@@ -1,6 +1,6 @@
-/** Verify the existing HMAC session format in the Edge runtime. */
+/** Verify the HMAC session format in the Edge runtime (fail-closed if ADMIN_JWT_SECRET is missing). */
 export async function verifyEdgeSession(token: string): Promise<{ role: string } | null> {
-  const secret = process.env.ADMIN_JWT_SECRET || 'sri_tayi_grand_secure_default_hmac_jwt_secret_kadiri_2026_enterprise';
+  const secret = (process.env.ADMIN_JWT_SECRET || '').trim();
   if (secret.length < 32) return null;
   try {
     const raw = token.startsWith('Bearer ') ? token.slice(7) : token;

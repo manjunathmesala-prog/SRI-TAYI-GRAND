@@ -445,13 +445,64 @@ export class NightAuditService {
       return getISTDateString(dateVal) === normalizedBusinessDate;
     });
 
-    const approvedExpenses = dailyExpensesAll.filter((e) => e.status !== 'pending');
+    const approvedExpenses = dailyExpensesAll.filter(
+      (e) => e.status !== 'pending' && e.status !== 'rejected'
+    );
     const pendingExpensesTotal = dailyExpensesAll
       .filter((e) => e.status === 'pending')
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-    const expenseTotal = approvedExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-    const cashExpenses = approvedExpenses
+    const allExpenseIds = new Set(expenses.map((e) => e.id));
+    const allExpenseLinkedTxIds = new Set(
+      expenses.map((e) => e.linked_cash_tx_id).filter(Boolean) as string[]
+    );
+    const allCashTxIds = new Set(cashTransactions.map((tx) => tx.id));
+    const allCashTxLinkedExpIds = new Set(
+      cashTransactions.map((tx) => tx.linked_expense_id).filter(Boolean) as string[]
+    );
+    const allCashTxIdemKeys = new Set(
+      cashTransactions.map((tx) => tx.idempotency_key).filter(Boolean) as string[]
+    );
+
+    const dailyCashOutTxs = cashTransactions.filter(
+      (tx) =>
+        tx.type === 'cash_out' &&
+        getISTDateString(tx.performed_at || tx.created_at || '') === normalizedBusinessDate
+    );
+
+    const unlinkedOperatingCashOutTxs = dailyCashOutTxs.filter((tx) => {
+      const cat = String(tx.category || '');
+      const isOp =
+        cat === 'expense_payout' ||
+        cat === 'vendor_payout' ||
+        cat === 'petty_cash' ||
+        Boolean(tx.expense_category);
+      if (!isOp) return false;
+      const linkedExp =
+        tx.linked_expense_id ||
+        (tx.idempotency_key?.startsWith('exp-') ? tx.idempotency_key.slice(4) : undefined);
+      return !(
+        (linkedExp && allExpenseIds.has(linkedExp)) ||
+        allExpenseLinkedTxIds.has(tx.id)
+      );
+    });
+
+    const synthesizedCashExpenses = unlinkedOperatingCashOutTxs.map((tx) => ({
+      id: tx.id,
+      category: tx.expense_category || 'other',
+      title: tx.reason || `Cashbook ${tx.category}`,
+      amount: Number(tx.amount) || 0,
+      payment_method: 'cash' as const,
+      status: 'approved' as const,
+    }));
+
+    const combinedApprovedExpenses = [...approvedExpenses, ...synthesizedCashExpenses];
+
+    const expenseTotal = combinedApprovedExpenses.reduce(
+      (sum, e) => sum + (Number(e.amount) || 0),
+      0
+    );
+    const cashExpenses = combinedApprovedExpenses
       .filter((e) => e.payment_method === 'cash')
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const onlineExpenses = expenseTotal - cashExpenses;
@@ -468,13 +519,25 @@ export class NightAuditService {
     const dailyCashbookIn = cashTransactions
       .filter((tx) => tx.type === 'cash_in' && getISTDateString(tx.performed_at || tx.created_at || '') === normalizedBusinessDate)
       .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
-    const dailyCashbookOut = cashTransactions
-      .filter((tx) => tx.type === 'cash_out' && getISTDateString(tx.performed_at || tx.created_at || '') === normalizedBusinessDate)
-      .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const dailyCashbookOut = dailyCashOutTxs.reduce(
+      (sum, tx) => sum + (Number(tx.amount) || 0),
+      0
+    );
+
+    const unlinkedCashExpenses = approvedExpenses
+      .filter((e) => {
+        if (e.payment_method !== 'cash') return false;
+        const linked =
+          (e.linked_cash_tx_id && allCashTxIds.has(e.linked_cash_tx_id)) ||
+          allCashTxLinkedExpIds.has(e.id) ||
+          allCashTxIdemKeys.has(`exp-${e.id}`);
+        return !linked;
+      })
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
     const openingDrawerFloat = primaryShift ? Number(primaryShift.opening_float) || 0 : 0;
     const effectiveCashIn = Math.max(cashCollections, dailyCashbookIn);
-    const effectiveCashOut = Math.max(cashExpenses, dailyCashbookOut);
+    const effectiveCashOut = dailyCashbookOut + unlinkedCashExpenses;
     const expectedCashInDrawer = openingDrawerFloat + effectiveCashIn - effectiveCashOut;
 
     const existingClosing = dailyClosings.find((c) => getISTDateString(c.closing_date) === normalizedBusinessDate);
@@ -493,12 +556,12 @@ export class NightAuditService {
 
     // --- Section G: Expenses Breakdown ---
     const byCategory: Record<string, number> = {};
-    for (const exp of approvedExpenses) {
+    for (const exp of combinedApprovedExpenses) {
       const cat = exp.category || 'General Operations';
       byCategory[cat] = (byCategory[cat] || 0) + (Number(exp.amount) || 0);
     }
     const categoryBreakdown = Object.entries(byCategory).map(([category, amount]) => ({ category, amount }));
-    const itemizedExpenses = approvedExpenses.slice(0, 10).map((e) => ({
+    const itemizedExpenses = combinedApprovedExpenses.slice(0, 10).map((e) => ({
       description: e.title || e.category || 'Expense voucher',
       category: e.category,
       amount: Number(e.amount) || 0,

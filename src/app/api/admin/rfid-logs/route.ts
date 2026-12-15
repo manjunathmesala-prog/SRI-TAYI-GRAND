@@ -1,17 +1,40 @@
 import { NextResponse } from 'next/server';
+import crypto from 'crypto';
 import { repo } from '@/lib/db/repository';
 import { recordRfidTapAsync } from '@/lib/rfid/tap-logger';
+import { verifyStaffRole } from '@/lib/auth';
 
 // Sliding-window in-memory deduplication cache for bridge webhook calls (1500ms)
 const recentWebhookSignatures = new Map<string, number>();
 
+function isBridgeAuthenticated(req: Request): boolean {
+  const configured = (process.env.RFID_BRIDGE_SECRET || '').trim();
+  const provided = (
+    req.headers.get('x-bridge-secret') ||
+    req.headers.get('x-bridge-auth') ||
+    ''
+  ).trim();
+  if (!configured || !provided) return false;
+  const key = crypto.randomBytes(32);
+  const a = crypto.createHmac('sha256', key).update(configured, 'utf8').digest();
+  const b = crypto.createHmac('sha256', key).update(provided, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 /**
  * Sri Tayi Grand - RFID Hardware Bridge Tap & Audit Ingestion Webhook
  * Endpoint: POST /api/admin/rfid-logs
- * Receives every card tap, key issuance, and checkout event from SriTayiGrandKeycardBridge.exe or lock readers
  */
 export async function POST(req: Request) {
   try {
+    const staffAuth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!staffAuth.authorized && !isBridgeAuthenticated(req)) {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: Valid staff session or X-Bridge-Secret header required.' },
+        { status: staffAuth.session ? 403 : 401 }
+      );
+    }
+
     const data = await req.json();
 
     const {
@@ -165,6 +188,14 @@ export async function POST(req: Request) {
  */
 export async function GET(request: Request) {
   try {
+    const auth = verifyStaffRole(request, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized: Staff authentication required.' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search')?.toLowerCase().trim();
     const room = searchParams.get('room');

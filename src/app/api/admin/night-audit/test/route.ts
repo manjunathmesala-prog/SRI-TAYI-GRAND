@@ -17,12 +17,20 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const businessDate = getISTDateString(body.businessDate || new Date());
 
-    // Optional override recipients for instant one-off test
+    // Only Super Admin can specify arbitrary override recipient email/phone for test dispatches
     let overrideRecipients = undefined;
-    if (body.testEmail) {
-      overrideRecipients = [{ channel: 'email' as const, address: String(body.testEmail).trim(), name: 'Test Recipient' }];
-    } else if (body.testPhone) {
-      overrideRecipients = [{ channel: 'whatsapp' as const, address: String(body.testPhone).trim(), name: 'Test Recipient' }];
+    if (body.testEmail || body.testPhone) {
+      if (auth.session?.role !== 'Super Admin') {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Only Super Admin can override financial audit recipients.' },
+          { status: 403 }
+        );
+      }
+      if (body.testEmail) {
+        overrideRecipients = [{ channel: 'email' as const, address: String(body.testEmail).trim(), name: 'Test Recipient' }];
+      } else if (body.testPhone) {
+        overrideRecipients = [{ channel: 'whatsapp' as const, address: String(body.testPhone).trim(), name: 'Test Recipient' }];
+      }
     }
 
     const triggerName = auth.session?.name ? `${auth.session.name} (${auth.session.role})` : 'Authorized Staff (Manual Test)';

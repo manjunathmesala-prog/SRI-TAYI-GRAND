@@ -1,16 +1,45 @@
 'use client';
 
-import React from 'react';
-import { Booking } from '@/types';
+import React, { useEffect, useState } from 'react';
+import { Booking, PaymentRecord } from '@/types';
+import { getAdminHeaders } from '@/lib/auth-storage';
 import { Printer, X, ShieldCheck, CheckCircle2, BedDouble, Calendar, User, Phone, MapPin } from 'lucide-react';
 
 interface PrintGrcModalProps {
   isOpen: boolean;
   onClose: () => void;
   booking: Booking | null;
+  payments?: PaymentRecord[];
 }
 
-export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) {
+export function PrintGrcModal({ isOpen, onClose, booking, payments: propPayments }: PrintGrcModalProps) {
+  const [fetchedPayments, setFetchedPayments] = useState<PaymentRecord[]>([]);
+
+  useEffect(() => {
+    if (!isOpen || !booking?.booking_reference || propPayments) {
+      setFetchedPayments([]);
+      return;
+    }
+    let active = true;
+    fetch(`/api/admin/payments?bookingReference=${encodeURIComponent(booking.booking_reference)}`, {
+      headers: getAdminHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success && Array.isArray(data.payments)) {
+          setFetchedPayments(data.payments.filter((p: PaymentRecord) => p.status === 'successful'));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, booking?.booking_reference, propPayments]);
+
+  const itemizedPayments = (propPayments || fetchedPayments).filter(
+    (p) => p.status === 'successful' && Number(p.amount) > 0
+  );
+
   if (!isOpen || !booking) return null;
 
   const handlePrint = () => {
@@ -27,14 +56,14 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
   }).format(new Date());
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
       {/* Screen Container */}
-      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 max-w-3xl w-full shadow-2xl overflow-hidden my-auto print:m-0 print:p-0 print:border-none print:shadow-none print:max-w-none print:w-full">
+      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 max-w-3xl w-full shadow-2xl max-h-[90dvh] overflow-y-auto my-auto print:m-0 print:p-0 print:border-none print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:w-full">
         {/* Screen Action Bar (Hidden in Print) */}
-        <div className="flex items-center justify-between p-4 bg-[#241912] text-white border-b border-[#D8AD56]/30 print:hidden">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-[#D8AD56]" />
-            <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#241912] text-white border-b border-[#D8AD56]/30 sticky top-0 z-10 print:hidden">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-5 h-5 text-[#D8AD56] shrink-0" />
+            <div className="min-w-0">
               <h3 className="font-serif text-sm font-bold tracking-wide">
                 Guest Registration Card (GRC) • Statutory Form C
               </h3>
@@ -43,17 +72,18 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={handlePrint}
-              className="px-4 py-2 rounded-xl bg-[#D8AD56] hover:bg-[#b58e3e] text-[#241912] text-xs font-bold transition-all flex items-center gap-2 shadow-sm cursor-pointer"
+              className="px-4 py-2 min-h-[40px] rounded-xl bg-[#D8AD56] hover:bg-[#b58e3e] text-[#241912] text-xs font-bold transition-all flex items-center gap-2 shadow-sm cursor-pointer"
             >
               <Printer className="w-4 h-4" />
               <span>Print Registration Card</span>
             </button>
             <button
               onClick={onClose}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+              aria-label="Close GRC"
+              className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -61,10 +91,10 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
         </div>
 
         {/* Printable GRC Document Content */}
-        <div className="p-6 sm:p-8 bg-white text-[#241912] print:p-4 print:text-black">
+        <div className="p-4 sm:p-8 bg-white text-[#241912] print:p-4 print:text-black">
           {/* Hotel Letterhead */}
           <div className="border-b-2 border-[#241912] pb-4 mb-4">
-            <div className="flex items-start justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-[#8D672F] print:text-gray-700">
                   HOTEL MANAGEMENT & STATUTORY GUEST LOG
@@ -100,7 +130,9 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
               <span className="font-serif font-bold text-base text-[#241912]">
                 {booking.assigned_room_numbers && booking.assigned_room_numbers.length > 1
                   ? `Rooms #${booking.assigned_room_numbers.join(', #')} (${booking.assigned_room_numbers.length} Rooms)`
-                  : `Room #${booking.assigned_room_number || 'TBD'}`}
+                  : booking.assigned_room_number || booking.room_number
+                  ? `Room #${booking.assigned_room_number || booking.room_number}`
+                  : 'To Assign at Check-In'}
               </span>
             </div>
             <div>
@@ -122,8 +154,8 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
             <h4 className="text-[11px] uppercase font-black tracking-wider text-[#8D672F] mb-2 flex items-center gap-1.5 print:text-black">
               <span>1. Guest Particulars (Form C Compliance)</span>
             </h4>
-            <div className="border border-[#241912] rounded overflow-hidden text-xs">
-              <table className="w-full border-collapse">
+            <div className="border border-[#241912] rounded overflow-x-auto touch-scroll text-xs">
+              <table className="w-full min-w-[520px] border-collapse">
                 <tbody>
                   <tr className="border-b border-gray-300">
                     <td className="p-2 font-bold bg-[#FAF7F2] w-1/4 border-r border-gray-300 print:bg-gray-100">Full Name</td>
@@ -167,8 +199,8 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
             <h4 className="text-[11px] uppercase font-black tracking-wider text-[#8D672F] mb-2 flex items-center gap-1.5 print:text-black">
               <span>2. Tariff & Financial Settlement</span>
             </h4>
-            <div className="border border-[#241912] rounded overflow-hidden text-xs">
-              <table className="w-full border-collapse">
+            <div className="border border-[#241912] rounded overflow-x-auto touch-scroll text-xs">
+              <table className="w-full min-w-[520px] border-collapse">
                 <tbody>
                   <tr className="border-b border-gray-300">
                     <td className="p-2 font-bold bg-[#FAF7F2] w-1/4 border-r border-gray-300 print:bg-gray-100">Room Rent Subtotal</td>
@@ -176,14 +208,50 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
                     <td className="p-2 font-bold bg-[#FAF7F2] w-1/4 border-r border-gray-300 print:bg-gray-100">GST (5% CGST+SGST)</td>
                     <td className="p-2 font-mono w-1/4">₹ {booking.tax_amount.toLocaleString('en-IN')}</td>
                   </tr>
-                  <tr>
+                  <tr className="border-b border-gray-300">
                     <td className="p-2 font-bold bg-[#FAF7F2] border-r border-gray-300 print:bg-gray-100">Total Stay Tariff</td>
                     <td className="p-2 font-mono font-bold text-sm border-r border-gray-300">₹ {booking.total_amount.toLocaleString('en-IN')}</td>
-                    <td className="p-2 font-bold bg-[#FAF7F2] border-r border-gray-300 print:bg-gray-100">Advance Paid / Mode</td>
+                    <td className="p-2 font-bold bg-[#FAF7F2] border-r border-gray-300 print:bg-gray-100">Paid / Mode</td>
                     <td className="p-2 font-mono font-bold text-sm text-[#2E7D32]">
-                      ₹ {booking.paid_amount.toLocaleString('en-IN')} ({booking.payment_method || 'counter'})
+                      ₹ {(booking.paid_amount || 0).toLocaleString('en-IN')} (
+                      {booking.ota_payment_responsibility === 'prepaid_by_ota'
+                        ? 'OTA Prepaid'
+                        : booking.payment_method || 'counter'}
+                      )
                     </td>
                   </tr>
+                  <tr>
+                    <td className="p-2 font-bold bg-[#FAF7F2] border-r border-gray-300 print:bg-gray-100">Channel / Reference</td>
+                    <td className="p-2 border-r border-gray-300">
+                      {booking.ota_platform_name
+                        ? `${booking.ota_platform_name}${booking.ota_voucher_id ? ` (${booking.ota_voucher_id})` : ''}`
+                        : booking.booking_source || 'Direct Counter'}
+                    </td>
+                    <td className="p-2 font-bold bg-[#FAF7F2] border-r border-gray-300 print:bg-gray-100">Balance Due</td>
+                    <td className="p-2 font-mono font-bold text-sm text-[#241912]">
+                      {Math.max(0, (booking.total_amount || 0) - (booking.paid_amount || 0)) > 0
+                        ? `₹ ${Math.max(0, (booking.total_amount || 0) - (booking.paid_amount || 0)).toLocaleString('en-IN')} (Due at Desk)`
+                        : '₹ 0 (Settled)'}
+                    </td>
+                  </tr>
+                  {itemizedPayments.length > 0 && (
+                    <tr className="border-t border-gray-300">
+                      <td className="p-2 font-bold bg-[#FAF7F2] border-r border-gray-300 print:bg-gray-100">Payment History</td>
+                      <td colSpan={3} className="p-2 font-mono text-[11px] space-y-0.5">
+                        {itemizedPayments.map((pm, idx) => (
+                          <div key={pm.id || idx}>
+                            {new Date(pm.paid_at || pm.created_at).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                            })}{' '}
+                            &bull; {String(pm.payment_method || 'counter').toUpperCase()}: ₹
+                            {Number(pm.amount).toLocaleString('en-IN')}
+                            {pm.payment_reference ? ` (${pm.payment_reference})` : ''}
+                          </div>
+                        ))}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -204,7 +272,7 @@ export function PrintGrcModal({ isOpen, onClose, booking }: PrintGrcModalProps) 
           </div>
 
           {/* Section 5: Signature Blocks */}
-          <div className="grid grid-cols-2 gap-8 pt-4 border-t border-gray-300">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-8 pt-4 border-t border-gray-300 print:grid-cols-2">
             <div className="text-center pt-8 border-t-2 border-dashed border-gray-400">
               <p className="text-xs font-bold text-[#241912] uppercase tracking-wider">
                 Guest Signature

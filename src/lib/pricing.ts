@@ -625,3 +625,176 @@ export function calculateBookingTariff(params: {
     tariffSourceDocument: TARIFF_SOURCE_DOCUMENT,
   };
 }
+
+export interface AdvancePolicyConfig {
+  allowPayAtHotel?: boolean;
+  allowPartialAdvance?: boolean;
+  minAdvancePercentage?: number;
+  minAdvanceFixedRupees?: number;
+}
+
+export interface AdvancePolicyBounds {
+  allowPayAtHotel: boolean;
+  allowPartialAdvance: boolean;
+  minAdvancePercentage: number;
+  minAdvanceFixedRupees: number;
+  minAdvanceRupees: number;
+  suggestedAdvanceRupees: number;
+  maxAdvanceRupees: number;
+}
+
+/**
+ * Computes policy-bounded minimum/suggested advance deposit amounts for a booking total.
+ * Enforces integer-cent safety and keeps server + client validation identical.
+ */
+export function computeAdvancePolicyBounds(
+  totalAmountRupees: number,
+  config?: AdvancePolicyConfig
+): AdvancePolicyBounds {
+  const total = Math.max(0, Math.round(Number(totalAmountRupees || 0) * 100) / 100);
+  const allowPayAtHotel = config?.allowPayAtHotel !== false;
+  const allowPartialAdvance = config?.allowPartialAdvance !== false;
+  const rawPct = Number(config?.minAdvancePercentage ?? 20);
+  const minAdvancePercentage = Number.isFinite(rawPct) ? Math.min(100, Math.max(1, rawPct)) : 20;
+  const rawFixed = Number(config?.minAdvanceFixedRupees ?? 500);
+  const minAdvanceFixedRupees = Number.isFinite(rawFixed) ? Math.max(0, rawFixed) : 500;
+
+  if (total <= 0) {
+    return {
+      allowPayAtHotel,
+      allowPartialAdvance,
+      minAdvancePercentage,
+      minAdvanceFixedRupees,
+      minAdvanceRupees: 0,
+      suggestedAdvanceRupees: 0,
+      maxAdvanceRupees: 0,
+    };
+  }
+
+  const pctAmount = Math.round((total * minAdvancePercentage) / 100);
+  const floorCandidate = Math.max(minAdvanceFixedRupees, pctAmount, 1);
+  const minAdvanceRupees = Math.min(total, floorCandidate);
+  const suggestedAdvanceRupees = Math.min(
+    total,
+    Math.max(minAdvanceRupees, Math.round(total * 0.5))
+  );
+
+  return {
+    allowPayAtHotel,
+    allowPartialAdvance,
+    minAdvancePercentage,
+    minAdvanceFixedRupees,
+    minAdvanceRupees,
+    suggestedAdvanceRupees,
+    maxAdvanceRupees: total,
+  };
+}
+
+/**
+ * Validates a caller-supplied online advance or balance settlement amount against
+ * the booking's authoritative server total and hotel advance policy.
+ */
+export function validateAdvanceDepositAmount(params: {
+  totalAmount: number;
+  remainingDue?: number;
+  requestedAmount?: unknown;
+  paymentPlan?: string;
+  config?: AdvancePolicyConfig;
+}): {
+  valid: boolean;
+  purpose: 'full' | 'advance' | 'balance';
+  amountRupees: number;
+  minRequiredRupees: number;
+  maxAllowedRupees: number;
+  error?: string;
+} {
+  const total = Math.max(0, Math.round(Number(params.totalAmount || 0) * 100) / 100);
+  const remaining =
+    params.remainingDue !== undefined
+      ? Math.max(0, Math.round(Number(params.remainingDue || 0) * 100) / 100)
+      : total;
+  const targetDue = remaining > 0 ? remaining : total;
+  const isSettlingExistingPartial = remaining > 0 && remaining < total;
+  const bounds = computeAdvancePolicyBounds(total, params.config);
+
+  const plan = String(params.paymentPlan || '').toLowerCase().trim();
+  const hasExplicitAmount =
+    params.requestedAmount !== undefined &&
+    params.requestedAmount !== null &&
+    params.requestedAmount !== '';
+
+  if (!hasExplicitAmount && plan !== 'advance') {
+    return {
+      valid: targetDue > 0,
+      purpose: isSettlingExistingPartial ? 'balance' : 'full',
+      amountRupees: targetDue,
+      minRequiredRupees: targetDue,
+      maxAllowedRupees: targetDue,
+      error: targetDue <= 0 ? 'Booking has no remaining payable balance.' : undefined,
+    };
+  }
+
+  if (!bounds.allowPartialAdvance && plan === 'advance') {
+    return {
+      valid: false,
+      purpose: 'advance',
+      amountRupees: targetDue,
+      minRequiredRupees: targetDue,
+      maxAllowedRupees: targetDue,
+      error: 'Online partial advance payments are currently disabled by hotel policy.',
+    };
+  }
+
+  const parsed = Math.round(Number(params.requestedAmount) * 100) / 100;
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      valid: false,
+      purpose: isSettlingExistingPartial ? 'balance' : 'advance',
+      amountRupees: 0,
+      minRequiredRupees: Math.min(targetDue, bounds.minAdvanceRupees),
+      maxAllowedRupees: targetDue,
+      error: 'Please enter a valid positive advance amount in INR.',
+    };
+  }
+
+  const minRequired = Math.min(targetDue, bounds.minAdvanceRupees);
+
+  if (parsed + 0.001 < minRequired) {
+    return {
+      valid: false,
+      purpose: isSettlingExistingPartial ? 'balance' : 'advance',
+      amountRupees: parsed,
+      minRequiredRupees: minRequired,
+      maxAllowedRupees: targetDue,
+      error: `Minimum online payment is ₹${minRequired.toLocaleString('en-IN')} (received ₹${parsed.toLocaleString('en-IN')}).`,
+    };
+  }
+
+  if (parsed - 0.001 > targetDue) {
+    return {
+      valid: false,
+      purpose: isSettlingExistingPartial ? 'balance' : 'advance',
+      amountRupees: parsed,
+      minRequiredRupees: minRequired,
+      maxAllowedRupees: targetDue,
+      error: `Advance amount (₹${parsed.toLocaleString('en-IN')}) cannot exceed payable total (₹${targetDue.toLocaleString('en-IN')}).`,
+    };
+  }
+
+  const isPayingAllDue = Math.abs(parsed - targetDue) <= 0.01;
+  const purpose: 'full' | 'advance' | 'balance' = isSettlingExistingPartial
+    ? isPayingAllDue
+      ? 'balance'
+      : 'advance'
+    : isPayingAllDue
+    ? 'full'
+    : 'advance';
+
+  return {
+    valid: true,
+    purpose,
+    amountRupees: isPayingAllDue ? targetDue : parsed,
+    minRequiredRupees: minRequired,
+    maxAllowedRupees: targetDue,
+  };
+}

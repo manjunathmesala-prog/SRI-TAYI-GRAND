@@ -2,7 +2,8 @@
 
 import React from 'react';
 import Image from 'next/image';
-import { Booking, FolioCharge } from '@/types';
+import { Booking, FolioCharge, PaymentRecord } from '@/types';
+import { getAdminHeaders } from '@/lib/auth-storage';
 import { Printer, X, CheckCircle, ShieldCheck } from 'lucide-react';
 
 interface PrintGstInvoiceModalProps {
@@ -10,6 +11,7 @@ interface PrintGstInvoiceModalProps {
   onClose: () => void;
   booking: Booking | null;
   folioCharges?: FolioCharge[];
+  payments?: PaymentRecord[];
 }
 
 // Convert numbers to Indian Rupees in words
@@ -57,7 +59,36 @@ export function PrintGstInvoiceModal({
   onClose,
   booking,
   folioCharges = [],
+  payments: propPayments,
 }: PrintGstInvoiceModalProps) {
+  const [fetchedPayments, setFetchedPayments] = React.useState<PaymentRecord[]>([]);
+
+  React.useEffect(() => {
+    if (!isOpen || !booking?.booking_reference || propPayments) {
+      setFetchedPayments([]);
+      return;
+    }
+    let active = true;
+    fetch(`/api/admin/payments?bookingReference=${encodeURIComponent(booking.booking_reference)}`, {
+      headers: getAdminHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success && Array.isArray(data.payments)) {
+          setFetchedPayments(data.payments.filter((p: PaymentRecord) => p.status === 'successful'));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, booking?.booking_reference, propPayments]);
+
+  const itemizedPayments = React.useMemo(() => {
+    const list = propPayments || fetchedPayments;
+    return list.filter((p) => p.status === 'successful' && Number(p.amount) > 0);
+  }, [propPayments, fetchedPayments]);
+
   if (!isOpen || !booking) return null;
 
   // SAC classification
@@ -102,7 +133,7 @@ export function PrintGstInvoiceModal({
 
   const totalPaid = booking.paid_amount || 0;
   const balanceDue = Math.max(0, Math.round((grandTotal - totalPaid) * 100) / 100);
-  const isSettled = balanceDue <= 0 || booking.payment_status === 'successful';
+  const isSettled = balanceDue <= 0;
 
   const invoiceNo = `INV-STG-${booking.booking_reference.replace(/^TG-|^STG-/, '')}`;
   const invoiceDate = new Date().toLocaleDateString('en-IN', {
@@ -116,11 +147,11 @@ export function PrintGstInvoiceModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:p-0 print:bg-white print:static">
-      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-4xl w-full max-h-[94vh] overflow-y-auto print:max-h-none print:overflow-visible print:border-none print:shadow-none print:w-full">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto print:p-0 print:bg-white print:static">
+      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-4xl w-full max-h-[90dvh] overflow-y-auto my-auto print:max-h-none print:overflow-visible print:border-none print:shadow-none print:w-full">
         {/* Modal Controls Bar (Hidden during Print) */}
-        <div className="print:hidden flex items-center justify-between p-4 bg-[#FAF7F2] border-b border-[#EFE3D6] sticky top-0 z-10">
-          <div className="flex items-center gap-2">
+        <div className="print:hidden flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-4 bg-[#FAF7F2] border-b border-[#EFE3D6] sticky top-0 z-10">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="font-serif font-bold text-sm text-[#241912]">
               Print GST Tax Invoice & Guest Folio
             </span>
@@ -192,7 +223,16 @@ export function PrintGstInvoiceModal({
                 <div>Invoice No: <strong className="font-mono text-[#382216]">{invoiceNo}</strong></div>
                 <div>Invoice Date: <strong>{invoiceDate}</strong></div>
                 <div>Booking Ref: <strong className="font-mono">{booking.booking_reference}</strong></div>
-                <div>Allocated Room: <strong className="font-bold text-[#D8AD56] bg-[#382216] px-1.5 py-0.2 rounded text-[11px]">Room {booking.assigned_room_number || booking.room_number || 'Standard'}</strong></div>
+                <div>
+                  Allocated Room:{' '}
+                  <strong className="font-bold text-[#D8AD56] bg-[#382216] px-1.5 py-0.2 rounded text-[11px]">
+                    {booking.assigned_room_numbers && booking.assigned_room_numbers.length > 1
+                      ? `Rooms #${booking.assigned_room_numbers.join(', #')}`
+                      : booking.assigned_room_number || booking.room_number
+                      ? `Room ${booking.assigned_room_number || booking.room_number}`
+                      : 'To Assign at Check-In'}
+                  </strong>
+                </div>
               </div>
             </div>
           </div>
@@ -226,7 +266,19 @@ export function PrintGstInvoiceModal({
               </div>
               <div>Occupancy: <strong>{booking.adults_count || 2} Adults{booking.children_count ? `, ${booking.children_count} Children` : ''}</strong></div>
               <div>Purpose of Visit: <strong>{booking.purpose_of_visit || 'Pilgrimage / Temple Darshan'}</strong></div>
-              <div>Source: <strong>{booking.booking_source === 'walk_in_qr' ? 'Walk-In QR Counter' : (booking.booking_source === 'front_desk_manual' ? 'Front Desk Walk-In' : 'Online Direct')}</strong></div>
+              <div>
+                Source:{' '}
+                <strong>
+                  {booking.ota_platform_name ||
+                    (booking.ota_platform ? booking.ota_platform.replace(/_/g, ' ').toUpperCase() : null) ||
+                    (booking.booking_source === 'walk_in_qr'
+                      ? 'Walk-In QR Counter'
+                      : booking.booking_source === 'front_desk_manual'
+                      ? 'Front Desk Walk-In'
+                      : 'Online Direct')}
+                </strong>
+                {booking.ota_voucher_id ? ` (Voucher: ${booking.ota_voucher_id})` : ''}
+              </div>
               <div>Pricing Mode: <strong>{booking.pricing_mode === 'gst_inclusive' ? 'GST Inclusive (Rate includes 5% GST)' : 'GST Exclusive (+ 5% GST)'}</strong></div>
             </div>
           </div>
@@ -252,7 +304,13 @@ export function PrintGstInvoiceModal({
                   <td className="py-3 px-3">
                     <div className="font-semibold text-sm">Room Accommodation Tariff</div>
                     <div className="text-[10px] text-[#786B61]">
-                      {booking.category_name} &bull; {booking.assigned_room_numbers && booking.assigned_room_numbers.length > 1 ? `Rooms #${booking.assigned_room_numbers.join(', #')} (${booking.assigned_room_numbers.length} Rooms)` : `Room #${booking.assigned_room_number || 'Standard'}`} ({booking.check_in_date} to {booking.check_out_date})
+                      {booking.category_name} &bull;{' '}
+                      {booking.assigned_room_numbers && booking.assigned_room_numbers.length > 1
+                        ? `Rooms #${booking.assigned_room_numbers.join(', #')} (${booking.assigned_room_numbers.length} Rooms)`
+                        : booking.assigned_room_number || booking.room_number
+                        ? `Room #${booking.assigned_room_number || booking.room_number}`
+                        : 'Room To Assign at Check-In'}{' '}
+                      ({booking.check_in_date} to {booking.check_out_date})
                     </div>
                   </td>
                   <td className="py-3 px-3 font-mono text-center">996311</td>
@@ -333,18 +391,44 @@ export function PrintGstInvoiceModal({
                 <span>
                   {booking.ota_payment_responsibility === 'prepaid_by_ota'
                     ? 'Paid / Covered via OTA:'
+                    : balanceDue > 0 && totalPaid > 0
+                    ? 'Advance Paid:'
                     : 'Amount Paid:'}
                 </span>
                 <span className="font-mono font-bold">₹ {totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
               </div>
+              {itemizedPayments.length > 0 && (
+                <div className="pl-2 border-l-2 border-[#EFE3D6] space-y-1 text-[10px] text-[#5C4A3A]">
+                  {booking.ota_payment_responsibility === 'prepaid_by_ota' && (
+                    <div className="flex justify-between font-mono text-emerald-700">
+                      <span>OTA Prepaid Room Credit</span>
+                      <span>
+                        ₹ {Math.max(0, roomTotal).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  )}
+                  {itemizedPayments.map((pm, idx) => (
+                    <div key={pm.id || idx} className="flex justify-between font-mono">
+                      <span>
+                        {new Date(pm.paid_at || pm.created_at).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                        })}{' '}
+                        &bull; {String(pm.payment_method || 'counter').toUpperCase()}
+                      </span>
+                      <span>₹ {Number(pm.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="flex justify-between items-center text-xs text-gray-700">
-                <span>Payment Method:</span>
+                <span>Payment Mode:</span>
                 <span className="uppercase font-bold">
                   {booking.ota_payment_responsibility === 'prepaid_by_ota'
                     ? `OTA PREPAID${booking.ota_voucher_id ? ` (${booking.ota_voucher_id})` : ''}`
                     : booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_status === 'pay_at_hotel'
                     ? `PAY AT HOTEL${booking.ota_voucher_id ? ` (${booking.ota_voucher_id})` : ''}`
-                    : booking.payment_method || 'CASH'}
+                    : booking.payment_method || 'COUNTER'}
                 </span>
               </div>
               <div className="flex justify-between items-center text-sm font-extrabold pt-2 border-t border-[#EFE3D6]">
@@ -356,7 +440,7 @@ export function PrintGstInvoiceModal({
 
               {/* Settlement Stamp Badge */}
               <div className="pt-2 text-center">
-                {booking.ota_payment_responsibility === 'prepaid_by_ota' ? (
+                {booking.ota_payment_responsibility === 'prepaid_by_ota' && balanceDue <= 0 ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold tracking-wider uppercase">
                     <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                     <span>PREPAID VIA OTA – DO NOT COLLECT AGAIN</span>
@@ -366,9 +450,17 @@ export function PrintGstInvoiceModal({
                     <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                     <span>PAID & SETTLED</span>
                   </span>
+                ) : booking.ota_payment_responsibility === 'prepaid_by_ota' && balanceDue > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-extrabold tracking-wider uppercase">
+                    <span>OTA ROOM PREPAID – COLLECT ₹{balanceDue.toLocaleString('en-IN')} INCIDENTALS</span>
+                  </span>
+                ) : totalPaid > 0 && balanceDue > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold tracking-wider uppercase">
+                    <span>ADVANCE PAID (₹{totalPaid.toLocaleString('en-IN')}) – COLLECT BALANCE ₹{balanceDue.toLocaleString('en-IN')}</span>
+                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-800 text-[11px] font-extrabold tracking-wider uppercase">
-                    <span>PAY AT HOTEL – COLLECT FROM GUEST</span>
+                    <span>PAY AT HOTEL – COLLECT ₹{balanceDue.toLocaleString('en-IN')} FROM GUEST</span>
                   </span>
                 )}
               </div>

@@ -3,36 +3,42 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { ChevronDown, Check, Search, X } from 'lucide-react';
 
-export interface SelectOption {
-  value: string | number;
-  label: string;
+export interface SelectOption<T extends string | number = string | number> {
+  value: T;
+  label: React.ReactNode;
   sublabel?: string;
+  description?: string;
   badge?: string;
   badgeColor?: string;
   icon?: React.ReactNode;
   disabled?: boolean;
 }
 
-export interface LuxurySelectProps {
-  value: string | number | null | undefined;
-  onChange: (value: any) => void;
-  options: (SelectOption | string | number)[];
+export interface LuxurySelectProps<T extends string | number = string | number> {
+  value: T | null | undefined;
+  onChange: (value: T) => void;
+  options: (SelectOption<T> | string | number)[];
   label?: string;
   placeholder?: string;
   size?: 'sm' | 'md' | 'lg';
-  variant?: 'luxury' | 'admin' | 'outline';
+  variant?: 'luxury' | 'admin' | 'outline' | 'white' | 'default' | 'dark' | 'minimal';
   searchable?: boolean;
   className?: string;
   buttonClassName?: string;
+  triggerClassName?: string;
   dropdownClassName?: string;
+  menuClassName?: string;
+  menuWidth?: string;
+  icon?: React.ReactNode;
   disabled?: boolean;
   id?: string;
   name?: string;
   align?: 'left' | 'right';
   required?: boolean;
+  'aria-label'?: string;
 }
 
-export function LuxurySelect({
+export function LuxurySelect<T extends string | number = string | number>({
   value,
   onChange,
   options,
@@ -43,12 +49,17 @@ export function LuxurySelect({
   searchable,
   className = '',
   buttonClassName = '',
+  triggerClassName = '',
   dropdownClassName = '',
+  menuClassName = '',
+  menuWidth = 'w-full',
+  icon,
   disabled = false,
   id,
   name,
   align = 'left',
-}: LuxurySelectProps) {
+  'aria-label': ariaLabel,
+}: LuxurySelectProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -58,12 +69,12 @@ export function LuxurySelect({
   const [openDirection, setOpenDirection] = useState<'down' | 'up'>('down');
 
   // Normalize options to SelectOption[]
-  const normalizedOptions: SelectOption[] = useMemo(() => {
+  const normalizedOptions: SelectOption<T>[] = useMemo(() => {
     return options.map((opt) => {
       if (typeof opt === 'object' && opt !== null) {
-        return opt as SelectOption;
+        return opt as SelectOption<T>;
       }
-      return { value: opt, label: String(opt) };
+      return { value: opt as T, label: String(opt) };
     });
   }, [options]);
 
@@ -71,11 +82,11 @@ export function LuxurySelect({
   const filteredOptions = useMemo(() => {
     if (!searchQuery.trim()) return normalizedOptions;
     const q = searchQuery.toLowerCase();
-    return normalizedOptions.filter(
-      (opt) =>
-        opt.label.toLowerCase().includes(q) ||
-        (opt.sublabel && opt.sublabel.toLowerCase().includes(q))
-    );
+    return normalizedOptions.filter((opt) => {
+      const lbl = typeof opt.label === 'string' || typeof opt.label === 'number' ? String(opt.label) : '';
+      const sub = opt.sublabel || opt.description || '';
+      return lbl.toLowerCase().includes(q) || sub.toLowerCase().includes(q);
+    });
   }, [normalizedOptions, searchQuery]);
 
   const selectedOption = normalizedOptions.find(
@@ -172,7 +183,7 @@ export function LuxurySelect({
     }
   };
 
-  const handleSelect = (val: string | number) => {
+  const handleSelect = (val: T) => {
     onChange(val);
     setIsOpen(false);
   };
@@ -208,6 +219,38 @@ export function LuxurySelect({
       optionHover: 'bg-[#FAF7F2] text-[#43001F]',
       optionSelected: 'bg-[#43001F] text-white font-semibold',
       label: 'text-[#786B61]',
+    },
+    white: {
+      buttonClosed: 'bg-white border-[#E6D9C5] hover:border-[#8D672F] text-[#33271D] shadow-2xs',
+      buttonOpen: 'bg-white border-[#8D672F] ring-2 ring-[#8D672F]/20 shadow-sm text-[#33271D]',
+      popover: 'bg-white border-[#E6D9C5] shadow-[0_16px_36px_rgba(40,25,12,0.16)]',
+      optionHover: 'bg-[#FAF6EE] text-[#43001F]',
+      optionSelected: 'bg-[#8D672F] text-white font-semibold',
+      label: 'text-[#786A5B]',
+    },
+    default: {
+      buttonClosed: 'bg-[#FAF6EE] border-[#E6D9C5] hover:border-[#8D672F] text-[#33271D] shadow-2xs',
+      buttonOpen: 'bg-white border-[#8D672F] ring-2 ring-[#8D672F]/20 shadow-sm text-[#33271D]',
+      popover: 'bg-white border-[#E6D9C5] shadow-[0_18px_45px_rgba(40,25,12,0.20)]',
+      optionHover: 'bg-[#FAF6EE] text-[#43001F]',
+      optionSelected: 'bg-[#8D672F] text-white font-semibold',
+      label: 'text-[#786A5B]',
+    },
+    dark: {
+      buttonClosed: 'bg-[#21180F] border-[#3a2c1f] hover:border-[#D8AD56] text-[#F5EDE1] shadow-2xs',
+      buttonOpen: 'bg-[#21180F] border-[#D8AD56] ring-2 ring-[#D8AD56]/25 shadow-sm text-white',
+      popover: 'bg-white border-[#E6D9C5] shadow-[0_18px_45px_rgba(40,25,12,0.25)]',
+      optionHover: 'bg-[#FAF6EE] text-[#43001F]',
+      optionSelected: 'bg-[#43001F] text-white font-semibold',
+      label: 'text-[#D8AD56]',
+    },
+    minimal: {
+      buttonClosed: 'bg-transparent border-transparent hover:bg-stone-100 text-[#33271D]',
+      buttonOpen: 'bg-white border-stone-200 text-[#33271D]',
+      popover: 'bg-white border-stone-200 shadow-lg',
+      optionHover: 'bg-[#FAF7F2] text-[#43001F]',
+      optionSelected: 'bg-[#43001F] text-white font-semibold',
+      label: 'text-[#786A5B]',
     },
     luxury: {
       buttonClosed: 'bg-[#FAF6EE] border-[#E6D9C5] hover:border-[#43001F]/50 text-[#33271D] shadow-2xs',
@@ -246,6 +289,7 @@ export function LuxurySelect({
         type="button"
         id={id}
         disabled={disabled}
+        aria-label={ariaLabel}
         onClick={() => !disabled && setIsOpen(!isOpen)}
         className={`w-full font-medium border transition-all duration-200 flex items-center justify-between text-left cursor-pointer select-none ${
           sizeClasses.button
@@ -255,13 +299,13 @@ export function LuxurySelect({
             : isOpen
             ? variantClasses.buttonOpen
             : variantClasses.buttonClosed
-        } ${buttonClassName}`}
+        } ${buttonClassName} ${triggerClassName}`}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
       >
         <span className="truncate flex items-center gap-2 mr-1">
-          {selectedOption?.icon && (
-            <span className="shrink-0">{selectedOption.icon}</span>
+          {(selectedOption?.icon || icon) && (
+            <span className="shrink-0">{selectedOption?.icon || icon}</span>
           )}
           <span className="truncate">
             {selectedOption ? selectedOption.label : (
@@ -297,9 +341,9 @@ export function LuxurySelect({
             openDirection === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
           } ${
             align === 'right' ? 'right-0' : 'left-0'
-          } w-full min-w-[170px] z-[70] rounded-xl border py-1.5 max-h-64 overflow-y-auto animate-in fade-in zoom-in-95 duration-150 select-none ${
+          } ${menuWidth} min-w-full sm:min-w-[170px] max-w-[calc(100vw-2rem)] z-[70] rounded-xl border py-1.5 max-h-64 overflow-y-auto animate-in fade-in zoom-in-95 duration-150 select-none ${
             variantClasses.popover
-          } ${dropdownClassName}`}
+          } ${dropdownClassName} ${menuClassName}`}
           style={{ backdropFilter: 'blur(16px)' }}
         >
           {/* Search box if enabled */}
@@ -366,13 +410,13 @@ export function LuxurySelect({
                     {opt.icon && <span className="shrink-0">{opt.icon}</span>}
                     <div className="flex flex-col min-w-0">
                       <span className="truncate">{opt.label}</span>
-                      {opt.sublabel && (
+                      {(opt.sublabel || opt.description) && (
                         <span
                           className={`text-[10px] leading-tight ${
                             isSelected ? 'text-white/80' : 'text-stone-400'
                           }`}
                         >
-                          {opt.sublabel}
+                          {opt.sublabel || opt.description}
                         </span>
                       )}
                     </div>
@@ -403,3 +447,5 @@ export function LuxurySelect({
     </div>
   );
 }
+
+export default LuxurySelect;

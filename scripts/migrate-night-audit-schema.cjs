@@ -1,7 +1,7 @@
 const { Pool } = require('pg');
 const fs = require('fs');
 
-let connStr = 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
+let connStr = (process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || '');
 if (fs.existsSync('.env.local')) {
   const content = fs.readFileSync('.env.local', 'utf8');
   for (const line of content.split('\n')) {

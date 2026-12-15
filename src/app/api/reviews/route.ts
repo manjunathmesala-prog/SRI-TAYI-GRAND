@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const featured = searchParams.get('featured') === 'true';
-    const all = searchParams.get('all') === 'true';
+    const wantsAll = searchParams.get('all') === 'true';
     const filterType = searchParams.get('type');
     const pageParam = searchParams.get('page');
     const limitParam = searchParams.get('limit');
@@ -38,9 +38,19 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Retrieve either all (admin) or published only (public)
+    if (wantsAll) {
+      const auth = verifyStaffRole(request, ['Super Admin', 'Hotel Manager', 'Front Desk']);
+      if (!auth.authorized) {
+        return NextResponse.json(
+          { success: false, error: auth.error || 'Authentication required for unpublished reviews.' },
+          { status: auth.session ? 403 : 401 }
+        );
+      }
+    }
+
+    // Retrieve either all (authenticated admin) or published only (public)
     await repo.ensureReviewsLoaded();
-    let reviews: GoogleReview[] = repo.getReviews(!all);
+    let reviews: GoogleReview[] = repo.getReviews(!wantsAll);
 
     // Optional category filtering
     if (filterType === 'written') {

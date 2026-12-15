@@ -83,7 +83,7 @@ function WalkInKioskContent() {
   const token =
     searchParams.get('token') ||
     searchParams.get('kiosk_token') ||
-    'STG_RECEPT_DESK_SEC_7749';
+    '';
 
   const [isLoading, setIsLoading] = useState(true);
   const [isValidToken, setIsValidToken] = useState(false);

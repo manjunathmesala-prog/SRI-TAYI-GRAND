@@ -3,11 +3,23 @@ import { repo } from '@/lib/db/repository';
 import { searchAvailability } from '@/lib/booking-engine';
 import { calculateBookingTariff } from '@/lib/pricing';
 import { verifyStaffRole } from '@/lib/auth';
+import { syncBookingToSupabase } from '@/lib/db/supabase-sync';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { hasBookingAccessCookie } from '@/lib/guest-access';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = getClientIp(req);
+    const rateCheck = checkRateLimit(`booking-reschedule:${clientIp}`, 15, 5 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Too many requests. Retry in ${rateCheck.retryAfterSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json();
     const { bookingReference, newCheckInDate, newCheckOutDate, guestPhone, guestEmail } = body;
 
@@ -33,24 +45,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // BOLA/IDOR Defense: Verify caller is staff or authorized guest
+    // BOLA/IDOR Defense: Verify caller is staff, holds signed guest cookie, or proves contact ownership
     const staffAuth = verifyStaffRole(req);
     const isStaff = staffAuth.authorized;
+    const hasGuestCookie = hasBookingAccessCookie(req, booking.booking_reference);
 
-    if (!isStaff) {
+    if (!isStaff && !hasGuestCookie) {
       const inputPhone = (guestPhone || '').replace(/\D/g, '');
       const recordPhone = (booking.guest_phone || '').replace(/\D/g, '');
-      const phoneMatch = inputPhone.length >= 8 && recordPhone.endsWith(inputPhone);
+      const phoneMatch =
+        inputPhone.length >= 10 &&
+        recordPhone.length >= 10 &&
+        inputPhone.slice(-10) === recordPhone.slice(-10);
 
       const inputEmail = (guestEmail || '').trim().toLowerCase();
       const recordEmail = (booking.guest_email || '').trim().toLowerCase();
-      const emailMatch = inputEmail.length > 3 && inputEmail === recordEmail;
+      const emailMatch = inputEmail.includes('@') && inputEmail === recordEmail;
 
       if (!phoneMatch && !emailMatch) {
         return NextResponse.json(
           {
             success: false,
-            error: 'Verification required: Please provide the phone number or email address registered with this reservation to reschedule.',
+            error: 'Verification required: Please provide the full 10-digit phone number or email address registered with this reservation to reschedule.',
           },
           { status: 403 }
         );
@@ -100,6 +116,20 @@ export async function POST(req: NextRequest) {
     booking.total_amount = newTariff.totalRupees;
     booking.subtotal_amount = newTariff.subtotalRupees;
     booking.tax_amount = newTariff.taxAmountRupees;
+
+    const currentPaid = Number(booking.paid_amount || 0);
+    if (booking.ota_payment_responsibility === 'prepaid_by_ota') {
+      booking.paid_amount = newTariff.totalRupees;
+      booking.payment_status = 'successful';
+    } else if (currentPaid >= newTariff.totalRupees && newTariff.totalRupees > 0) {
+      booking.payment_status = 'successful';
+    } else if (currentPaid > 0) {
+      booking.payment_status = 'partial';
+    } else if (booking.payment_method === 'pay_at_hotel') {
+      booking.payment_status = 'pay_at_hotel';
+    }
+
+    await syncBookingToSupabase(booking);
 
     // Unassign rooms so front desk can assign appropriate rooms for new dates
     const roomsToUnassign = (booking.assigned_room_numbers && booking.assigned_room_numbers.length > 0)

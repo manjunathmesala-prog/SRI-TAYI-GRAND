@@ -260,7 +260,18 @@ export default function AdminPricingPage() {
   const calculatedBreakdown = useMemo(() => {
     const category = categories.find((c) => c.id === calcCategoryId) || categories[0];
     const baseRate = category ? category.base_price_per_night : 1800;
-    const extraBedTariff = category ? category.extra_person_tariff_rupees || 300 : 300;
+    const extraAdultRule = rules.find(
+      (r) =>
+        r.is_active &&
+        r.adjustment_type === 'fixed_amount' &&
+        /extra|adult|rollaway|bed/i.test(r.name) &&
+        (r.applies_to_categories.includes('all') || r.applies_to_categories.includes(calcCategoryId))
+    );
+    const extraBedTariff = extraAdultRule
+      ? extraAdultRule.adjustment_value
+      : category
+      ? category.extra_person_tariff_rupees || 300
+      : 300;
 
     let effective = baseRate;
     const appliedRules: { name: string; amount: number; type: string }[] = [];
@@ -308,6 +319,7 @@ export default function AdminPricingPage() {
     return {
       category,
       baseRate,
+      extraBedTariff,
       appliedRules,
       effectiveRate: effective,
       extraPersonsCharge,
@@ -329,10 +341,10 @@ export default function AdminPricingPage() {
     festivalSurges.length > 0 ? Math.max(...festivalSurges.map((r) => r.adjustment_value)) : 30;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-16">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#241912] text-[#D8AD56] border border-[#D8AD56]/40 px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-slide-up">
+        <div className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 bg-[#241912] text-[#D8AD56] border border-[#D8AD56]/40 px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-slide-up">
           <Sparkles className="w-5 h-5 text-[#D8AD56] shrink-0" />
           <span className="text-sm font-medium">{toastMessage}</span>
         </div>
@@ -454,9 +466,9 @@ export default function AdminPricingPage() {
 
               {/* Date Input & Quick Presets */}
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
                   <label className="text-stone-600 font-medium">Stay Date</label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setCalcDate(new Date().toISOString().split('T')[0])}
@@ -500,7 +512,7 @@ export default function AdminPricingPage() {
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-stone-600 font-medium">Extra Adults / Rollaway Bed</label>
                   <span className="text-stone-500 font-mono text-[11px]">
-                    +₹{calculatedBreakdown.category?.extra_person_tariff_rupees || 300} / guest
+                    +₹{calculatedBreakdown.extraBedTariff} / guest
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -712,8 +724,8 @@ export default function AdminPricingPage() {
 
       {/* "Create Pricing Rule" Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-lg w-full overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto">
             <div className="bg-[#241912] text-[#FAF7F2] p-5 flex items-center justify-between border-b border-[#D8AD56]/30">
               <div className="flex items-center gap-2">
                 <Plus className="w-5 h-5 text-[#D8AD56]" />
@@ -753,7 +765,7 @@ export default function AdminPricingPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-stone-600 font-semibold mb-1">Rule Type</label>
                   <LuxurySelect
@@ -786,7 +798,7 @@ export default function AdminPricingPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-stone-600 font-semibold mb-1">
                     Adjustment Value ({formAdjustmentType === 'percentage' ? '%' : '₹'})

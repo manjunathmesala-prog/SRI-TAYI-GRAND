@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, Fragment } from 'react';
 import { usePathname } from 'next/navigation';
 import { DailyClosing, NightAuditConfig, NightAuditRecipient } from '@/types';
 import { useRealtimeSync } from '@/lib/realtime-client';
@@ -75,7 +75,7 @@ interface ClosingSummaryData {
   };
 }
 
-export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'closing' | 'automated-dispatch' } = {}) {
+export default function AdminDailyClosingPage() {
   const [businessDate, setBusinessDate] = useState<string>(() =>
     new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
@@ -101,18 +101,21 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
   // Automated Dispatch & Recipient Settings state
   const pathname = usePathname();
-  const defaultTab = initialTab ?? (pathname?.includes('/night-audit') ? 'automated-dispatch' : 'closing');
+  const defaultTab = pathname?.includes('/night-audit') ? 'automated-dispatch' : 'closing';
   const [activeTab, setActiveTab] = useState<'closing' | 'automated-dispatch'>(defaultTab);
 
   useEffect(() => {
-    if (initialTab) {
-      setActiveTab(initialTab);
-    } else if (pathname?.includes('/night-audit')) {
-      setActiveTab('automated-dispatch');
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'automated-dispatch' || pathname?.includes('/night-audit')) {
+        setActiveTab('automated-dispatch');
+      } else if (tabParam === 'closing') {
+        setActiveTab('closing');
+      }
     }
-  }, [initialTab, pathname]);
+  }, [pathname]);
   const [auditConfig, setAuditConfig] = useState<NightAuditConfig | null>(null);
-  const [loadingConfig, setLoadingConfig] = useState(false);
+  const [loadingConfig, setLoadingConfig] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [testSending, setTestSending] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -455,7 +458,13 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
       if (
         event.eventType === 'daily_closing' ||
         event.eventType === 'payment_recorded' ||
-        event.eventType === 'booking_created'
+        event.eventType === 'booking_created' ||
+        event.eventType === 'expense_created' ||
+        event.eventType === 'expense_deleted' ||
+        event.eventType === 'cash_transaction_created' ||
+        event.eventType === 'cash_transaction_deleted' ||
+        event.eventType === 'cash_shift_opened' ||
+        event.eventType === 'cash_shift_closed'
       ) {
         fetchClosingData();
       }
@@ -513,7 +522,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
   const isDateClosed = summary?.isAlreadyClosed || Boolean(existingClosingForDate);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Banner / Breadcrumb */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
         <div>
@@ -573,11 +582,11 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
       )}
 
       {/* Primary Tab Switcher */}
-      <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar w-fit border border-[#E6D9C5]/60">
+      <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar max-w-full w-full sm:w-fit border border-[#E6D9C5]/60">
         <button
           type="button"
           onClick={() => setActiveTab('closing')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer ${
+          className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all flex items-center gap-2 cursor-pointer ${
             activeTab === 'closing'
               ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
               : 'text-[#786A5B] hover:text-[#2A1D13]'
@@ -659,7 +668,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
       {!isDateClosed && summary && (
         <div className="space-y-6">
           {/* Step Navigation Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {[
               { num: 1, label: 'Rooms & Occupancy', icon: BedDouble },
               { num: 2, label: 'Revenue & Inflow', icon: DollarSign },
@@ -696,8 +705,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
           {/* STEP 1: ROOMS & OPERATIONAL AUDIT */}
           {step === 1 && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-[#EFE3D6]">
                 <div>
                   <h2 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                     <BedDouble className="w-5 h-5 text-[#D8AD56]" />
@@ -778,8 +787,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
           {/* STEP 2: REVENUE & INFLOW AUDIT */}
           {step === 2 && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-[#EFE3D6]">
                 <div>
                   <h2 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                     <DollarSign className="w-5 h-5 text-[#D8AD56]" />
@@ -886,8 +895,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
           {/* STEP 3: DRAWER PHYSICAL CASH COUNT */}
           {step === 3 && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-[#EFE3D6]">
                 <div>
                   <h2 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                     <Wallet className="w-5 h-5 text-[#D8AD56]" />
@@ -906,12 +915,17 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
               <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#EFE3D6] text-xs space-y-2">
                 <div className="font-semibold text-[#241912]">Cash Drawer Balance Formula:</div>
                 <div className="font-mono text-[#786A5B] flex flex-wrap items-center gap-2">
-                  <span>Cash Inflow (+₹{summary.cashCollected.toLocaleString('en-IN')})</span>
-                  <span>-</span>
-                  <span>Cash Outflow (-₹{summary.cashExpenses.toLocaleString('en-IN')})</span>
-                  <span>=</span>
-                  <span className="font-bold text-[#241912]">Expected Drawer Cash (₹{expectedCash.toLocaleString('en-IN')})</span>
+                  <span>Today Cash Collected (+₹{summary.cashCollected.toLocaleString('en-IN')})</span>
+                  <span>&bull;</span>
+                  <span>Cash Expenses (-₹{summary.cashExpenses.toLocaleString('en-IN')})</span>
+                  <span>&bull;</span>
+                  <span className="font-bold text-[#241912]">Active Shift Drawer Expected (₹{expectedCash.toLocaleString('en-IN')})</span>
                 </div>
+                {summary.cashCollected !== expectedCash && (
+                  <p className="text-[11px] text-[#786A5B]">
+                    Note: Active drawer balance (₹{expectedCash.toLocaleString('en-IN')}) tracks the currently open shift drawer; earlier closed-shift cash receipts are already reconciled in shift logs.
+                  </p>
+                )}
               </div>
 
               {/* Cash count input & discrepancy display */}
@@ -956,7 +970,9 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                 {/* Live discrepancy indicator */}
                 <div
                   className={`p-6 rounded-2xl border flex flex-col justify-between ${
-                    cashDiscrepancy === 0
+                    actualCashInput.trim() === ''
+                      ? 'bg-stone-50 border-stone-200 text-stone-700'
+                      : cashDiscrepancy === 0
                       ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                       : cashDiscrepancy < 0
                       ? 'bg-rose-50 border-rose-300 text-rose-900'
@@ -968,7 +984,11 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                       <span className="text-xs uppercase tracking-wider font-bold">
                         Drawer Settlement Status
                       </span>
-                      {cashDiscrepancy === 0 ? (
+                      {actualCashInput.trim() === '' ? (
+                        <span className="px-2.5 py-0.5 rounded-full bg-stone-200 text-stone-700 text-[11px] font-bold">
+                          AWAITING COUNT
+                        </span>
+                      ) : cashDiscrepancy === 0 ? (
                         <span className="px-2.5 py-0.5 rounded-full bg-emerald-200 text-emerald-800 text-[11px] font-bold">
                           BALANCED
                         </span>
@@ -984,7 +1004,9 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                     </div>
 
                     <div className="text-3xl font-bold font-mono mt-3">
-                      {cashDiscrepancy === 0
+                      {actualCashInput.trim() === ''
+                        ? '--'
+                        : cashDiscrepancy === 0
                         ? '₹0 (Exact Match)'
                         : cashDiscrepancy < 0
                         ? `-₹${Math.abs(cashDiscrepancy).toLocaleString('en-IN')}`
@@ -993,7 +1015,9 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                   </div>
 
                   <p className="text-xs opacity-80 mt-4">
-                    {cashDiscrepancy === 0
+                    {actualCashInput.trim() === ''
+                      ? 'Enter physical cash counted in drawer to verify overage or shortage.'
+                      : cashDiscrepancy === 0
                       ? 'Physical drawer matches mathematical ledger to the rupee. Ready for day closing.'
                       : cashDiscrepancy < 0
                       ? 'Physical cash is lower than expected ledger receipts. Auditor explanation required in notes.'
@@ -1023,8 +1047,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
           {/* STEP 4: DIGITAL & PAYMENT GATEWAY RECONCILIATION */}
           {step === 4 && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-[#EFE3D6]">
                 <div>
                   <h2 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                     <CreditCard className="w-5 h-5 text-[#D8AD56]" />
@@ -1108,7 +1132,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
           {/* STEP 5: GST TAX AUDIT */}
           {step === 5 && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
+            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6 overflow-x-hidden">
               <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
                 <div>
                   <h2 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
@@ -1184,8 +1208,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
           {/* STEP 6: FINAL DAY LOCK & HANDOVER */}
           {step === 6 && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-[#EFE3D6] shadow-sm space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-[#EFE3D6]">
                 <div>
                   <h2 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                     <Lock className="w-5 h-5 text-[#D8AD56]" />
@@ -1398,7 +1422,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
             <div className="absolute top-0 right-0 w-96 h-96 bg-gradient-to-bl from-[#D8AD56]/15 via-transparent to-transparent pointer-events-none rounded-full blur-3xl" />
             <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="space-y-2">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                   <span className="px-3 py-1 rounded-full text-[11px] font-semibold tracking-wider uppercase bg-[#D8AD56]/20 text-[#D8AD56] border border-[#D8AD56]/40 flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5" />
                     Automated Night Audit Scheduler
@@ -1409,7 +1433,9 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                       : 'text-stone-300 bg-stone-900/60 border-stone-700'
                   }`}>
                     <ShieldCheck className={`w-3.5 h-3.5 ${auditConfig?.enabled ? 'text-emerald-400' : 'text-stone-400'}`} />
-                    Cron Engine: {auditConfig?.enabled ? `Active (Daily at ${auditConfig?.execution_time || '00:00'} IST)` : 'Paused'}
+                    {loadingConfig && !auditConfig
+                      ? 'Cron Engine: Syncing Config...'
+                      : `Cron Engine: ${auditConfig?.enabled ? `Active (Daily at ${auditConfig?.execution_time || '00:00'} IST)` : 'Paused'}`}
                   </span>
                 </div>
                 <h2 className="text-2xl sm:text-3xl font-serif font-bold text-white tracking-wide">
@@ -1620,13 +1646,13 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                   </span>
 
                   {/* Email Toggle */}
-                  <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[#EFE3D6] bg-white">
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border border-[#EFE3D6] bg-white">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
                         <Mail className="w-4 h-4" />
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-bold text-[#241912] block">
                             Email PDF Report Dispatch
                           </span>
@@ -1664,13 +1690,13 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                   </div>
 
                   {/* WhatsApp Toggle */}
-                  <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[#EFE3D6] bg-white">
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border border-[#EFE3D6] bg-white">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
                         <Phone className="w-4 h-4" />
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-bold text-[#241912] block">
                             WhatsApp Metric Summary
                           </span>
@@ -1834,7 +1860,13 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE3D6]">
-                  {(!auditConfig?.recipients || auditConfig.recipients.length === 0) ? (
+                  {loadingConfig && !auditConfig ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-xs text-[#786A5B]">
+                        Syncing automated night audit configuration &amp; recipients...
+                      </td>
+                    </tr>
+                  ) : (!auditConfig?.recipients || auditConfig.recipients.length === 0) ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-xs text-[#786A5B]">
                         No recipients added yet. Click &quot;Add Recipient&quot; to configure email or WhatsApp delivery.
@@ -1953,7 +1985,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                       const deliveries = run.deliveries || [];
 
                       return (
-                        <tbody key={run.id} className="divide-y divide-[#EFE3D6]">
+                        <Fragment key={run.id}>
                           <tr className="hover:bg-[#FAF7F2]/60 transition-colors cursor-pointer" onClick={() => setExpandedRunId(isExpanded ? null : run.id)}>
                             <td className="py-3.5 px-4 font-bold text-[#241912] flex items-center gap-2">
                               {isExpanded ? <ChevronDown className="w-3.5 h-3.5 text-[#D8AD56]" /> : <ChevronRight className="w-3.5 h-3.5 text-[#786A5B]" />}
@@ -2102,7 +2134,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
                               </td>
                             </tr>
                           )}
-                        </tbody>
+                        </Fragment>
                       );
                     })
                   )}
@@ -2115,8 +2147,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
       {/* AUDIT CERTIFICATE / EOD MODAL */}
       {selectedClosing && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-6 sm:p-8 space-y-6">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-5 sm:p-8 space-y-6 my-auto">
             <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-[#D8AD56]">
@@ -2249,8 +2281,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
       {/* ADD RECIPIENT MODAL */}
       {showAddRecipientModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full border border-[#EFE3D6] shadow-2xl p-6 sm:p-7 space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-md w-full border border-[#EFE3D6] shadow-2xl p-5 sm:p-7 space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-[#D8AD56]">
@@ -2371,8 +2403,8 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
 
       {/* LIVE AUDIT PREVIEW MODAL */}
       {showPreviewModal && previewData && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-6 sm:p-8 space-y-6">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[90dvh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-5 sm:p-8 space-y-6 my-auto">
             <div className="flex items-center justify-between pb-4 border-b border-[#EFE3D6]">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-[#D8AD56]">
@@ -2517,7 +2549,7 @@ export default function AdminDailyClosingPage({ initialTab }: { initialTab?: 'cl
             )}
 
             {/* Modal Actions */}
-            <div className="flex items-center justify-between pt-4 border-t border-[#EFE3D6]">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-4 border-t border-[#EFE3D6]">
               <button
                 type="button"
                 onClick={() => setShowPreviewModal(false)}

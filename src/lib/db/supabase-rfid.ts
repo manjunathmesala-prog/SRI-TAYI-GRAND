@@ -25,13 +25,14 @@ function getPgPool() {
       return null;
     }
 
+    const { getPostgresSslConfig } = require('./supabase-tls');
     pgPoolInstance = new Pool({
       host,
       port,
       database,
       user,
       password,
-      ssl: { rejectUnauthorized: false },
+      ssl: getPostgresSslConfig(),
       max: 3,
       idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 8000,

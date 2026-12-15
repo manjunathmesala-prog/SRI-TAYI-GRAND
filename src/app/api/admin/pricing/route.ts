@@ -136,8 +136,34 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    const allowedPricingFields = [
+      'name',
+      'description',
+      'category_id',
+      'rule_type',
+      'adjustment_type',
+      'adjustment_value',
+      'start_date',
+      'end_date',
+      'days_of_week',
+      'min_nights',
+      'priority',
+      'is_active',
+    ];
+    const sanitizedUpdates: Record<string, any> = {};
+    if (updates && typeof updates === 'object') {
+      for (const field of allowedPricingFields) {
+        if ((updates as Record<string, any>)[field] !== undefined) {
+          sanitizedUpdates[field] = (updates as Record<string, any>)[field];
+        }
+      }
+    }
+    if (Object.keys(sanitizedUpdates).length === 0) {
+      return NextResponse.json({ success: false, error: 'No valid pricing rule fields provided' }, { status: 400 });
+    }
+
     const staffName = auth.session?.name || 'Revenue Manager';
-    const updated = repo.updatePricingRule(id, updates, staffName);
+    const updated = repo.updatePricingRule(id, sanitizedUpdates, staffName);
 
     return NextResponse.json({
       success: true,

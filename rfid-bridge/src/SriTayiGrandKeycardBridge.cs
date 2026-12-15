@@ -67,6 +67,7 @@ namespace SriTayiGrandRfidBridge
         public static string HotelPwd = "TAYIGR";
         public static string AdminApiUrl = "http://localhost:3000/api/admin/rfid-logs";
         public static int ListenPort = 8989;
+        public static string BridgeSecret = "";
 
         static HttpListener listener;
         static bool isRunning = true;
@@ -201,6 +202,11 @@ namespace SriTayiGrandRfidBridge
                         else if (k == "hotelpwd") HotelPwd = v;
                         else if (k == "adminapiurl") AdminApiUrl = v;
                         else if (k == "listenport") int.TryParse(v, out ListenPort);
+                        else if (k == "bridgesecret") BridgeSecret = v;
+                    }
+                    if (string.IsNullOrEmpty(BridgeSecret))
+                    {
+                        BridgeSecret = Environment.GetEnvironmentVariable("RFID_BRIDGE_SECRET") ?? "";
                     }
                     Log("[CONFIG] Loaded configuration from bridge_config.ini");
                 }
@@ -296,6 +302,54 @@ namespace SriTayiGrandRfidBridge
             }
         }
 
+        static bool FixedTimeEquals(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            byte[] ba = Encoding.UTF8.GetBytes(a);
+            byte[] bb = Encoding.UTF8.GetBytes(b);
+            if (ba.Length != bb.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < ba.Length; i++) diff |= ba[i] ^ bb[i];
+            return diff == 0;
+        }
+
+        static bool IsAuthorizedBridgeRequest(HttpListenerRequest req)
+        {
+            string secret = BridgeSecret;
+            if (!string.IsNullOrEmpty(secret))
+            {
+                string provided = req.Headers["X-Bridge-Auth"] ?? req.Headers["X-Bridge-Secret"] ?? "";
+                return FixedTimeEquals(provided.Trim(), secret.Trim());
+            }
+
+            // Fail closed for proxied/tunneled external traffic when bridgesecret is unset
+            bool isTunneled =
+                !string.IsNullOrEmpty(req.Headers["Cf-Connecting-Ip"]) ||
+                !string.IsNullOrEmpty(req.Headers["X-Forwarded-For"]) ||
+                !string.IsNullOrEmpty(req.Headers["Cf-Ray"]);
+            if (isTunneled) return false;
+
+            return req.IsLocal;
+        }
+
+        static void ApplyStrictCorsHeaders(HttpListenerRequest req, HttpListenerResponse res)
+        {
+            string origin = (req.Headers["Origin"] ?? "").Trim();
+            if (
+                origin == "https://sritayigrand.com" ||
+                origin == "https://www.sritayigrand.com" ||
+                origin == "http://localhost:3000" ||
+                origin == "http://127.0.0.1:3000"
+            )
+            {
+                res.AddHeader("Access-Control-Allow-Origin", origin);
+                res.AddHeader("Vary", "Origin");
+            }
+            res.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+            res.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Staff-User, X-Bridge-Auth");
+            res.ContentType = "application/json; charset=utf-8";
+        }
+
         static void ProcessRequest(HttpListenerContext context)
         {
             HttpListenerRequest req = context.Request;
@@ -303,17 +357,22 @@ namespace SriTayiGrandRfidBridge
 
             try
             {
-                // Enable CORS headers for browser requests from web admin
-                res.AddHeader("Access-Control-Allow-Origin", "*");
-                res.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-                res.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Staff-User");
-                res.AddHeader("Access-Control-Allow-Private-Network", "true");
-                res.ContentType = "application/json; charset=utf-8";
+                ApplyStrictCorsHeaders(req, res);
 
                 if (req.HttpMethod == "OPTIONS")
                 {
                     res.StatusCode = 200;
                     res.Close();
+                    return;
+                }
+
+                if (!IsAuthorizedBridgeRequest(req))
+                {
+                    res.StatusCode = 401;
+                    byte[] errBuf = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Unauthorized: Valid X-Bridge-Auth secret required.\"}");
+                    res.ContentLength64 = errBuf.Length;
+                    res.OutputStream.Write(errBuf, 0, errBuf.Length);
+                    res.OutputStream.Close();
                     return;
                 }
 
@@ -685,16 +744,20 @@ namespace SriTayiGrandRfidBridge
                         webReq.Method = "POST";
                         webReq.ContentType = "application/json";
                         webReq.Timeout = 6000;
+                        if (!string.IsNullOrEmpty(BridgeSecret))
+                        {
+                            webReq.Headers.Add("X-Bridge-Secret", BridgeSecret);
+                        }
 
                         string payload = "{" +
-                            "\"event_type\":\"" + eventType + "\"," +
-                            "\"room_number\":\"" + roomNumber + "\"," +
-                            "\"card_no\":\"" + cardNo + "\"," +
-                            "\"begin_time\":\"" + beginTime + "\"," +
-                            "\"end_time\":\"" + endTime + "\"," +
-                            "\"staff_user\":\"" + staffUser + "\"," +
-                            "\"status\":\"" + status + "\"," +
-                            "\"timestamp\":\"" + timestamp + "\"" +
+                            "\"event_type\":\"" + EscapeJson(eventType) + "\"," +
+                            "\"room_number\":\"" + EscapeJson(roomNumber) + "\"," +
+                            "\"card_no\":\"" + EscapeJson(cardNo.ToString()) + "\"," +
+                            "\"begin_time\":\"" + EscapeJson(beginTime) + "\"," +
+                            "\"end_time\":\"" + EscapeJson(endTime) + "\"," +
+                            "\"staff_user\":\"" + EscapeJson(staffUser) + "\"," +
+                            "\"status\":\"" + EscapeJson(status) + "\"," +
+                            "\"timestamp\":\"" + EscapeJson(timestamp) + "\"" +
                         "}";
 
                         byte[] data = Encoding.UTF8.GetBytes(payload);

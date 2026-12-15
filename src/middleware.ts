@@ -22,7 +22,6 @@ export async function middleware(request: NextRequest) {
   // Public admin pages that do not require an active staff session
   const publicAdminPaths = [
     '/admin/login',
-    '/admin/rfid/standee', // Public QR standee display for walk-in reception
     '/admin/403',          // Access Denied explanation screen
   ];
 
@@ -37,15 +36,7 @@ export async function middleware(request: NextRequest) {
 
   const session = token ? await verifyEdgeSession(token) : null;
   if (!session) {
-    // If it's an API route under /api/admin, let route-level 401/403 handlers return clean JSON
-    if (pathname.startsWith('/api/admin')) {
-      if (pathname === '/api/admin/auth') {
-        return NextResponse.next();
-      }
-      return NextResponse.next();
-    }
-
-    // For web dashboard pages, redirect unauthorized visitors to the login screen
+    // Redirect unauthorized web visitors to the login screen
     const loginUrl = new URL('/admin/login', request.url);
     loginUrl.searchParams.set('redirect', pathname);
     return NextResponse.redirect(loginUrl);

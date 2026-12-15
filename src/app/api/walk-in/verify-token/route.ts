@@ -1,22 +1,29 @@
 import { NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * Endpoint: GET /api/walk-in/verify-token
  * Validates the reception desk QR token and returns available categories with live clean room counts,
- * gallery photos, and Wi-Fi credentials.
+ * gallery photos, and Wi-Fi SSID (never returns Wi-Fi password pre-booking).
  */
 export async function GET(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const token = searchParams.get('token') || searchParams.get('kiosk_token') || '';
+    const clientIp = getClientIp(request);
+    const rateCheck = checkRateLimit(`walk-in-verify:${clientIp}`, 30, 5 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { success: false, valid: false, error: `Too many requests. Retry in ${rateCheck.retryAfterSeconds}s.` },
+        { status: 429 }
+      );
+    }
 
-    const isValid =
-      token === 'STG_RECEPT_DESK_SEC_7749' ||
-      token === 'ANANTHA_RECEPT_DESK_SEC_7749' ||
-      repo.verifyKioskToken(token);
+    const { searchParams } = new URL(request.url);
+    const token = (searchParams.get('token') || searchParams.get('kiosk_token') || '').trim();
+
+    const isValid = repo.verifyKioskToken(token);
 
     if (!isValid) {
       return NextResponse.json(

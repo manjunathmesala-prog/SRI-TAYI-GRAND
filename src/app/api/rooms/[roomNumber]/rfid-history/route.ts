@@ -1,19 +1,24 @@
 import { NextResponse } from 'next/server';
 import { getRfidTapsForRoomAndStay } from '@/lib/rfid/tap-logger';
+import { verifyStaffRole } from '@/lib/auth';
 
 /**
  * STAY-BASED RFID TAP HISTORY AGGREGATION API
  * Endpoint: GET /api/rooms/[roomNumber]/rfid-history?bookingId=...
- *
- * Query taps strictly between customer Check-in time and Check-out time.
- * Calculates Summary Metrics: Total Taps, First Entry Time, Last Tapped Time.
- * Provides Universal Card Support (Guest, Housekeeping, Master Override).
  */
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ roomNumber: string }> }
 ) {
   try {
+    const auth = verifyStaffRole(request, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const { roomNumber } = await params;
     const { searchParams } = new URL(request.url);
 

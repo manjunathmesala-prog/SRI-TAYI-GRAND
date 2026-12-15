@@ -1,27 +1,70 @@
 import { NextResponse } from 'next/server';
 import QRCode from 'qrcode';
+import { verifyStaffRole } from '@/lib/auth';
+
+function resolveAllowedStandeeUrl(request: Request, token: string): string | null {
+  const reqUrl = new URL(request.url);
+  const { searchParams } = reqUrl;
+  const targetUrlParam = (searchParams.get('targetUrl') || '').trim();
+  const hostParam = (searchParams.get('host') || '').trim();
+
+  const allowedOrigins = new Set<string>([
+    'https://sritayigrand.com',
+    'https://www.sritayigrand.com',
+    reqUrl.origin,
+  ]);
+  const configuredAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').trim();
+  if (configuredAppUrl) {
+    try {
+      allowedOrigins.add(new URL(configuredAppUrl).origin);
+    } catch {}
+  }
+
+  const candidate = targetUrlParam || (hostParam ? `${hostParam.replace(/\/$/, '')}/walk-in?token=${encodeURIComponent(token)}` : '');
+  if (!candidate) {
+    return `${reqUrl.origin === 'http://localhost:3000' || reqUrl.origin.startsWith('http://127.0.0.1') ? reqUrl.origin : 'https://sritayigrand.com'}/walk-in?token=${encodeURIComponent(token)}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (!allowedOrigins.has(parsed.origin)) {
+      return null;
+    }
+    if (!parsed.pathname.startsWith('/walk-in')) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Endpoint: GET /api/walk-in/standee-qr
- * Generates high-resolution, offline-capable QR codes for the reception acrylic standee
- * Supports direct PNG download, SVG rendering, and base64 DataURL JSON responses
+ * Staff-authenticated QR code generator restricted strictly to same-origin /walk-in URLs.
  */
 export async function GET(request: Request) {
   try {
+    const auth = verifyStaffRole(request, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized: Staff authentication required.' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
-    const token = searchParams.get('token') || 'STG_RECEPT_DESK_SEC_7749';
-    const host = searchParams.get('host') || '';
+    const configuredToken = (process.env.WALK_IN_KIOSK_TOKEN || 'STG_RECEPT_DESK_SEC_7749').trim();
+    const token = (searchParams.get('token') || configuredToken).trim();
     const download = searchParams.get('download') === 'true';
     const format = searchParams.get('format') || (download ? 'png' : 'json');
 
-    // Default target URL
-    let targetUrl = searchParams.get('targetUrl');
+    const targetUrl = resolveAllowedStandeeUrl(request, token);
     if (!targetUrl) {
-      if (host) {
-        targetUrl = `${host.replace(/\/$/, '')}/walk-in?token=${encodeURIComponent(token)}`;
-      } else {
-        targetUrl = `https://sritayigrand.com/walk-in?token=${encodeURIComponent(token)}`;
-      }
+      return NextResponse.json(
+        { success: false, error: 'Invalid targetUrl or host: Only official Sri Tayi Grand /walk-in origins are permitted.' },
+        { status: 400 }
+      );
     }
 
     if (format === 'png' || download) {
@@ -40,7 +83,7 @@ export async function GET(request: Request) {
         headers: {
           'Content-Type': 'image/png',
           'Content-Disposition': 'attachment; filename="sri_tayi_grand_reception_qr.png"',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'private, no-store',
         },
       });
     }
@@ -61,11 +104,11 @@ export async function GET(request: Request) {
         headers: {
           'Content-Type': 'image/svg+xml',
           'Content-Disposition': download ? 'attachment; filename="sri_tayi_grand_reception_qr.svg"' : 'inline',
+          'Cache-Control': 'private, no-store',
         },
       });
     }
 
-    // Default: JSON with DataURL
     const dataUrl = await QRCode.toDataURL(targetUrl, {
       width: 600,
       margin: 2,
@@ -80,7 +123,6 @@ export async function GET(request: Request) {
       success: true,
       dataUrl,
       targetUrl,
-      token,
       downloadUrl: `/api/walk-in/standee-qr?targetUrl=${encodeURIComponent(targetUrl)}&download=true`,
     });
   } catch (error: unknown) {

@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import { AuthSession } from '@/lib/auth';
 import { repo } from '@/lib/db/repository';
 import { getSupabasePgPool, syncBookingToSupabase } from '@/lib/db/supabase-sync';
+import { getISTTodayKey } from '@/lib/date-ist';
 import { normalizeCategoryId } from '@/lib/pricing';
 import {
   Booking,
@@ -10,6 +12,10 @@ import {
   OtaPlatformConfig,
   OtaSettlementRecord,
   OtaSettlementStatus,
+  PaymentMethod,
+  PaymentRecord,
+  PaymentStatus,
+  PricingMode,
 } from '@/types';
 
 export const DEFAULT_OTA_PLATFORMS: OtaPlatformConfig[] = [
@@ -74,13 +80,19 @@ export class DuplicateOtaVoucherError extends Error {
 export interface CreateOtaBookingInput {
   otaPlatform: string;
   otaPlatformName?: string;
-  otaVoucherId: string;
+  otaVoucherId?: string;
   externalConfirmationNo?: string;
   otaBookingDate?: string;
   categoryId: string;
   roomsCount?: number;
   assignedRoomNumber?: string;
   assignedRoomNumbers?: string[];
+  rooms?: Array<{
+    categoryId: string;
+    roomNumber?: string;
+    roomId?: string;
+    customRate?: number;
+  }>;
   roomPreference?: string;
   checkInDate: string;
   checkOutDate: string;
@@ -90,14 +102,23 @@ export interface CreateOtaBookingInput {
   guestPhone: string;
   guestEmail?: string;
   matchedGuestId?: string;
+  idProofType?: string;
+  idProofNumber?: string;
+  nationality?: string;
+  cityOfOrigin?: string;
+  purposeOfVisit?: string;
   specialRequests?: string;
   guestRemarks?: string;
   paymentResponsibility: OtaPaymentResponsibility;
   otaPaymentReference?: string;
   currency?: string;
+  pricingMode?: PricingMode;
   grossVoucherAmount: number;
   taxAmount?: number;
   taxSupplied?: boolean;
+  amountCollected?: number;
+  paymentMethod?: PaymentMethod;
+  paymentReference?: string;
   instantCheckIn?: boolean;
   idempotencyKey?: string;
 }
@@ -320,7 +341,7 @@ export class OtaBookingService {
   static async createOtaBooking(
     session: AuthSession,
     input: CreateOtaBookingInput
-  ): Promise<{ reservation: Booking; isIdempotentReplay: boolean }> {
+  ): Promise<{ reservation: Booking; isIdempotentReplay: boolean; payment?: PaymentRecord }> {
     const allowedRoles = ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist', 'Accounts'];
     if (!allowedRoles.includes(session.role)) {
       throw new Error(`Forbidden: Role '${session.role}' cannot record OTA reservations.`);
@@ -334,8 +355,14 @@ export class OtaBookingService {
         ? input.otaPlatformName.trim()
         : matchedPlatform?.name || input.otaPlatformName?.trim() || 'OTA Partner';
 
-    const voucherId = String(input.otaVoucherId || '').trim();
-    if (!voucherId) throw new Error('OTA Booking Reference / Voucher ID is required.');
+    let voucherId = String(input.otaVoucherId || '').trim();
+    if (!voucherId) {
+      if (platformId === 'other_ota') {
+        voucherId = `OTA-WLK-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      } else {
+        throw new Error('OTA Booking Reference / Voucher ID is required.');
+      }
+    }
     if (!input.guestName?.trim()) throw new Error('Guest Full Name is required.');
     if (!input.guestPhone?.trim() || normalizePhone10(input.guestPhone).length < 6) {
       throw new Error('Valid guest mobile number is required.');
@@ -347,7 +374,12 @@ export class OtaBookingService {
     }
 
     const taxSupplied = Boolean(input.taxSupplied && input.taxAmount !== undefined && Number(input.taxAmount) >= 0);
-    const taxAmount = taxSupplied ? Math.round(Number(input.taxAmount) * 100) / 100 : 0;
+    const pricingMode: PricingMode = input.pricingMode || (taxSupplied ? 'gst_inclusive' : 'gst_exclusive');
+    const taxAmount = taxSupplied
+      ? Math.round(Number(input.taxAmount) * 100) / 100
+      : pricingMode === 'gst_inclusive'
+      ? Math.round((grossAmount - Math.round((grossAmount * 100) / 105)) * 100) / 100
+      : 0;
     if (taxAmount > grossAmount) {
       throw new Error('Voucher tax breakdown cannot exceed the total voucher booking amount.');
     }
@@ -357,12 +389,29 @@ export class OtaBookingService {
       throw new Error("Payment responsibility must be 'prepaid_by_ota' or 'pay_at_hotel'.");
     }
 
-    const roomsCount = Number(input.roomsCount ?? 1);
-    const requestedRooms = Array.isArray(input.assignedRoomNumbers)
+    const structuredRooms = Array.isArray(input.rooms) && input.rooms.length > 0 ? input.rooms : null;
+    const roomsCount = structuredRooms ? structuredRooms.length : Number(input.roomsCount ?? 1);
+    const requestedRooms = structuredRooms
+      ? structuredRooms.map((r) => String(r.roomNumber || r.roomId || '').trim()).filter(Boolean)
+      : Array.isArray(input.assignedRoomNumbers)
       ? input.assignedRoomNumbers.map((s) => String(s).trim()).filter(Boolean)
       : input.assignedRoomNumber?.trim()
       ? [input.assignedRoomNumber.trim()]
       : [];
+
+    const isPrepaid = input.paymentResponsibility === 'prepaid_by_ota';
+    const rawPayAtHotelCollected = !isPrepaid && input.amountCollected !== undefined ? Number(input.amountCollected) : 0;
+    const payAtHotelCollected = Number.isFinite(rawPayAtHotelCollected) ? Math.max(0, Math.round(rawPayAtHotelCollected * 100) / 100) : 0;
+    if (!isPrepaid && payAtHotelCollected > grossAmount * 2) {
+      throw new Error('Collected amount is unreasonably higher than OTA booking total.');
+    }
+    const initialOtaPaymentStatus: PaymentStatus = isPrepaid
+      ? 'successful'
+      : payAtHotelCollected >= grossAmount && grossAmount > 0
+      ? 'successful'
+      : payAtHotelCollected > 0
+      ? 'partial'
+      : 'pay_at_hotel';
 
     // Check idempotency key replay before doing anything
     await repo.ensureBookingsLoaded();
@@ -386,35 +435,87 @@ export class OtaBookingService {
       );
     }
 
-    // Validate dates, category, guest capacity & room availability
-    const availCheck = await this.checkRoomAvailability({
-      categoryId: input.categoryId,
+    // Validate dates, category/multi-category capacity & room availability
+    const catRequests: Array<{ categoryId: string; roomsCount: number; preferredRoomNumbers: string[] }> = [];
+    if (structuredRooms && structuredRooms.length > 0) {
+      const grouped = new Map<string, { categoryId: string; roomsCount: number; preferredRoomNumbers: string[] }>();
+      for (const r of structuredRooms) {
+        const key = normalizeCategoryId(r.categoryId || input.categoryId);
+        const entry = grouped.get(key) || { categoryId: r.categoryId || input.categoryId, roomsCount: 0, preferredRoomNumbers: [] };
+        entry.roomsCount += 1;
+        const rn = String(r.roomNumber || r.roomId || '').trim();
+        if (rn) entry.preferredRoomNumbers.push(rn);
+        grouped.set(key, entry);
+      }
+      catRequests.push(...grouped.values());
+    } else {
+      catRequests.push({ categoryId: input.categoryId, roomsCount, preferredRoomNumbers: requestedRooms });
+    }
+
+    const totalGuests = Number(input.adultsCount ?? 1) + Number(input.childrenCount ?? 0);
+    let combinedMaxCapacity = 0;
+    let availCheck = await this.checkRoomAvailability({
+      categoryId: catRequests[0].categoryId,
       checkInDate: input.checkInDate,
       checkOutDate: input.checkOutDate,
-      roomsCount,
-      adultsCount: input.adultsCount,
-      childrenCount: input.childrenCount,
-      preferredRoomNumbers: requestedRooms,
+      roomsCount: catRequests.length === 1 ? catRequests[0].roomsCount : Math.max(1, catRequests[0].roomsCount),
+      adultsCount: catRequests.length === 1 ? input.adultsCount : 1,
+      childrenCount: catRequests.length === 1 ? input.childrenCount : 0,
+      preferredRoomNumbers: catRequests[0].preferredRoomNumbers,
     });
-
     if (!availCheck.isAvailable) {
       throw new Error(
-        `Insufficient Inventory: ${availCheck.category.name} has only ${availCheck.availableCount} room(s) available for ${input.checkInDate} to ${input.checkOutDate}, but ${roomsCount} room(s) were requested.`
+        `Insufficient Inventory: ${availCheck.category.name} has only ${availCheck.availableCount} room(s) available for ${input.checkInDate} to ${input.checkOutDate}, but ${catRequests[0].roomsCount} room(s) were requested.`
       );
+    }
+    combinedMaxCapacity += Number(availCheck.category.max_permitted_occupancy || availCheck.category.max_occupancy || 4) * catRequests[0].roomsCount;
+
+    const availChecksByCat = new Map<string, Awaited<ReturnType<typeof OtaBookingService.checkRoomAvailability>>>();
+    availChecksByCat.set(normalizeCategoryId(availCheck.category.id), availCheck);
+
+    for (let gi = 1; gi < catRequests.length; gi++) {
+      const gReq = catRequests[gi];
+      const subAvail = await this.checkRoomAvailability({
+        categoryId: gReq.categoryId,
+        checkInDate: input.checkInDate,
+        checkOutDate: input.checkOutDate,
+        roomsCount: gReq.roomsCount,
+        adultsCount: 1,
+        childrenCount: 0,
+        preferredRoomNumbers: gReq.preferredRoomNumbers,
+      });
+      if (!subAvail.isAvailable) {
+        throw new Error(
+          `Insufficient Inventory: ${subAvail.category.name} has only ${subAvail.availableCount} room(s) available for ${input.checkInDate} to ${input.checkOutDate}, but ${gReq.roomsCount} room(s) were requested.`
+        );
+      }
+      combinedMaxCapacity += Number(subAvail.category.max_permitted_occupancy || subAvail.category.max_occupancy || 4) * gReq.roomsCount;
+      availChecksByCat.set(normalizeCategoryId(subAvail.category.id), subAvail);
+    }
+
+    if (catRequests.length > 1 && totalGuests > combinedMaxCapacity) {
+      throw new Error(`Capacity exceeded: Total max occupancy across selected rooms is ${combinedMaxCapacity}, but ${totalGuests} guest(s) were specified.`);
     }
 
     // Resolve assigned physical rooms (leave unassigned unless specified or instantCheckIn requires rooms)
-    const assignedRoomsList = [];
+    const assignedRoomsList: any[] = [];
     for (const rNum of requestedRooms) {
       const rm = repo.getRoomById(rNum);
       if (rm) assignedRoomsList.push(rm);
     }
     if (input.instantCheckIn && assignedRoomsList.length < roomsCount) {
-      for (const candidate of availCheck.availablePhysicalRooms) {
-        if (assignedRoomsList.length >= roomsCount) break;
-        if (!assignedRoomsList.some((a) => a.room_number === candidate.roomNumber)) {
-          const rm = repo.getRoomById(candidate.roomNumber);
-          if (rm) assignedRoomsList.push(rm);
+      for (const reqGroup of catRequests) {
+        const subAvail = availChecksByCat.get(normalizeCategoryId(reqGroup.categoryId)) || availCheck;
+        let neededInCat = reqGroup.roomsCount - reqGroup.preferredRoomNumbers.length;
+        for (const candidate of subAvail.availablePhysicalRooms) {
+          if (neededInCat <= 0) break;
+          if (!assignedRoomsList.some((a) => a.room_number === candidate.roomNumber)) {
+            const rm = repo.getRoomById(candidate.roomNumber);
+            if (rm) {
+              assignedRoomsList.push(rm);
+              neededInCat--;
+            }
+          }
         }
       }
       if (assignedRoomsList.length < roomsCount) {
@@ -430,7 +531,6 @@ export class OtaBookingService {
     );
     const derivedPricePerNight = Math.round((subtotalAmount / (roomsCount * nights)) * 100) / 100;
 
-    const isPrepaid = input.paymentResponsibility === 'prepaid_by_ota';
     const settlementStatus: OtaSettlementStatus = isPrepaid ? 'pending' : 'not_applicable';
     const bookingSource = (['makemytrip', 'goibibo', 'booking_com', 'agoda', 'airbnb', 'expedia', 'other_ota'].includes(platformId)
       ? platformId
@@ -440,19 +540,24 @@ export class OtaBookingService {
       .filter(Boolean)
       .join(' | ') || undefined;
 
-    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const bookingRef = `STG-${dateStamp}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const todayIST = getISTTodayKey();
+    const dateStamp = todayIST.replace(/-/g, '');
+    const bookingRef = `STG-${dateStamp}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const nowIso = new Date().toISOString();
     const initialStatus = input.instantCheckIn ? 'checked_in' : 'confirmed';
 
     const bookingRooms: BookingRoomItem[] = [];
     for (let i = 0; i < roomsCount; i++) {
       const rm = assignedRoomsList[i];
+      const slotCatId = structuredRooms?.[i]?.categoryId || rm?.category_id || availCheck.category.id;
+      const slotCatObj = repo.getCategories().find(
+        (c) => c.id === slotCatId || normalizeCategoryId(c.id) === normalizeCategoryId(slotCatId)
+      );
       bookingRooms.push({
         room_id: rm?.id,
         room_number: rm?.room_number,
-        category_id: availCheck.category.id,
-        category_name: availCheck.category.name,
+        category_id: slotCatObj?.id || availCheck.category.id,
+        category_name: slotCatObj?.name || availCheck.category.name,
         price_per_night: derivedPricePerNight,
         status: initialStatus === 'checked_in' ? 'checked_in' : 'confirmed',
         checked_in_at: initialStatus === 'checked_in' ? nowIso : undefined,
@@ -522,37 +627,61 @@ export class OtaBookingService {
           throw new Error(`Duplicate OTA voucher '${voucherId}' already exists on ${platformName}.`);
         }
 
-        // 4. Authoritative PostgreSQL date-range availability & room overlap revalidation
-        if (catUuid) {
-          const physRes = await client.query(
-            `SELECT COUNT(*)::int as total_phys,
-                    COUNT(*) FILTER (WHERE operational_status IN ('maintenance', 'out_of_service'))::int as maint_cnt
-             FROM public.rooms WHERE category_id = $1 AND is_active = true;`,
-            [catUuid]
+        // 4. Authoritative PostgreSQL date-range availability & room overlap revalidation (per requested category)
+        for (const reqGroup of catRequests) {
+          const groupAvail = availChecksByCat.get(normalizeCategoryId(reqGroup.categoryId)) || availCheck;
+          const grpCatRes = await client.query(
+            `SELECT id, slug, name FROM public.room_categories WHERE id::text = $1 OR slug = $2 OR name ILIKE $3 LIMIT 1 FOR UPDATE;`,
+            [groupAvail.category.id, groupAvail.category.slug || groupAvail.category.id, groupAvail.category.name]
           );
-          const totalPhys = Number(physRes.rows[0]?.total_phys || 0);
-          const maintCnt = Number(physRes.rows[0]?.maint_cnt || 0);
+          const grpCatUuid: string | null = grpCatRes.rows[0]?.id || null;
+          const grpCatSlug: string = grpCatRes.rows[0]?.slug || groupAvail.category.slug || '';
 
-          const occRes = await client.query(
-            `SELECT COALESCE(SUM(GREATEST(1, rooms_count)), 0)::int as booked_cnt
-             FROM public.bookings
-             WHERE status NOT IN ('cancelled', 'no_show', 'checked_out')
-               AND (category_id IN ($1, $2, $3) OR category_name ILIKE $4)
-               AND daterange(check_in_date, check_out_date, '[)') && daterange($5::date, $6::date, '[)');`,
-            [catUuid, availCheck.category.id, catSlug, availCheck.category.name, checkIn, checkOut]
-          );
-          const holdRes = await client.query(
-            `SELECT COALESCE(SUM(room_quantity), 0)::int as hold_cnt
-             FROM public.booking_holds
-             WHERE category_id = $1 AND expires_at > NOW()
-               AND daterange(check_in_date, check_out_date, '[)') && daterange($2::date, $3::date, '[)');`,
-            [catUuid, checkIn, checkOut]
-          );
-          const remaining = totalPhys - maintCnt - Number(occRes.rows[0]?.booked_cnt || 0) - Number(holdRes.rows[0]?.hold_cnt || 0);
-          if (remaining < roomsCount) {
-            throw new Error(
-              `Conflict: Insufficient rooms remaining in ${availCheck.category.name} for ${checkIn} to ${checkOut} (available: ${Math.max(0, remaining)}).`
+          if (grpCatUuid) {
+            const physRes = await client.query(
+              `SELECT COUNT(*)::int as total_phys,
+                      COUNT(*) FILTER (WHERE operational_status IN ('maintenance', 'out_of_service'))::int as maint_cnt
+               FROM public.rooms WHERE category_id = $1 AND is_active = true;`,
+              [grpCatUuid]
             );
+            const totalPhys = Number(physRes.rows[0]?.total_phys || 0);
+            const maintCnt = Number(physRes.rows[0]?.maint_cnt || 0);
+
+            const occRes = await client.query(
+              `SELECT (
+                COALESCE((
+                  SELECT COUNT(*)::int
+                  FROM public.booking_rooms br
+                  JOIN public.bookings b ON b.id = br.booking_id
+                  WHERE b.status NOT IN ('cancelled', 'no_show', 'checked_out')
+                    AND COALESCE(br.status, 'confirmed') NOT IN ('cancelled', 'checked_out')
+                    AND (br.category_id = $1 OR (br.category_id IS NULL AND (b.category_id IN ($2, $3) OR b.category_name ILIKE $4)))
+                    AND daterange(b.check_in_date, b.check_out_date, '[)') && daterange($5::date, $6::date, '[)')
+                ), 0) +
+                COALESCE((
+                  SELECT SUM(GREATEST(1, b.rooms_count))::int
+                  FROM public.bookings b
+                  WHERE b.status NOT IN ('cancelled', 'no_show', 'checked_out')
+                    AND NOT EXISTS (SELECT 1 FROM public.booking_rooms br2 WHERE br2.booking_id = b.id)
+                    AND (b.category_id IN ($1::text, $2, $3) OR b.category_name ILIKE $4)
+                    AND daterange(b.check_in_date, b.check_out_date, '[)') && daterange($5::date, $6::date, '[)')
+                ), 0)
+              )::int as booked_cnt;`,
+              [grpCatUuid, groupAvail.category.id, grpCatSlug, groupAvail.category.name, checkIn, checkOut]
+            );
+            const holdRes = await client.query(
+              `SELECT COALESCE(SUM(room_quantity), 0)::int as hold_cnt
+               FROM public.booking_holds
+               WHERE category_id = $1 AND expires_at > NOW()
+                 AND daterange(check_in_date, check_out_date, '[)') && daterange($2::date, $3::date, '[)');`,
+              [grpCatUuid, checkIn, checkOut]
+            );
+            const remaining = totalPhys - maintCnt - Number(occRes.rows[0]?.booked_cnt || 0) - Number(holdRes.rows[0]?.hold_cnt || 0);
+            if (remaining < reqGroup.roomsCount) {
+              throw new Error(
+                `Conflict: Insufficient rooms remaining in ${groupAvail.category.name} for ${checkIn} to ${checkOut} (available: ${Math.max(0, remaining)}).`
+              );
+            }
           }
         }
 
@@ -579,20 +708,34 @@ export class OtaBookingService {
             `UPDATE public.guests
              SET full_name = COALESCE(NULLIF($1, ''), full_name),
                  email = COALESCE(NULLIF($2, ''), email),
+                 id_type = COALESCE(NULLIF($3, ''), id_type),
+                 id_number = COALESCE(NULLIF($4, ''), id_number),
+                 city = COALESCE(NULLIF($5, ''), city),
                  total_stays = total_stays + 1,
                  updated_at = NOW()
-             WHERE id = $3;`,
-            [input.guestName.trim(), input.guestEmail?.trim() || '', guestUuid]
+             WHERE id = $6;`,
+            [
+              input.guestName.trim(),
+              input.guestEmail?.trim() || '',
+              input.idProofType?.trim() || '',
+              input.idProofNumber?.trim() || '',
+              input.cityOfOrigin?.trim() || '',
+              guestUuid,
+            ]
           );
         } else {
           const gIns = await client.query(
-            `INSERT INTO public.guests (full_name, phone, email, country, total_stays, notes, created_at, updated_at)
-             VALUES ($1, $2, $3, 'India', 1, $4, NOW(), NOW())
+            `INSERT INTO public.guests (full_name, phone, email, id_type, id_number, city, country, total_stays, notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, NOW(), NOW())
              RETURNING id;`,
             [
               input.guestName.trim(),
               input.guestPhone.trim(),
               input.guestEmail?.trim() || null,
+              input.idProofType?.trim() || null,
+              input.idProofNumber?.trim() || null,
+              input.cityOfOrigin?.trim() || null,
+              input.nationality === 'Foreigner' ? 'International' : 'India',
               input.guestRemarks?.trim() || null,
             ]
           );
@@ -612,6 +755,7 @@ export class OtaBookingService {
             booking_source, special_requests, internal_notes,
             checked_in_at, assigned_room_id, assigned_room_number, assigned_room_numbers,
             category_id, category_name, room_assigned_by,
+            id_proof_type, id_proof_number, pricing_mode, nationality, city_of_origin, purpose_of_visit,
             ota_platform, ota_platform_name, ota_voucher_id, ota_external_confirmation_no,
             ota_booking_date, ota_payment_responsibility, ota_payment_reference,
             ota_currency, ota_tax_supplied, ota_settlement_status,
@@ -624,10 +768,11 @@ export class OtaBookingService {
             $15, $16, $17,
             $18, $19, $20, $21,
             $22, $23, $24,
-            $25, $26, $27, $28,
-            $29, $30, $31,
-            $32, $33, $34,
-            $35, $36, NOW(), NOW()
+            $25, $26, $27, $28, $29, $30,
+            $31, $32, $33, $34,
+            $35, $36, $37,
+            $38, $39, $40,
+            $41, $42, NOW(), NOW()
           ) RETURNING id;`,
           [
             bookingRef,
@@ -638,8 +783,8 @@ export class OtaBookingService {
             Number(input.childrenCount || 0),
             roomsCount,
             initialStatus,
-            isPrepaid ? 'successful' : 'pay_at_hotel',
-            isPrepaid ? 'online' : 'pay_at_hotel',
+            initialOtaPaymentStatus,
+            isPrepaid ? 'online' : (payAtHotelCollected > 0 && input.paymentMethod ? input.paymentMethod : 'pay_at_hotel'),
             subtotalAmount,
             taxAmount,
             grossAmount,
@@ -654,6 +799,12 @@ export class OtaBookingService {
             availCheck.category.id,
             availCheck.category.name,
             primaryRoom ? session.name : null,
+            input.idProofType?.trim() || null,
+            input.idProofNumber?.trim() || null,
+            pricingMode,
+            input.nationality || 'Indian',
+            input.cityOfOrigin?.trim() || null,
+            input.purposeOfVisit?.trim() || null,
             platformId,
             platformName,
             voucherId,
@@ -684,6 +835,14 @@ export class OtaBookingService {
             const rRow = await client.query(`SELECT id FROM public.rooms WHERE room_number = $1 LIMIT 1;`, [item.room_number]);
             roomUuid = rRow.rows[0]?.id || null;
           }
+          let itemCatUuid: string | null = catUuid;
+          if (item.category_id && item.category_id !== availCheck.category.id) {
+            const itemCatRow = await client.query(
+              `SELECT id FROM public.room_categories WHERE id::text = $1 OR slug = $1 OR name ILIKE $2 LIMIT 1;`,
+              [item.category_id, item.category_name || item.category_id]
+            );
+            if (itemCatRow.rows[0]?.id) itemCatUuid = itemCatRow.rows[0].id;
+          }
           const brIns = await client.query(
             `INSERT INTO public.booking_rooms (
               booking_id, category_id, assigned_room_id, price_per_night,
@@ -692,7 +851,7 @@ export class OtaBookingService {
             RETURNING id;`,
             [
               bookingUuid,
-              catUuid,
+              itemCatUuid,
               roomUuid,
               derivedPricePerNight,
               item.room_number || null,
@@ -740,7 +899,7 @@ export class OtaBookingService {
         );
 
         // 9. Update physical room status if today stay and rooms assigned
-        const today = new Date().toISOString().slice(0, 10);
+        const today = getISTTodayKey();
         if (checkIn <= today && checkOut > today && assignedNumbersArray.length > 0) {
           await client.query(
             `UPDATE public.rooms
@@ -789,14 +948,20 @@ export class OtaBookingService {
           children_count: Number(input.childrenCount || 0),
           rooms_count: roomsCount,
           status: initialStatus,
-          payment_status: isPrepaid ? 'successful' : 'pay_at_hotel',
-          payment_method: isPrepaid ? 'online' : 'pay_at_hotel',
+          payment_status: initialOtaPaymentStatus,
+          payment_method: isPrepaid ? 'online' : (payAtHotelCollected > 0 && input.paymentMethod ? input.paymentMethod : 'pay_at_hotel'),
+          pricing_mode: pricingMode,
           subtotal_amount: subtotalAmount,
           room_charges_amount: subtotalAmount,
           tax_amount: taxAmount,
           additional_charges_amount: 0,
           total_amount: grossAmount,
           paid_amount: isPrepaid ? grossAmount : 0,
+          id_proof_type: input.idProofType?.trim() || undefined,
+          id_proof_number: input.idProofNumber?.trim() || undefined,
+          nationality: input.nationality || 'Indian',
+          city_of_origin: input.cityOfOrigin?.trim(),
+          purpose_of_visit: input.purposeOfVisit?.trim(),
           booking_source: bookingSource,
           special_requests: mergedRequests,
           internal_notes: notesSummary,
@@ -839,26 +1004,19 @@ export class OtaBookingService {
     } else {
       // Isolated in-memory / VITEST execution path preserving identical validations & semantics
       await repo.ensureGuestsLoaded();
-      const normPhone = normalizePhone10(input.guestPhone);
-      let guest =
-        (input.matchedGuestId && repo.getGuests().find((g) => g.id === input.matchedGuestId)) ||
-        repo.getGuests().find((g) => normalizePhone10(g.phone) === normPhone);
-
-      if (guest) {
-        guest.total_stays = (guest.total_stays || 0) + 1;
-        guest.full_name = input.guestName.trim() || guest.full_name;
-      } else {
-        guest = {
-          id: `gst-ota-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          full_name: input.guestName.trim(),
-          phone: input.guestPhone.trim(),
-          email: input.guestEmail?.trim() || '',
-          country: 'India',
-          total_stays: 1,
-          created_at: nowIso,
-        };
-        (repo as any).guests?.push(guest);
-      }
+      const guest = repo.upsertGuestRecord({
+        guestId: input.matchedGuestId,
+        fullName: input.guestName,
+        phone: input.guestPhone,
+        email: input.guestEmail,
+        idProofType: input.idProofType,
+        idProofNumber: input.idProofNumber,
+        nationality: input.nationality || 'Indian',
+        cityOfOrigin: input.cityOfOrigin,
+        purposeOfVisit: input.purposeOfVisit,
+        notes: input.guestRemarks,
+        incrementStays: true,
+      });
 
       const primaryRoom = assignedRoomsList[0];
       const assignedNumbersArray = assignedRoomsList.map((r) => r.room_number);
@@ -870,6 +1028,11 @@ export class OtaBookingService {
         guest_name: input.guestName.trim(),
         guest_phone: input.guestPhone.trim(),
         guest_email: input.guestEmail?.trim() || '',
+        id_proof_type: input.idProofType?.trim() || undefined,
+        id_proof_number: input.idProofNumber?.trim() || undefined,
+        nationality: input.nationality || 'Indian',
+        city_of_origin: input.cityOfOrigin?.trim(),
+        purpose_of_visit: input.purposeOfVisit?.trim(),
         check_in_date: checkIn,
         check_out_date: checkOut,
         category_id: availCheck.category.id,
@@ -882,8 +1045,9 @@ export class OtaBookingService {
         children_count: Number(input.childrenCount || 0),
         rooms_count: roomsCount,
         status: initialStatus,
-        payment_status: isPrepaid ? 'successful' : 'pay_at_hotel',
-        payment_method: isPrepaid ? 'online' : 'pay_at_hotel',
+        payment_status: initialOtaPaymentStatus,
+        payment_method: isPrepaid ? 'online' : (payAtHotelCollected > 0 && input.paymentMethod ? input.paymentMethod : 'pay_at_hotel'),
+        pricing_mode: pricingMode,
         subtotal_amount: subtotalAmount,
         room_charges_amount: subtotalAmount,
         tax_amount: taxAmount,
@@ -914,13 +1078,36 @@ export class OtaBookingService {
     // Commit post-persistence cache & realtime events
     repo.upsertBookingCache(persistedBooking);
     await repo.ensureGuestsLoaded();
+
+    let counterPayment: PaymentRecord | undefined;
+    if (!isPrepaid && payAtHotelCollected > 0) {
+      const payMethod: PaymentMethod =
+        input.paymentMethod === 'upi' || input.paymentMethod === 'card' || input.paymentMethod === 'cash'
+          ? input.paymentMethod
+          : 'cash';
+      counterPayment = await repo.recordPayment(
+        {
+          booking_reference: persistedBooking.booking_reference,
+          guest_name: persistedBooking.guest_name,
+          amount: payAtHotelCollected,
+          currency: input.currency?.trim() || 'INR',
+          payment_method: payMethod,
+          payment_reference: input.paymentReference,
+          status: 'successful',
+          paid_at: nowIso,
+        },
+        session.name
+      );
+      persistedBooking = repo.getBookingByReference(persistedBooking.booking_reference) || persistedBooking;
+    }
+
     repo.broadcastEvent('booking_created', persistedBooking, session.name);
     repo.broadcastEvent('ota_booking_created', persistedBooking, session.name);
     if (persistedBooking.assigned_room_number) {
       repo.broadcastEvent('room_status_changed', { roomNumber: persistedBooking.assigned_room_number }, session.name);
     }
 
-    return { reservation: persistedBooking, isIdempotentReplay: false };
+    return { reservation: persistedBooking, isIdempotentReplay: false, payment: counterPayment };
   }
 
   static async allocateRoomInventory(

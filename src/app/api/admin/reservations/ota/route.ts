@@ -229,7 +229,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Default: Create OTA Booking (supports both simplified fields & backward-compatible payload names)
-    const { reservation, isIdempotentReplay } = await OtaBookingService.createOtaBooking(auth.session, {
+    const { reservation, isIdempotentReplay, payment } = await OtaBookingService.createOtaBooking(auth.session, {
       otaPlatform: body.otaPlatform || body.channelId || '',
       otaPlatformName: body.otaPlatformName || body.channelName,
       otaVoucherId: body.otaVoucherId || body.otaBookingReference || '',
@@ -239,6 +239,7 @@ export async function POST(req: NextRequest) {
       roomsCount: Number(body.roomsCount || 1),
       assignedRoomNumber: body.assignedRoomNumber,
       assignedRoomNumbers: body.assignedRoomNumbers,
+      rooms: Array.isArray(body.rooms) ? body.rooms : undefined,
       roomPreference: body.roomPreference,
       checkInDate: body.checkInDate,
       checkOutDate: body.checkOutDate,
@@ -248,14 +249,23 @@ export async function POST(req: NextRequest) {
       guestPhone: body.guestPhone || '',
       guestEmail: body.guestEmail,
       matchedGuestId: body.matchedGuestId,
+      idProofType: body.idProofType,
+      idProofNumber: body.idProofNumber,
+      nationality: body.nationality,
+      cityOfOrigin: body.cityOfOrigin,
+      purposeOfVisit: body.purposeOfVisit,
       specialRequests: body.specialRequests,
       guestRemarks: body.guestRemarks,
       paymentResponsibility: body.paymentResponsibility || body.paymentCollectionType || 'prepaid_by_ota',
       otaPaymentReference: body.otaPaymentReference,
       currency: body.currency || 'INR',
+      pricingMode: body.pricingMode,
       grossVoucherAmount: Number(body.grossVoucherAmount ?? body.totalAmountInr),
       taxAmount: body.taxAmount !== undefined ? Number(body.taxAmount) : undefined,
       taxSupplied: Boolean(body.taxSupplied),
+      amountCollected: body.amountCollected !== undefined ? Number(body.amountCollected) : undefined,
+      paymentMethod: body.paymentMethod,
+      paymentReference: body.paymentReference,
       instantCheckIn: Boolean(body.instantCheckIn),
       idempotencyKey: body.idempotencyKey,
     });
@@ -277,6 +287,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       reservation,
+      payment,
       isExisting: false,
       isIdempotentReplay,
       message: isIdempotentReplay

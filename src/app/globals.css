@@ -42,7 +42,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   max-width: 100vw;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
   min-height: 100%;
 }
@@ -75,6 +75,11 @@ button, a, input, select, textarea {
 
 .safe-bottom-floating {
   bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Prevent Tailwind space-y-* parent margins from shifting fixed modals/toasts downward */
+[class*="space-y-"] > .fixed {
+  margin-top: 0 !important;
 }
 
 /* Prevent iOS Safari unwanted auto-zoom when tapping inputs */

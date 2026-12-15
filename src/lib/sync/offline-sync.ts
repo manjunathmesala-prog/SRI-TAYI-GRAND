@@ -239,6 +239,8 @@ async function sendOperationToServer(op: SyncOperation): Promise<any> {
       endpoint = '/api/walk-in/book';
       break;
     case 'room_status':
+      endpoint = '/api/admin/rooms';
+      break;
     case 'housekeeping':
       endpoint = '/api/admin/housekeeping';
       break;
@@ -246,7 +248,10 @@ async function sendOperationToServer(op: SyncOperation): Promise<any> {
       endpoint = '/api/admin/maintenance';
       break;
     case 'cash_shift':
-      endpoint = '/api/admin/cashbook';
+      endpoint =
+        op.payload?.action === 'record_transaction'
+          ? '/api/admin/cashbook'
+          : '/api/admin/shifts/unified';
       break;
     case 'expense':
       endpoint = '/api/admin/expenses';
@@ -261,19 +266,16 @@ async function sendOperationToServer(op: SyncOperation): Promise<any> {
       endpoint = '/api/sync/operations';
   }
 
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('stg_token') : null;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Idempotency-Key': op.operation_id,
     'X-Device-Id': op.device_id,
   };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
 
   const res = await fetch(endpoint, {
     method,
     headers,
+    credentials: 'same-origin',
     body: JSON.stringify(op.payload),
   });
 

@@ -1,19 +1,15 @@
 import { NextResponse } from 'next/server';
-import { getRazorpayClient } from '@/lib/razorpay';
-import { repo } from '@/lib/db/repository';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { createAuthoritativeRazorpayOrder } from '@/lib/services/razorpay-order-service';
 
 export async function POST(request: Request) {
   try {
-    const keyId = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-    if (!keyId || !keySecret) {
+    const clientIp = getClientIp(request);
+    const rateCheck = checkRateLimit(`create-order:${clientIp}`, 15, 5 * 60 * 1000);
+    if (!rateCheck.allowed) {
       return NextResponse.json(
-        {
-          success: false,
-          error: 'Razorpay authentication failed: missing or unconfigured API credentials.',
-        },
-        { status: 401 }
+        { success: false, error: `Too many requests. Retry in ${rateCheck.retryAfterSeconds}s.` },
+        { status: 429 }
       );
     }
 
@@ -27,80 +23,41 @@ export async function POST(request: Request) {
       );
     }
 
-    const rawAmount = body.amount ?? body.amountInPaise;
-    const currency = body.currency || 'INR';
-    const receipt = (body.receipt || body.bookingReference || `rcpt_${Date.now()}`).substring(0, 40);
-    const notes = body.notes || {};
+    const notesInput = (body.notes && typeof body.notes === 'object' ? body.notes : {}) as Record<string, any>;
+    const result = await createAuthoritativeRazorpayOrder({
+      request,
+      bookingReference: typeof body.bookingReference === 'string' ? body.bookingReference.trim() : '',
+      categoryId: body.categoryId ? String(body.categoryId) : undefined,
+      checkIn: body.checkIn ? String(body.checkIn) : undefined,
+      checkOut: body.checkOut ? String(body.checkOut) : undefined,
+      roomsCount: Number(body.roomsCount || 1),
+      adultsCount: Number(body.adultsCount || 1),
+      childrenCount: Number(body.childrenCount || 0),
+      guestName: typeof notesInput.customer_name === 'string' ? notesInput.customer_name.trim() : body.guestName,
+      guestEmail: typeof notesInput.customer_email === 'string' ? notesInput.customer_email.trim() : body.guestEmail,
+      guestPhone: typeof notesInput.customer_phone === 'string' ? notesInput.customer_phone.trim() : body.guestPhone,
+      paymentPlan: body.paymentPlan,
+      advanceAmount: body.advanceAmount,
+      rawAmountPaiseOrRupees: body.amount ?? body.amountInPaise,
+      currency: body.currency,
+      allowStaffRawAmount: true,
+    });
 
-    // Validate amount
-    const amount = Number(rawAmount);
-    if (!Number.isFinite(amount)) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid amount. Numeric amount in paise is required.' },
-        { status: 400 }
-      );
-    }
-
-    // Minimum order amount: 100 paise (₹1.00)
-    if (amount < 100) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'Order amount must be at least 100 paise (₹1.00).',
-        },
-        { status: 400 }
-      );
-    }
-
-    const amountInPaise = Math.round(amount);
-
-    // Call Razorpay API
-    let razorpayOrder: any;
-    try {
-      const razorpay = getRazorpayClient();
-      razorpayOrder = await razorpay.orders.create({
-        amount: amountInPaise,
-        currency,
-        receipt,
-        notes: {
-          hotel: 'SRI TAYI GRAND',
-          ...notes,
-        },
-      });
-    } catch (apiErr: any) {
-      console.error('[API /api/create-order] Razorpay API Error:', apiErr);
-      const statusCode = apiErr?.statusCode === 401 ? 401 : 500;
-      const errorMsg = apiErr?.error?.description || apiErr?.message || 'Failed to create order with Razorpay';
-      return NextResponse.json({ success: false, error: errorMsg }, { status: statusCode });
-    }
-
-    // Record order in system repository ledger if available
-    try {
-      repo.createPaymentOrder({
-        booking_reference: receipt,
-        guest_name: notes.customer_name || 'Guest',
-        guest_email: notes.customer_email || '',
-        guest_phone: notes.customer_phone || '',
-        amount_paise: razorpayOrder.amount,
-        amount_rupees: razorpayOrder.amount / 100,
-        currency: razorpayOrder.currency,
-        status: 'PENDING',
-        razorpay_order_id: razorpayOrder.id,
-        receipt: razorpayOrder.receipt,
-        notes: notes || {},
-      });
-    } catch (repoErr) {
-      // Non-blocking ledger recording
-      console.warn('[API /api/create-order] Repository record warning:', repoErr);
+    if (!result.ok) {
+      return NextResponse.json({ success: false, error: result.error }, { status: result.status });
     }
 
     return NextResponse.json({
       success: true,
-      order_id: razorpayOrder.id,
-      amount: razorpayOrder.amount,
-      currency: razorpayOrder.currency,
-      receipt: razorpayOrder.receipt,
-      key_id: keyId,
+      order_id: result.orderId,
+      amount: result.amount,
+      amountRupees: result.amountRupees,
+      bookingTotalRupees: result.bookingTotalRupees,
+      remainingAfterThisRupees: result.remainingAfterThisRupees,
+      paymentPurpose: result.paymentPurpose,
+      currency: result.currency,
+      receipt: result.receipt,
+      key_id: result.keyId,
     });
   } catch (err: unknown) {
     console.error('[API /api/create-order] Internal Error:', err);

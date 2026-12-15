@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 export default function ReportsAdminPage() {
   const { t, formatCurrency, formatDate, isTelugu } = useAdminLanguage();
@@ -99,7 +100,7 @@ export default function ReportsAdminPage() {
     setClosingErrorMsg(null);
 
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getISTTodayKey();
       const res = await fetch('/api/admin/daily-closing', {
         method: 'POST',
         headers: getAdminHeaders({
@@ -152,7 +153,7 @@ export default function ReportsAdminPage() {
   const cashDiscrepancy = actualCash - expectedDrawerCash;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/60">
         <div>
@@ -180,7 +181,7 @@ export default function ReportsAdminPage() {
       </div>
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
         <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-5 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
           <span className="text-[11px] uppercase tracking-wider font-semibold text-[#786A5B]">
             {isTelugu ? 'మొత్తం ఆదాయం' : 'Cumulative Revenue'}
@@ -257,7 +258,7 @@ export default function ReportsAdminPage() {
         )}
 
         {/* Metric Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 xs:grid-cols-2 md:grid-cols-4 gap-3.5 sm:gap-4">
           <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-1">
             <span className="text-[10px] uppercase font-semibold text-[#D8AD56]">
               {isTelugu ? 'నేటి నగదు రసీదులు' : "Cash Receipts"}
@@ -375,7 +376,7 @@ export default function ReportsAdminPage() {
           <h3 className="font-serif text-sm font-bold text-[#D8AD56] uppercase tracking-wider mb-2">
             {isTelugu ? 'చారిత్రక నైట్ ఆడిట్ రికార్డులు' : 'Historical Night Audit Records'}
           </h3>
-          <div className="rounded-xl border border-white/10 overflow-hidden bg-black/20">
+          <div className="rounded-xl border border-white/10 overflow-x-auto touch-scroll bg-black/20">
             <table className="w-full text-left text-xs">
               <thead className="bg-white/5 text-[#EFE3D6]/70 text-[10px] uppercase border-b border-white/10">
                 <tr>

@@ -78,12 +78,24 @@ export function checkRateLimit(
 }
 
 /**
- * Extracts a best-effort client IP from standard Next.js request headers.
+ * Extracts a best-effort client IP, prioritizing platform-verified edge headers
+ * before untrusted X-Forwarded-For values to reduce header-spoofing bypasses.
  */
-export function getClientIp(req: Request): string {
-  const forwardedFor = req.headers.get('x-forwarded-for');
-  if (forwardedFor) {
-    return forwardedFor.split(',')[0].trim();
+function normalizeIpCandidate(raw: string | null): string | null {
+  if (!raw) return null;
+  const candidate = raw.split(',')[0].trim();
+  if (/^[0-9a-fA-F:.]{3,45}$/.test(candidate)) {
+    return candidate;
   }
-  return req.headers.get('x-real-ip') || '127.0.0.1';
+  return null;
+}
+
+export function getClientIp(req: Request): string {
+  return (
+    normalizeIpCandidate(req.headers.get('x-vercel-forwarded-for')) ||
+    normalizeIpCandidate(req.headers.get('cf-connecting-ip')) ||
+    normalizeIpCandidate(req.headers.get('x-real-ip')) ||
+    normalizeIpCandidate(req.headers.get('x-forwarded-for')) ||
+    'unknown'
+  );
 }

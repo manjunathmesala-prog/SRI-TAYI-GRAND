@@ -1,9 +1,9 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import NextLink from 'next/link';
 import {
   HallEnquiry,
-  HallEnquiryStatus,
   ConventionQuote,
 } from '@/types';
 import { getAdminHeaders } from '@/lib/auth-storage';
@@ -17,23 +17,16 @@ import {
   Printer,
 } from 'lucide-react';
 import { useRealtimeSync } from '@/lib/realtime-client';
-import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 
 export default function ConventionHallAdminPage() {
   const { isTelugu } = useAdminLanguage();
-  const [activeTab, setActiveTab] = useState<'quotes' | 'builder' | 'enquiries'>('builder');
+  const [activeTab, setActiveTab] = useState<'quotes' | 'builder'>('builder');
   const [searchQuery, setSearchQuery] = useState('');
   const [enquiries, setEnquiries] = useState<HallEnquiry[]>([]);
   const [quotes, setQuotes] = useState<ConventionQuote[]>([]);
   const [loading, setLoading] = useState(true);
-
-  // Enquiry Management Modal
-  const [selectedEnquiry, setSelectedEnquiry] = useState<HallEnquiry | null>(null);
-  const [enqStatus, setEnqStatus] = useState<HallEnquiryStatus>('new');
-  const [enqQuotedAmount, setEnqQuotedAmount] = useState<number>(45000);
-  const [enqAdvanceAmount, setEnqAdvanceAmount] = useState<number>(15000);
-  const [enqAdminNotes, setEnqAdminNotes] = useState('');
+  const [sourceEnquiryId, setSourceEnquiryId] = useState<string | undefined>(undefined);
 
   // Simplified Quotation Builder Form State (Hall Rental & Custom Event Details)
   const [clientName, setClientName] = useState('');
@@ -78,6 +71,24 @@ export default function ConventionHallAdminPage() {
     fetchData();
   }, [fetchData]);
 
+  // Pre-fill Quote Builder when navigated from /admin/enquiries?enquiryId=...
+  useEffect(() => {
+    if (typeof window === 'undefined' || enquiries.length === 0) return;
+    const enquiryIdParam = new URLSearchParams(window.location.search).get('enquiryId');
+    if (!enquiryIdParam || sourceEnquiryId === enquiryIdParam) return;
+    const matched = enquiries.find((e) => e.id === enquiryIdParam || e.enquiry_reference === enquiryIdParam);
+    if (matched) {
+      setSourceEnquiryId(matched.id);
+      setClientName(matched.name);
+      setClientPhone(matched.phone);
+      setClientEmail(matched.email || '');
+      setEventName(matched.event_type || 'Convention Event');
+      if (matched.event_date) setEventDate(matched.event_date);
+      if (matched.expected_guests) setGuestCount(matched.expected_guests);
+      setActiveTab('builder');
+    }
+  }, [enquiries, sourceEnquiryId]);
+
   useRealtimeSync({
     onRefresh: fetchData,
   });
@@ -105,6 +116,7 @@ export default function ConventionHallAdminPage() {
         }),
         body: JSON.stringify({
           action: 'create_quote',
+          ...(sourceEnquiryId ? { enquiry_id: sourceEnquiryId } : {}),
           client_name: clientName,
           client_phone: clientPhone,
           client_email: clientEmail,
@@ -137,6 +149,7 @@ export default function ConventionHallAdminPage() {
       setClientPhone('');
       setClientEmail('');
       setEventName('');
+      setSourceEnquiryId(undefined);
       await fetchData();
       setViewingQuoteForPrint(data.quote);
       setActiveTab('quotes');
@@ -144,51 +157,6 @@ export default function ConventionHallAdminPage() {
       showToast('error', err.message || 'Error generating quote');
     } finally {
       setIsSubmittingQuote(false);
-    }
-  };
-
-  // Convert Enquiry into Quote Form
-  const handleBuildQuoteFromEnquiry = (enq: HallEnquiry) => {
-    setClientName(enq.name);
-    setClientPhone(enq.phone);
-    setClientEmail(enq.email || '');
-    setEventName(enq.event_type || 'Convention Event');
-    setEventDate(enq.event_date);
-    setGuestCount(enq.expected_guests || 250);
-    setActiveTab('builder');
-  };
-
-  // Save Enquiry Status
-  const handleSaveEnquiry = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedEnquiry) return;
-
-    try {
-      const res = await fetch('/api/admin/convention-hall', {
-        method: 'POST',
-        headers: getAdminHeaders({
-          'Content-Type': 'application/json',
-        }),
-        body: JSON.stringify({
-          action: 'update_enquiry',
-          id: selectedEnquiry.id,
-          status: enqStatus,
-          admin_notes: enqAdminNotes,
-          quoted_amount: Number(enqQuotedAmount),
-          advance_amount: Number(enqAdvanceAmount),
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to update enquiry');
-      }
-
-      setSelectedEnquiry(null);
-      showToast('success', 'Enquiry status and quote updated successfully.');
-      await fetchData();
-    } catch (err: any) {
-      showToast('error', err.message || 'Error saving enquiry');
     }
   };
 
@@ -218,19 +186,12 @@ export default function ConventionHallAdminPage() {
     q.client_phone.includes(searchQuery)
   );
 
-  const filteredEnquiries = enquiries.filter((e) =>
-    e.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    e.enquiry_reference.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    e.phone.includes(searchQuery) ||
-    e.event_type.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
+    <div className="space-y-8 max-w-7xl mx-auto w-full min-w-0">
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
             toast.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : 'bg-rose-50 text-rose-900 border-rose-200'
@@ -296,7 +257,7 @@ export default function ConventionHallAdminPage() {
       </div>
 
       {/* Navigation Tabs */}
-      <div role="tablist" className="flex items-center gap-1.5 border-b border-[#E6D9C5] pb-2">
+      <div role="tablist" className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 border-b border-[#E6D9C5] pb-2">
         <button
           role="tab"
           aria-selected={activeTab === 'builder'}
@@ -325,19 +286,13 @@ export default function ConventionHallAdminPage() {
           <span>Quotations ({quotes.length})</span>
         </button>
 
-        <button
-          role="tab"
-          aria-selected={activeTab === 'enquiries'}
-          onClick={() => setActiveTab('enquiries')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-            activeTab === 'enquiries'
-              ? 'bg-[#2A1D13] text-[#EAD8B8] shadow-xs'
-              : 'text-[#786A5B] hover:text-[#2A1D13] hover:bg-[#FAF8F5]'
-          }`}
+        <NextLink
+          href="/admin/enquiries?type=convention"
+          className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-[#786A5B] hover:text-[#2A1D13] hover:bg-[#FAF8F5] transition-all flex items-center gap-1.5"
         >
           <Mail className="w-3.5 h-3.5 text-[#8D672F]" />
-          <span>Enquiries ({enquiries.length})</span>
-        </button>
+          <span>Enquiries Pipeline ({enquiries.length}) &rarr;</span>
+        </NextLink>
       </div>
 
       {/* TAB 1: INTERACTIVE BANQUET QUOTATION BUILDER */}
@@ -581,101 +536,12 @@ export default function ConventionHallAdminPage() {
         </div>
       )}
 
-      {/* TAB 3: INCOMING ENQUIRIES */}
-      {activeTab === 'enquiries' && (
-        <div className="bg-white rounded-2xl border border-[#D8AD56]/30 shadow-luxury overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#FAF7F2] text-[#786B61] uppercase tracking-wider text-[10px] border-b border-[#EFE3D6]">
-                <tr>
-                  <th className="py-3.5 px-4 font-semibold">Reference</th>
-                  <th className="py-3.5 px-4 font-semibold">Client Name</th>
-                  <th className="py-3.5 px-4 font-semibold">Contact</th>
-                  <th className="py-3.5 px-4 font-semibold">Event Type & Date</th>
-                  <th className="py-3.5 px-4 font-semibold">Expected Pax</th>
-                  <th className="py-3.5 px-4 font-semibold">Quoted & Advance</th>
-                  <th className="py-3.5 px-4 font-semibold">Status</th>
-                  <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFE3D6] text-[#241912]">
-                {filteredEnquiries.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="py-10 text-center text-[#786B61]">
-                      No enquiry records found.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredEnquiries.map((e) => (
-                    <tr key={e.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-[#382216]">{e.enquiry_reference}</td>
-                      <td className="py-3.5 px-4 font-bold text-[#241912]">{e.name}</td>
-                      <td className="py-3.5 px-4">
-                        <div className="font-mono">{e.phone}</div>
-                        {e.email && <div className="text-[10px] text-[#786B61]">{e.email}</div>}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <div className="font-semibold text-[#241912]">{e.event_type}</div>
-                        <div className="text-[10px] text-[#786B61]">{e.event_date}</div>
-                      </td>
-                      <td className="py-3.5 px-4 font-bold text-xs">{e.expected_guests} Pax</td>
-                      <td className="py-3.5 px-4">
-                        {e.quoted_amount ? (
-                          <div>
-                            <span className="font-bold text-xs text-[#241912]">₹ {e.quoted_amount.toLocaleString('en-IN')}</span>
-                            {e.advance_amount ? (
-                              <div className="text-[10px] text-emerald-700">Adv: ₹{e.advance_amount.toLocaleString('en-IN')}</div>
-                            ) : null}
-                          </div>
-                        ) : (
-                          <span className="text-gray-400 italic">Not Quoted</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${getStatusBadge(e.status)}`}>
-                          {e.status.replace(/_/g, ' ')}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleBuildQuoteFromEnquiry(e)}
-                            className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold border border-amber-200 flex items-center gap-1 cursor-pointer"
-                            title="Generate Quote for Enquiry"
-                          >
-                            <Sparkles className="w-3 h-3 text-[#D8AD56]" />
-                            <span>Build Quote</span>
-                          </button>
-
-                          <button
-                            onClick={() => {
-                              setSelectedEnquiry(e);
-                              setEnqStatus(e.status);
-                              setEnqQuotedAmount(e.quoted_amount || 45000);
-                              setEnqAdvanceAmount(e.advance_amount || 15000);
-                              setEnqAdminNotes(e.admin_notes || '');
-                            }}
-                            className="px-2 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-[#382216] text-[11px] font-bold border border-stone-200 cursor-pointer"
-                          >
-                            Manage
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
       {/* MODAL: PRINTABLE BANQUET QUOTATION PROPOSAL VIEW */}
       {viewingQuoteForPrint && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/50 max-w-3xl w-full shadow-2xl p-8 space-y-6 my-8 text-[#241912] print:p-0 print:border-none">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/50 max-w-3xl w-full shadow-2xl p-4 sm:p-8 space-y-6 my-auto max-h-[90dvh] overflow-y-auto text-[#241912] print:p-0 print:border-none print:max-h-none print:overflow-visible">
             {/* Header / Actions Bar */}
-            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-4 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#EFE3D6] pb-4 print:hidden">
               <div className="flex items-center gap-2">
                 <Printer className="w-5 h-5 text-[#D8AD56]" />
                 <h3 className="font-serif text-lg font-bold">Banquet Quotation Proposal Preview</h3>
@@ -700,9 +566,9 @@ export default function ConventionHallAdminPage() {
             </div>
 
             {/* PRINTABLE LETTERHEAD AREA */}
-            <div className="border border-[#EFE3D6] rounded-2xl p-8 space-y-6 bg-gradient-to-b from-[#FAF7F2]/50 to-white">
+            <div className="border border-[#EFE3D6] rounded-2xl p-4 sm:p-8 space-y-6 bg-gradient-to-b from-[#FAF7F2]/50 to-white">
               {/* Hotel Header */}
-              <div className="flex items-start justify-between border-b-2 border-[#D8AD56] pb-6">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-[#D8AD56] pb-6">
                 <div>
                   <div className="text-[10px] tracking-widest uppercase font-bold text-[#D8AD56]">
                     LUXURY HOSPITALITY & CONVENTIONS
@@ -734,7 +600,7 @@ export default function ConventionHallAdminPage() {
               </div>
 
               {/* Client & Event Details */}
-              <div className="grid grid-cols-2 gap-6 bg-[#FAF7F2] rounded-xl p-4 border border-[#EFE3D6] text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 bg-[#FAF7F2] rounded-xl p-4 border border-[#EFE3D6] text-xs">
                 <div>
                   <span className="text-[10px] uppercase font-bold text-[#786B61] tracking-wider block">Quotation Prepared For</span>
                   <div className="font-serif font-bold text-base text-[#241912] mt-0.5">
@@ -763,7 +629,8 @@ export default function ConventionHallAdminPage() {
               {/* Itemized Cost Breakdown Table */}
               <div>
                 <h4 className="font-serif font-bold text-sm text-[#241912] mb-2">Itemized Convention Hall Breakdown</h4>
-                <table className="w-full text-xs border border-[#EFE3D6] rounded-lg overflow-hidden">
+                <div className="overflow-x-auto touch-scroll border border-[#EFE3D6] rounded-lg">
+                <table className="w-full min-w-[460px] text-xs">
                   <thead className="bg-[#FAF7F2] text-[#786B61] uppercase text-[10px] border-b border-[#EFE3D6]">
                     <tr>
                       <th className="py-2.5 px-3 text-left">Description</th>
@@ -836,6 +703,7 @@ export default function ConventionHallAdminPage() {
                     </tr>
                   </tfoot>
                 </table>
+                </div>
               </div>
 
               {/* Terms & Conditions */}
@@ -848,7 +716,7 @@ export default function ConventionHallAdminPage() {
               </div>
 
               {/* Sign-off signatures */}
-              <div className="pt-8 border-t border-[#EFE3D6] flex justify-between items-end text-xs">
+              <div className="pt-8 border-t border-[#EFE3D6] flex flex-wrap justify-between items-end gap-4 text-xs">
                 <div>
                   <div className="font-bold text-[#241912]">{viewingQuoteForPrint.created_by}</div>
                   <div className="text-[10px] text-[#786B61]">Event & Banquet Manager, Sri Tayi Grand</div>
@@ -863,90 +731,6 @@ export default function ConventionHallAdminPage() {
         </div>
       )}
 
-      {/* MODAL: MANAGE INCOMING ENQUIRY */}
-      {selectedEnquiry && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-md w-full shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
-              <h3 className="font-serif text-lg font-bold text-[#241912]">
-                Manage Enquiry: {selectedEnquiry.enquiry_reference}
-              </h3>
-              <button
-                onClick={() => setSelectedEnquiry(null)}
-                className="text-gray-400 hover:text-gray-600 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEnquiry} className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">Status</label>
-                <LuxurySelect
-                  size="md"
-                  variant="admin"
-                  value={enqStatus}
-                  onChange={(val) => setEnqStatus(val as any)}
-                  options={[
-                    { value: 'new', label: 'New Enquiry' },
-                    { value: 'contacted', label: 'Contacted' },
-                    { value: 'quotation_sent', label: 'Quotation Sent' },
-                    { value: 'confirmed', label: 'Confirmed / Booked' },
-                    { value: 'lost', label: 'Lost / Cancelled' },
-                  ]}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">Quoted (₹)</label>
-                  <input
-                    type="number"
-                    value={enqQuotedAmount}
-                    onChange={(e) => setEnqQuotedAmount(Number(e.target.value))}
-                    className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">Advance (₹)</label>
-                  <input
-                    type="number"
-                    value={enqAdvanceAmount}
-                    onChange={(e) => setEnqAdvanceAmount(Number(e.target.value))}
-                    className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">Admin Notes</label>
-                <textarea
-                  rows={2}
-                  value={enqAdminNotes}
-                  onChange={(e) => setEnqAdminNotes(e.target.value)}
-                  className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#EFE3D6]">
-                <button
-                  type="button"
-                  onClick={() => setSelectedEnquiry(null)}
-                  className="px-4 py-2 rounded-lg border border-gray-300 text-xs font-medium cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-lg bg-[#43001F] hover:bg-[#2E0015] text-white text-xs font-bold cursor-pointer"
-                >
-                  Save Changes
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

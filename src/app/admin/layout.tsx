@@ -26,11 +26,11 @@ export default function AdminLayout({
   return (
     <AdminLanguageProvider>
       <RBACProvider>
-        <div className="min-h-screen bg-[#FAF8F5] text-[#2A1D13] font-sans flex flex-col md:flex-row antialiased w-full overflow-x-hidden">
+        <div className="min-h-screen bg-[#FAF8F5] text-[#2A1D13] font-sans flex flex-col md:flex-row antialiased w-full overflow-x-clip">
           <AdminSidebar />
           <div className="md:pl-72 flex-1 flex flex-col min-w-0 w-full">
             <AdminHeader />
-            <main className="flex-1 flex flex-col min-w-0 w-full overflow-x-hidden p-3.5 sm:p-6 lg:p-8 pb-28 sm:pb-32 md:pb-8">
+            <main className="flex-1 flex flex-col min-w-0 w-full overflow-x-clip [&>*]:w-full [&>*]:min-w-0 p-3.5 sm:p-6 lg:p-8 pb-28 sm:pb-32 md:pb-8">
               {children}
             </main>
           </div>

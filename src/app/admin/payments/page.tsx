@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import {
   PaymentRecord,
   Expense,
@@ -32,10 +33,11 @@ import {
   Building2,
   Sliders,
 } from 'lucide-react';
-import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
+import { useRealtimeSync, adminOperations, cashbookClient, getAdminHeaders } from '@/lib/realtime-client';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 interface OtaSettlementItem {
   id: string;
@@ -95,7 +97,6 @@ export default function PaymentsAdminPage() {
 
   // Modals
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [showPaymentLinkModal, setShowPaymentLinkModal] = useState(false);
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [selectedPaymentForRefund, setSelectedPaymentForRefund] = useState<PaymentRecord | null>(null);
@@ -109,7 +110,7 @@ export default function PaymentsAdminPage() {
   const [recAdjustmentsAmount, setRecAdjustmentsAmount] = useState<string>('0');
   const [recSettlementAmount, setRecSettlementAmount] = useState<string>('');
   const [recSettlementDate, setRecSettlementDate] = useState<string>(
-    new Date().toISOString().slice(0, 10)
+    () => getISTTodayKey()
   );
   const [recSettlementReference, setRecSettlementReference] = useState<string>('');
   const [recStatus, setRecStatus] = useState<'pending' | 'partially_settled' | 'settled' | 'disputed'>('settled');
@@ -134,6 +135,12 @@ export default function PaymentsAdminPage() {
   const [generatedLinkUrl, setGeneratedLinkUrl] = useState<string | null>(null);
   const [linkCopySuccess, setLinkCopySuccess] = useState(false);
   const [isGeneratingLink, setIsGeneratingLink] = useState(false);
+  const [linkBookingSummary, setLinkBookingSummary] = useState<{
+    guestName: string;
+    totalAmount: number;
+    paidAmount: number;
+    remainingDue: number;
+  } | null>(null);
 
   // Refund Form
   const [refundType, setRefundType] = useState<'full' | 'partial'>('full');
@@ -143,13 +150,6 @@ export default function PaymentsAdminPage() {
   const [isProcessingRefund, setIsProcessingRefund] = useState(false);
   const [refundError, setRefundError] = useState<string | null>(null);
 
-  // New Expense Form
-  const [expTitle, setExpTitle] = useState('');
-  const [expCategory, setExpCategory] = useState<ExpenseCategory>('laundry');
-  const [expAmount, setExpAmount] = useState<number>(500);
-  const [expMethod, setExpMethod] = useState<PaymentMethod>('cash');
-  const [expDesc, setExpDesc] = useState('');
-  const [expReceipt, setExpReceipt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -161,7 +161,7 @@ export default function PaymentsAdminPage() {
   const fetchFinancials = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/payments', {
-        headers: authStorage.getAuthHeaders({ 'x-staff-role': 'Super Admin' }),
+        headers: getAdminHeaders(),
       });
       if (res.ok) {
         const data = await res.json();
@@ -175,7 +175,7 @@ export default function PaymentsAdminPage() {
 
       // Fetch expenses
       const expRes = await fetch('/api/admin/expenses', {
-        headers: authStorage.getAuthHeaders({ 'x-staff-role': 'Super Admin' }),
+        headers: getAdminHeaders(),
       });
       if (expRes.ok) {
         const expData = await expRes.json();
@@ -217,7 +217,7 @@ export default function PaymentsAdminPage() {
         ? String(item.settlement_amount)
         : String(item.gross_booking_amount ?? 0)
     );
-    setRecSettlementDate(item.settlement_date || new Date().toISOString().slice(0, 10));
+    setRecSettlementDate(item.settlement_date || getISTTodayKey());
     setRecSettlementReference(item.settlement_reference || '');
     setRecStatus(
       item.ota_settlement_status === 'not_applicable'
@@ -310,6 +310,9 @@ export default function PaymentsAdminPage() {
     .reduce((sum, p) => sum + p.amount, 0);
 
   const reconciledCount = payments.filter((p) => p.reconciled).length;
+  const pendingGatewayCount = payments.filter(
+    (p) => p.payment_method !== 'cash' && (p.status === 'pending' || !p.reconciled)
+  ).length;
   const pendingCount = payments.filter((p) => p.status === 'pending' || !p.reconciled).length;
   const totalRefunded = payments.reduce((sum, p) => sum + (p.refund_amount || 0), 0);
 
@@ -326,10 +329,7 @@ export default function PaymentsAdminPage() {
     try {
       const res = await fetch('/api/admin/payments/reconciliation', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-staff-role': 'Super Admin',
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to reconcile payments');
@@ -377,10 +377,7 @@ export default function PaymentsAdminPage() {
     try {
       const res = await fetch(`/api/admin/payments/${selectedPaymentForRefund.id}/refund`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-staff-role': 'Super Admin',
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           amount: finalAmount,
           reason: finalReason,
@@ -402,6 +399,43 @@ export default function PaymentsAdminPage() {
     }
   };
 
+  // Auto-lookup remaining booking due when staff enters a booking reference in Payment Link modal
+  useEffect(() => {
+    const cleanRef = linkBookingRef.trim();
+    if (!showPaymentLinkModal || cleanRef.length < 8) {
+      setLinkBookingSummary(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/bookings/verify?reference=${encodeURIComponent(cleanRef)}`, {
+          headers: getAdminHeaders(),
+        });
+        const data = await res.json();
+        if (res.ok && data.success && data.booking) {
+          const total = Number(data.booking.total_amount || 0);
+          const paid = Number(data.booking.paid_amount || 0);
+          const due = Math.max(0, Math.round((total - paid) * 100) / 100);
+          setLinkBookingSummary({
+            guestName: data.booking.guest_name || 'Guest',
+            totalAmount: total,
+            paidAmount: paid,
+            remainingDue: due,
+          });
+          if (due > 0) {
+            setLinkAmount(due);
+            setLinkDescription(paid > 0 ? 'Remaining Balance Settlement' : 'Room Booking Advance');
+          }
+        } else {
+          setLinkBookingSummary(null);
+        }
+      } catch {
+        setLinkBookingSummary(null);
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [linkBookingRef, showPaymentLinkModal]);
+
   // Create Payment Link Submit
   const handleGeneratePaymentLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -411,10 +445,7 @@ export default function PaymentsAdminPage() {
     try {
       const res = await fetch('/api/admin/payments/create-request', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-staff-role': 'Super Admin',
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           bookingReference: linkBookingRef,
           amount: Number(linkAmount),
@@ -446,10 +477,7 @@ export default function PaymentsAdminPage() {
     try {
       const res = await fetch('/api/admin/payments', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-staff-role': 'Super Admin',
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           bookingReference: paymentBookingRef,
           guestName: paymentGuestName || 'Hotel Guest',
@@ -475,57 +503,17 @@ export default function PaymentsAdminPage() {
     }
   };
 
-  // Create Expense Submit
-  const handleCreateExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!expTitle || expAmount <= 0) return;
-
-    setSubmitting(true);
-    try {
-      const res = await fetch('/api/admin/expenses', {
-        method: 'POST',
-        headers: authStorage.getAuthHeaders({
-          'Content-Type': 'application/json',
-          'x-staff-role': 'Accounts',
-        }),
-        body: JSON.stringify({
-          title: expTitle,
-          category: expCategory,
-          amount: Number(expAmount),
-          payment_method: expMethod,
-          description: expDesc,
-          receipt_ref: expReceipt,
-          recorded_by: 'Accounts Team',
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to record expense');
-
-      setShowExpenseModal(false);
-      setExpTitle('');
-      setExpDesc('');
-      setExpReceipt('');
-      setExpAmount(500);
-      showToast('success', `Expense "${expTitle}" recorded in financial ledger.`);
-      await fetchFinancials();
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to create expense');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleDeleteExpense = async (id: string) => {
     if (!confirm('Are you sure you want to remove this expense record?')) return;
     try {
       const res = await fetch(`/api/admin/expenses?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: authStorage.getAuthHeaders({ 'x-staff-role': 'Accounts' }),
+        headers: getAdminHeaders(),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to delete expense');
-      showToast('success', 'Expense record removed successfully.');
+      cashbookClient.invalidate();
+      showToast('success', data.message || 'Expense record removed successfully.');
       await fetchFinancials();
     } catch (err: any) {
       showToast('error', err.message || 'Failed to delete expense');
@@ -566,11 +554,11 @@ export default function PaymentsAdminPage() {
   const previewMessage = `Namaste! Sri Tayi Grand booking payment request for reference #${linkBookingRef || 'STG-BOOKING'}. Please complete your payment of ₹${Number(linkAmount || 0).toLocaleString('en-IN')} via: ${generatedLinkUrl || 'https://rzp.io/l/stg-preview'}. Thank you for choosing Sri Tayi Grand, Kadiri.`;
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
+    <div className="space-y-8 max-w-7xl mx-auto w-full min-w-0">
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
             toast.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : 'bg-rose-50 text-rose-900 border-rose-200'
@@ -626,6 +614,7 @@ export default function PaymentsAdminPage() {
               setLinkDescription('Room Booking Advance');
               setGeneratedLinkUrl(null);
               setLinkCopySuccess(false);
+              setLinkBookingSummary(null);
               setShowPaymentLinkModal(true);
             }}
             className="px-3.5 py-2.5 rounded-xl border border-[#E6D9C5] bg-white hover:bg-[#FAF6EE] text-[#8D672F] text-xs font-semibold transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
@@ -634,13 +623,14 @@ export default function PaymentsAdminPage() {
             <span>Payment Link</span>
           </button>
 
-          <button
-            onClick={() => setShowExpenseModal(true)}
+          <Link
+            href="/admin/expenses"
             className="px-3.5 py-2.5 rounded-xl border border-[#E6D9C5] bg-white hover:bg-[#FAF6EE] text-[#2A1D13] text-xs font-semibold transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
           >
             <Receipt className="w-3.5 h-3.5 text-[#8D672F]" />
-            <span>{isTelugu ? '+ ఖర్చు నమోదు' : '+ Expense'}</span>
-          </button>
+            <span>{isTelugu ? 'ఖర్చుల నిర్వహణ' : 'Record Expense'}</span>
+            <ExternalLink className="w-3 h-3 text-[#786A5B]" />
+          </Link>
 
           <button
             onClick={() => setShowPaymentModal(true)}
@@ -698,15 +688,17 @@ export default function PaymentsAdminPage() {
         </div>
 
         {/* Pending Count */}
-        <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-5 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
-          <div>
-            <span className="text-[10px] font-semibold text-[#786A5B] block">Pending Clearance</span>
+        <div className="min-w-0 bg-white rounded-2xl border border-[#E6D9C5]/80 p-5 shadow-[0_4px_20px_rgba(33,24,15,0.03)] flex items-center justify-between">
+          <div className="min-w-0">
+            <span className="text-[10px] font-semibold text-[#786A5B] block">Unreconciled Audit</span>
             <div className="font-serif text-2xl sm:text-3xl font-bold text-[#2A1D13] mt-1">
-              {pendingCount}
+              {pendingGatewayCount}
             </div>
-            <span className="text-[10px] text-amber-700 font-medium">Awaiting gateway settlement</span>
+            <span className="text-[10px] text-amber-700 font-medium block truncate">
+              Digital pending &bull; {pendingCount - pendingGatewayCount} counter cash
+            </span>
           </div>
-          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 border border-amber-200/60 flex items-center justify-center font-bold">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 border border-amber-200/60 flex items-center justify-center font-bold shrink-0">
             <Clock className="w-5 h-5" />
           </div>
         </div>
@@ -732,10 +724,10 @@ export default function PaymentsAdminPage() {
 
       {/* View Switcher Tabs & OTA Admin Config */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar w-fit border border-[#E6D9C5]/60">
+        <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1.5 rounded-2xl overflow-x-auto no-scrollbar max-w-full w-full sm:w-fit border border-[#E6D9C5]/60">
           <button
             onClick={() => setActiveTab('payments')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'payments'
                 ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
                 : 'text-[#786A5B] hover:text-[#2A1D13]'
@@ -745,7 +737,7 @@ export default function PaymentsAdminPage() {
           </button>
           <button
             onClick={() => setActiveTab('expenses')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'expenses'
                 ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
                 : 'text-[#786A5B] hover:text-[#2A1D13]'
@@ -755,7 +747,7 @@ export default function PaymentsAdminPage() {
           </button>
           <button
             onClick={() => setActiveTab('ota_settlements')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'ota_settlements'
                 ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
                 : 'text-[#786A5B] hover:text-[#2A1D13]'
@@ -1406,8 +1398,8 @@ export default function PaymentsAdminPage() {
 
       {/* MODAL: SEND PAYMENT LINK */}
       {showPaymentLinkModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-lg w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <Send className="w-5 h-5 text-[#1E3A8A]" />
@@ -1434,6 +1426,15 @@ export default function PaymentsAdminPage() {
                   placeholder="e.g. STG-20261109-8812"
                   className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6] font-mono focus:border-[#D8AD56] focus:outline-none"
                 />
+                {linkBookingSummary && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-[#FAF7F2] border border-[#E6D9C5] text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#2A1D13]">{linkBookingSummary.guestName}</span>
+                    <span className="font-mono text-[#786B61]">
+                      Total ₹{linkBookingSummary.totalAmount.toLocaleString('en-IN')} · Paid ₹{linkBookingSummary.paidAmount.toLocaleString('en-IN')} ·{' '}
+                      <strong className="text-amber-800">Due ₹{linkBookingSummary.remainingDue.toLocaleString('en-IN')}</strong>
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1549,8 +1550,8 @@ export default function PaymentsAdminPage() {
 
       {/* MODAL: PROCESS IN-APP REFUND */}
       {showRefundModal && selectedPaymentForRefund && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-rose-300 p-6 max-w-md w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-rose-300 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2 text-rose-700">
                 <RotateCcw className="w-5 h-5" />
@@ -1709,8 +1710,8 @@ export default function PaymentsAdminPage() {
 
       {/* RECORD PAYMENT MODAL */}
       {showPaymentModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-md w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <h3 className="font-serif text-lg font-bold text-[#241912]">Record Customer Payment</h3>
               <button onClick={() => setShowPaymentModal(false)} className="text-gray-400 hover:text-gray-600">
@@ -1801,140 +1802,10 @@ export default function PaymentsAdminPage() {
         </div>
       )}
 
-      {/* RECORD EXPENSE MODAL */}
-      {showExpenseModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-md w-full shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
-              <h3 className="font-serif text-lg font-bold text-[#241912]">Record Operational Expense</h3>
-              <button onClick={() => setShowExpenseModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateExpense} className="space-y-3.5">
-              <div>
-                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                  Expense Title *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={expTitle}
-                  onChange={(e) => setExpTitle(e.target.value)}
-                  placeholder="e.g. Laundry Dry Cleaning, Welcome Kit"
-                  className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                    Category *
-                  </label>
-                  <LuxurySelect
-                    size="md"
-                    variant="admin"
-                    value={expCategory}
-                    onChange={(val) => setExpCategory(val as any)}
-                    options={[
-                      { value: 'laundry', label: 'Laundry' },
-                      { value: 'maintenance', label: 'Maintenance' },
-                      { value: 'fnb_supplies', label: 'F&B Supplies' },
-                      { value: 'utilities', label: 'Utilities' },
-                      { value: 'staff_welfare', label: 'Staff Welfare' },
-                      { value: 'repairs', label: 'Repairs' },
-                      { value: 'marketing', label: 'Marketing' },
-                      { value: 'other', label: 'Other' },
-                    ]}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                    Payment Method *
-                  </label>
-                  <LuxurySelect
-                    size="md"
-                    variant="admin"
-                    value={expMethod}
-                    onChange={(val) => setExpMethod(val as any)}
-                    options={[
-                      { value: 'cash', label: 'Cash (Drawer)' },
-                      { value: 'upi', label: 'UPI' },
-                      { value: 'card', label: 'Card' },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                    Amount (₹) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={expAmount}
-                    onChange={(e) => setExpAmount(Number(e.target.value))}
-                    className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                    Receipt / Invoice Ref
-                  </label>
-                  <input
-                    type="text"
-                    value={expReceipt}
-                    onChange={(e) => setExpReceipt(e.target.value)}
-                    placeholder="e.g. INV-4921"
-                    className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                  Description / Vendor Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={expDesc}
-                  onChange={(e) => setExpDesc(e.target.value)}
-                  placeholder="Details of goods, services, or vendor"
-                  className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#EFE3D6]">
-                <button
-                  type="button"
-                  onClick={() => setShowExpenseModal(false)}
-                  className="px-4 py-2 rounded-lg border border-gray-300 text-xs cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2 rounded-lg bg-red-700 text-white text-xs font-bold hover:bg-red-800 cursor-pointer disabled:opacity-50"
-                >
-                  {submitting ? 'Recording...' : 'Commit Expense'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* MODAL: RECONCILE OTA BANK STATEMENT SETTLEMENT */}
       {reconcileOtaTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">
@@ -2140,8 +2011,8 @@ export default function PaymentsAdminPage() {
 
       {/* MODAL: SUPER ADMIN MANAGE SUPPORTED OTA PLATFORMS */}
       {showPlatformConfigModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-md w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">

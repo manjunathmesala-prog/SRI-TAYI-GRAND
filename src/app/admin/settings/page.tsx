@@ -13,6 +13,9 @@ export default function SettingsAdminPage() {
   const [checkOutTime, setCheckOutTime] = useState('11:00');
   const [taxPercentage, setTaxPercentage] = useState(5);
   const [allowPayAtHotel, setAllowPayAtHotel] = useState(true);
+  const [allowPartialAdvance, setAllowPartialAdvance] = useState(true);
+  const [minAdvancePercentage, setMinAdvancePercentage] = useState(20);
+  const [minAdvanceFixedRupees, setMinAdvanceFixedRupees] = useState(500);
   const [holdTimeoutMinutes, setHoldTimeoutMinutes] = useState(15);
 
   const [loading, setLoading] = useState(true);
@@ -35,6 +38,9 @@ export default function SettingsAdminPage() {
             setCheckOutTime(data.settings.check_out_time || '11:00');
             setTaxPercentage(data.settings.tax_percentage ?? 5);
             setAllowPayAtHotel(Boolean(data.settings.allow_pay_at_hotel));
+            setAllowPartialAdvance(data.settings.allow_partial_advance !== false);
+            setMinAdvancePercentage(data.settings.min_advance_percentage ?? 20);
+            setMinAdvanceFixedRupees(data.settings.min_advance_fixed_rupees ?? 500);
             setHoldTimeoutMinutes(data.settings.hold_timeout_minutes ?? 15);
           }
         }
@@ -66,6 +72,9 @@ export default function SettingsAdminPage() {
           check_out_time: checkOutTime,
           tax_percentage: Number(taxPercentage),
           allow_pay_at_hotel: Boolean(allowPayAtHotel),
+          allow_partial_advance: Boolean(allowPartialAdvance),
+          min_advance_percentage: Number(minAdvancePercentage),
+          min_advance_fixed_rupees: Number(minAdvanceFixedRupees),
           hold_timeout_minutes: Number(holdTimeoutMinutes),
         }),
       });
@@ -93,7 +102,7 @@ export default function SettingsAdminPage() {
   }
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto">
+    <div className="space-y-6 max-w-4xl mx-auto w-full min-w-0">
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]">
         <div>
@@ -222,6 +231,59 @@ export default function SettingsAdminPage() {
             onChange={(e) => setAllowPayAtHotel(e.target.checked)}
             className="w-4 h-4 text-[#8D672F] rounded border-[#E6D9C5] focus:ring-[#8D672F]"
           />
+        </div>
+
+        <div className="p-4 rounded-xl border border-[#E6D9C5] bg-[#FAF8F5] space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="font-medium text-xs text-[#2A1D13] block">
+                {t('settings.allowPartialAdvance', 'Allow Online Partial Advance Deposits')}
+              </span>
+              <span className="text-[11px] text-[#786A5B]">
+                {isTelugu
+                  ? 'ఆన్‌లైన్ బుకింగ్ సమయంలో అతిథులు పాక్షిక అడ్వాన్స్ చెల్లించి మిగిలినది చెక్-ఇన్ వద్ద చెల్లించడానికి అనుమతించండి.'
+                  : 'Let website guests pay an advance deposit online (e.g., ₹1,000) and settle remaining balance at check-in.'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={allowPartialAdvance}
+              onChange={(e) => setAllowPartialAdvance(e.target.checked)}
+              className="w-4 h-4 text-[#8D672F] rounded border-[#E6D9C5] focus:ring-[#8D672F]"
+            />
+          </div>
+
+          {allowPartialAdvance && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#E6D9C5]/70">
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider font-medium text-[#786A5B] mb-1">
+                  Minimum Advance (%)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  step="1"
+                  value={minAdvancePercentage}
+                  onChange={(e) => setMinAdvancePercentage(Math.min(100, Math.max(1, Number(e.target.value) || 20)))}
+                  className="w-full text-xs font-medium p-2.5 rounded-xl border border-[#E6D9C5] bg-white text-[#2A1D13] focus:border-[#8D672F] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider font-medium text-[#786A5B] mb-1">
+                  Minimum Fixed Advance Floor (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="50"
+                  value={minAdvanceFixedRupees}
+                  onChange={(e) => setMinAdvanceFixedRupees(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full text-xs font-medium p-2.5 rounded-xl border border-[#E6D9C5] bg-white text-[#2A1D13] focus:border-[#8D672F] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="pt-4 border-t border-[#E6D9C5]/60 flex justify-end">

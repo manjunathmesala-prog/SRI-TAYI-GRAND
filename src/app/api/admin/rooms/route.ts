@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
-import { OperationalStatus, HousekeepingStatus } from '@/types';
+import { updateRoomOperationalState } from '@/lib/services/room-status-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,43 +61,23 @@ async function handleRoomUpdate(req: NextRequest) {
     }
 
     const body = await req.json();
+    const result = await updateRoomOperationalState({
+      roomIdentifier: body.roomId || body.room_id || body.roomNumber || body.room_number || body.id,
+      operationalStatus: body.operationalStatus || body.operational_status,
+      housekeepingStatus: body.housekeepingStatus || body.housekeeping_status,
+      notes: body.notes,
+      actorName: auth.session?.name || 'Staff',
+      requireHousekeepingStatus: false,
+    });
 
-    // Accept both camelCase and snake_case parameter formats
-    const roomId = body.roomId || body.room_id || body.roomNumber || body.room_number || body.id;
-    const operationalStatus = body.operationalStatus || body.operational_status;
-    const housekeepingStatus = body.housekeepingStatus || body.housekeeping_status;
-    const notes = body.notes;
-
-    if (!roomId) {
-      return NextResponse.json(
-        { success: false, error: 'roomId (or room_id) is required.' },
-        { status: 400 }
-      );
+    if (!result.ok) {
+      return NextResponse.json({ success: false, error: result.error }, { status: result.status });
     }
-
-    const room = repo.getRoomById(roomId);
-    if (!room) {
-      return NextResponse.json(
-        { success: false, error: `Room with identifier '${roomId}' was not found.` },
-        { status: 404 }
-      );
-    }
-
-    const targetOpStatus = (operationalStatus as OperationalStatus) || room.operational_status;
-    const targetHkStatus = (housekeepingStatus as HousekeepingStatus) || room.housekeeping_status;
-
-    const updatedRoom = await repo.updateRoomStatus(
-      roomId,
-      targetOpStatus,
-      targetHkStatus,
-      notes,
-      auth.session?.name || 'Staff'
-    );
 
     return NextResponse.json({
       success: true,
-      message: `Room ${updatedRoom?.room_number} status updated successfully.`,
-      room: updatedRoom,
+      message: `Room ${result.room.room_number} status updated successfully.`,
+      room: result.room,
     });
   } catch (err: any) {
     return NextResponse.json(

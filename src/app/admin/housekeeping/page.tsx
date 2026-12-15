@@ -258,7 +258,12 @@ export default function HousekeepingAdminPage() {
     [filteredRooms]
   );
   const cleanRooms = useMemo(
-    () => filteredRooms.filter((r) => r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected'),
+    () =>
+      filteredRooms.filter(
+        (r) =>
+          r.operational_status === 'available' &&
+          (r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected')
+      ),
     [filteredRooms]
   );
 
@@ -267,20 +272,25 @@ export default function HousekeepingAdminPage() {
     const total = rooms.length || 25;
     const dirty = rooms.filter((r) => r.housekeeping_status === 'dirty').length;
     const inProg = rooms.filter((r) => r.housekeeping_status === 'in_progress').length;
-    const clean = rooms.filter((r) => r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected').length;
+    const cleanSanitized = rooms.filter((r) => r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected').length;
+    const clean = rooms.filter(
+      (r) =>
+        r.operational_status === 'available' &&
+        (r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected')
+    ).length;
     const inspected = rooms.filter((r) => Boolean(r.turnaround_checklist)).length;
-    const readyRate = total > 0 ? Math.round((clean / total) * 100) : 0;
+    const readyRate = total > 0 ? Math.round((cleanSanitized / total) * 100) : 0;
     const staffCount = staffList.length;
 
-    return { total, dirty, inProg, clean, inspected, readyRate, staffCount };
+    return { total, dirty, inProg, clean, cleanSanitized, inspected, readyRate, staffCount };
   }, [rooms, staffList]);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-16">
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
             toast.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : 'bg-rose-50 text-rose-900 border-rose-200'
@@ -410,7 +420,7 @@ export default function HousekeepingAdminPage() {
           <div>
             <span className="text-[10px] font-semibold text-[#786A5B] block">Readiness Rate</span>
             <span className="text-2xl font-serif font-bold text-[#8D672F] mt-1 block">{metrics.readyRate}%</span>
-            <span className="text-[10px] text-[#786A5B] font-medium">{metrics.clean} / {metrics.total} clean</span>
+            <span className="text-[10px] text-[#786A5B] font-medium">{metrics.cleanSanitized} / {metrics.total} sanitized</span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-[#FAF6EE] text-[#8D672F] border border-[#E6D9C5]/60 flex items-center justify-center font-bold">
             <ShieldCheck className="w-5 h-5" />
@@ -421,7 +431,7 @@ export default function HousekeepingAdminPage() {
       {/* Filter & Search Bar (Screen Only) */}
       <div className="print:hidden bg-white rounded-2xl border border-[#D8AD56]/20 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
         {/* Floor Filter */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
           <span className="text-stone-500 font-medium">Floor:</span>
           {(['all', 1, 2, 3] as const).map((fl) => (
             <button
@@ -761,8 +771,8 @@ export default function HousekeepingAdminPage() {
 
       {/* MODAL: TURNAROUND INSPECTION CHECKLIST */}
       {inspectionRoom && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-lg w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <ClipboardCheck className="w-5 h-5 text-[#43001F]" />
@@ -778,7 +788,7 @@ export default function HousekeepingAdminPage() {
               </button>
             </div>
 
-            <div className="p-3 bg-[#FAF7F2] rounded-xl border border-[#EFE3D6] text-xs flex justify-between items-center">
+            <div className="p-3 bg-[#FAF7F2] rounded-xl border border-[#EFE3D6] text-xs flex flex-wrap justify-between items-center gap-2">
               <div>
                 <span className="text-stone-500">Category:</span>
                 <span className="font-bold text-[#241912] ml-1.5">{inspectionRoom.category_name}</span>
@@ -914,7 +924,7 @@ export default function HousekeepingAdminPage() {
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#EFE3D6]">
+              <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[#EFE3D6]">
                 <button
                   type="button"
                   onClick={() => setInspectionRoom(null)}

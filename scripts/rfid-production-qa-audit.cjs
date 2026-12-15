@@ -36,7 +36,7 @@ function loadEnv() {
 
 const env = loadEnv();
 const dbPool = new Pool({
-  connectionString: env.DATABASE_URL || 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
+  connectionString: env.DATABASE_URL || '',
   ssl: { rejectUnauthorized: false },
   connectionTimeoutMillis: 10000,
 });
@@ -215,7 +215,7 @@ async function runAudit() {
     try {
       const authRes = await apiFetch('/api/admin/auth', {
         method: 'POST',
-        body: { email: 'sagar@sritayigrand.com', password: 'GrandHotel@Kadiri2026!' },
+        body: { email: 'sagar@sritayigrand.com', password: (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || '') },
       });
       if (authRes.ok && authRes.data?.success && authRes.data?.session?.token) {
         managerToken = authRes.data.session.token;
@@ -242,7 +242,7 @@ async function runAudit() {
     try {
       const saAuthRes = await apiFetch('/api/admin/auth', {
         method: 'POST',
-        body: { email: 'admin@sritayigrand.com', password: 'GrandHotel@Kadiri2026!' },
+        body: { email: 'admin@sritayigrand.com', password: (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || '') },
       });
       if (saAuthRes.ok && saAuthRes.data?.success && saAuthRes.data?.session?.token) {
         superAdminToken = saAuthRes.data.session.token;
@@ -708,7 +708,7 @@ async function runAudit() {
         const emailInput = page.locator('input[type="email"], #staff-email-input').first();
         if (await emailInput.isVisible()) {
           await emailInput.fill('sagar@sritayigrand.com');
-          await page.fill('input[type="password"], #staff-password-input', 'GrandHotel@Kadiri2026!');
+          await page.fill('input[type="password"], #staff-password-input', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
         }
       }
       await page.screenshot({ path: path.join(EVIDENCE_DIR, '01_manager_sagar_login.png') });
@@ -815,7 +815,7 @@ async function runAudit() {
         const emailInput = saPage.locator('input[type="email"], #staff-email-input').first();
         if (await emailInput.isVisible()) {
           await emailInput.fill('admin@sritayigrand.com');
-          await saPage.fill('input[type="password"], #staff-password-input', 'GrandHotel@Kadiri2026!');
+          await saPage.fill('input[type="password"], #staff-password-input', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
         }
       }
       const saSubmit = saPage.locator('button[type="submit"]').first();

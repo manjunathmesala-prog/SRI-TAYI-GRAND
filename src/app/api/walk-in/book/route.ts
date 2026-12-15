@@ -4,6 +4,7 @@ import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
 import { createRazorpayOrder } from '@/lib/razorpay';
 import { notifySuperAdmin } from '@/lib/notifications/engine';
 import { syncBookingToSupabase } from '@/lib/db/supabase-sync';
+import { attachBookingAccessCookie, maskIdProof } from '@/lib/guest-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,11 +51,10 @@ export async function POST(request: Request) {
       special_requests,
     } = body;
 
-    const walkInToken = token || kiosk_token || 'STG_RECEPT_DESK_SEC_7749';
-    const isValidToken =
-      walkInToken === 'STG_RECEPT_DESK_SEC_7749' ||
-      walkInToken === 'ANANTHA_RECEPT_DESK_SEC_7749' ||
-      repo.verifyKioskToken(walkInToken);
+    const walkInToken = typeof (token ?? kiosk_token) === 'string'
+      ? (token || kiosk_token).trim()
+      : '';
+    const isValidToken = repo.verifyKioskToken(walkInToken);
 
     if (!isValidToken) {
       return NextResponse.json(
@@ -205,7 +205,7 @@ export async function POST(request: Request) {
       },
     });
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       bookingReference: booking.booking_reference,
       booking_reference: booking.booking_reference,
@@ -227,8 +227,13 @@ export async function POST(request: Request) {
       razorpayOrder,
       keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID || '',
       message: 'Walk-in booking created successfully! Please proceed to the front desk to collect your keycard.',
-      booking,
+      booking: {
+        ...booking,
+        id_proof_number: maskIdProof(booking.id_proof_number),
+      },
     });
+    attachBookingAccessCookie(request, response, booking.booking_reference);
+    return response;
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Walk-in booking creation error';
     return NextResponse.json({ success: false, error: msg }, { status: 500 });

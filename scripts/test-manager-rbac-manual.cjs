@@ -42,7 +42,7 @@ envContent.split('\n').forEach(line => {
 });
 
 const dbPool = new Pool({
-  connectionString: env.DATABASE_URL || 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
+  connectionString: env.DATABASE_URL || '',
   ssl: { rejectUnauthorized: false },
   connectionTimeoutMillis: 8000,
   idleTimeoutMillis: 10000,
@@ -194,8 +194,8 @@ async function runManagerManualTester() {
       emailVal = 'hari@sritayigrand.com';
     }
     if (!passVal) {
-      await passwordInput.fill('GrandHotel@Kadiri2026!');
-      passVal = 'GrandHotel@Kadiri2026!';
+      await passwordInput.fill((process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
+      passVal = (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || '');
     }
 
     if (presetWorked) {
@@ -616,8 +616,8 @@ async function runManagerManualTester() {
       sagarEmailVal = 'sagar@sritayigrand.com';
     }
     if (!sagarPassVal) {
-      await sagarPassInput.fill('GrandHotel@Kadiri2026!');
-      sagarPassVal = 'GrandHotel@Kadiri2026!';
+      await sagarPassInput.fill((process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
+      sagarPassVal = (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || '');
     }
 
     if (sagarPresetWorked) {

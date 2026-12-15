@@ -9,52 +9,32 @@
  */
 
 export interface AdminSessionClaims {
-  token: string;
+  token?: string;
   role: string;
   name: string;
   email?: string;
   expiresAt?: number;
 }
 
-const TOKEN_KEY = 'stg_token';
+const LEGACY_TOKEN_KEY = 'stg_token';
 const ROLE_KEY = 'stg_role';
 const USER_KEY = 'stg_user_name';
 const EMAIL_KEY = 'stg_user_email';
 
 export const authStorage = {
   /**
-   * Retrieves active session token. Prioritizes tab-scoped sessionStorage,
-   * falling back to localStorage if 'remember me' was elected.
+   * Session tokens are held strictly in httpOnly cookies (stg_session) and never
+   * exposed in Web Storage. Returns null on browser callers.
    */
   getToken(): string | null {
-    if (typeof window === 'undefined') return null;
-    try {
-      const token = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
-      if (token) return token;
-      // Fallback: check document.cookie if accessible
-      const match = document.cookie.match(/(?:^|;\s*)stg_session=([^;]+)/);
-      if (match && match[1]) return decodeURIComponent(match[1]);
-      return null;
-    } catch {
-      return null;
-    }
+    return null;
   },
 
   /**
-   * Generates authoritative headers including Authorization Bearer token
-   * and role context for API calls across all admin dashboard modules.
+   * Generates request headers (authentication relies automatically on the httpOnly cookie).
    */
   getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
-    const headers: Record<string, string> = { ...extra };
-    const token = this.getToken();
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-    const role = this.getRole();
-    if (role && !headers['x-staff-role']) {
-      headers['x-staff-role'] = role;
-    }
-    return headers;
+    return { ...extra };
   },
 
   /**
@@ -94,24 +74,29 @@ export const authStorage = {
   },
 
   /**
-   * Stores authenticated claims.
-   * Primary destination is always sessionStorage (secure, tab-isolated, shared-reception safe).
-   * If rememberMe is true, also replicates to localStorage for persistent device sessions.
+   * Stores non-secret UI display metadata (role, name, email).
+   * Always writes to tab-scoped sessionStorage and only replicates to localStorage
+   * when rememberMe is explicitly true. Never stores auth tokens in Web Storage.
    */
   setSession(claims: AdminSessionClaims, rememberMe = true): void {
     if (typeof window === 'undefined') return;
     try {
-      // Write to active tab's sessionStorage
-      sessionStorage.setItem(TOKEN_KEY, claims.token);
+      sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+
       sessionStorage.setItem(ROLE_KEY, claims.role);
       sessionStorage.setItem(USER_KEY, claims.name);
       if (claims.email) sessionStorage.setItem(EMAIL_KEY, claims.email);
 
-      // Replicate to localStorage for persistent device sessions and cross-tab reliability
-      localStorage.setItem(TOKEN_KEY, claims.token);
-      localStorage.setItem(ROLE_KEY, claims.role);
-      localStorage.setItem(USER_KEY, claims.name);
-      if (claims.email) localStorage.setItem(EMAIL_KEY, claims.email);
+      if (rememberMe) {
+        localStorage.setItem(ROLE_KEY, claims.role);
+        localStorage.setItem(USER_KEY, claims.name);
+        if (claims.email) localStorage.setItem(EMAIL_KEY, claims.email);
+      } else {
+        localStorage.removeItem(ROLE_KEY);
+        localStorage.removeItem(USER_KEY);
+        localStorage.removeItem(EMAIL_KEY);
+      }
     } catch (err) {
       console.warn('Storage write failed:', err);
     }
@@ -123,12 +108,12 @@ export const authStorage = {
   clearSession(): void {
     if (typeof window === 'undefined') return;
     try {
-      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(LEGACY_TOKEN_KEY);
       sessionStorage.removeItem(ROLE_KEY);
       sessionStorage.removeItem(USER_KEY);
       sessionStorage.removeItem(EMAIL_KEY);
 
-      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
       localStorage.removeItem(ROLE_KEY);
       localStorage.removeItem(USER_KEY);
       localStorage.removeItem(EMAIL_KEY);
@@ -139,47 +124,30 @@ export const authStorage = {
 
   /**
    * Self-healing rehydration:
-   * When an admin opens a new tab or refreshes with a valid server-side httpOnly cookie,
-   * but sessionStorage is blank, this queries /api/admin/auth and restores tab sessionStorage.
+   * Queries /api/admin/auth using the httpOnly stg_session cookie and syncs UI role claims.
    */
   async rehydrate(): Promise<AdminSessionClaims | null> {
     if (typeof window === 'undefined') return null;
 
-    const existingToken = this.getToken();
-    const existingRole = this.getRole();
-    const existingName = this.getUserName();
-
-    if (existingToken && existingRole && existingName) {
-      // Sync into sessionStorage if it came from localStorage
-      try {
-        sessionStorage.setItem(TOKEN_KEY, existingToken);
-        sessionStorage.setItem(ROLE_KEY, existingRole);
-        sessionStorage.setItem(USER_KEY, existingName);
-      } catch {}
-      return {
-        token: existingToken,
-        role: existingRole,
-        name: existingName,
-      };
-    }
-
     try {
-      const res = await fetch('/api/admin/auth', { cache: 'no-store' });
+      const res = await fetch('/api/admin/auth', { cache: 'no-store', credentials: 'same-origin' });
       if (res.ok) {
         const data = await res.json();
         if (data.success && data.session) {
           const claims: AdminSessionClaims = {
-            token: data.session.token,
             role: data.session.role,
             name: data.session.name,
             email: data.session.email,
+            expiresAt: data.session.expiresAt,
           };
-          this.setSession(claims, false);
+          this.setSession(claims, Boolean(localStorage.getItem(ROLE_KEY)));
           return claims;
         }
+      } else if (res.status === 401) {
+        this.clearSession();
       }
     } catch {
-      // Network failure or unauthenticated
+      // Network failure
     }
 
     return null;
@@ -187,12 +155,5 @@ export const authStorage = {
 };
 
 export function getAdminHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = { ...extra };
-  if (typeof window !== 'undefined') {
-    const token = authStorage.getToken();
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-  }
-  return headers;
+  return { ...extra };
 }

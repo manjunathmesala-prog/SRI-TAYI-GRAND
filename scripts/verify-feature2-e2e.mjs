@@ -18,7 +18,7 @@ envContent.split('\n').forEach(line => {
   }
 });
 
-const AUTH_SECRET = env.ADMIN_JWT_SECRET || 'sri_tayi_grand_secure_default_hmac_jwt_secret_kadiri_2026_enterprise';
+const AUTH_SECRET = env.ADMIN_JWT_SECRET || '';
 
 function createAdminToken() {
   const payload = {

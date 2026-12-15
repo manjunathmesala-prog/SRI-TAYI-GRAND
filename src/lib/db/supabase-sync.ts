@@ -2,12 +2,15 @@ import {
   Guest,
   Booking,
   PaymentRecord,
+  PaymentOrder,
+  PaymentOrderStatus,
   PhysicalRoom,
   RoomCategory,
   HotelSettings,
   OperationalStatus,
   HousekeepingStatus,
   Expense,
+  ExpenseCategory,
   HallEnquiry,
   ConventionQuote,
   MaintenanceTicket,
@@ -96,6 +99,15 @@ export function getSupabasePgPool(): any {
     console.warn('[SUPABASE PG POOL INIT WARN]', err instanceof Error ? err.message : String(err));
     return null;
   }
+}
+
+function isUndefinedColumnError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      (err as { code?: unknown }).code === '42703'
+  );
 }
 
 // ==============================================================================
@@ -1282,6 +1294,10 @@ export async function syncSettingsToSupabase(settings: HotelSettings): Promise<v
              tax_percentage = $10,
              allow_pay_at_hotel = $11,
              hold_timeout_minutes = $12,
+             allow_partial_advance = $13,
+             require_advance_payment = $14,
+             min_advance_percentage = $15,
+             min_advance_fixed_rupees = $16,
              updated_at = NOW()
          WHERE id = 'a0000000-0000-0000-0000-000000000001' OR TRUE
          RETURNING id;`,
@@ -1298,6 +1314,10 @@ export async function syncSettingsToSupabase(settings: HotelSettings): Promise<v
           Number(typeof settings.tax_percentage === 'number' ? settings.tax_percentage : 5),
           Boolean(settings.allow_pay_at_hotel),
           Number(settings.hold_timeout_minutes || 15),
+          settings.allow_partial_advance !== false,
+          Boolean(settings.require_advance_payment),
+          Number(settings.min_advance_percentage ?? 20),
+          Number(settings.min_advance_fixed_rupees ?? 500),
         ]
       );
     } finally {
@@ -1321,7 +1341,9 @@ export async function loadSettingsFromSupabase(): Promise<Partial<HotelSettings>
         SELECT 
           hotel_name, tagline, address, road, phone, whatsapp, email,
           check_in_time::text, check_out_time::text, tax_percentage::float,
-          allow_pay_at_hotel, hold_timeout_minutes
+          allow_pay_at_hotel, hold_timeout_minutes,
+          allow_partial_advance, require_advance_payment,
+          min_advance_percentage::float, min_advance_fixed_rupees::float
         FROM hotel_settings
         LIMIT 1;
       `);
@@ -1340,6 +1362,10 @@ export async function loadSettingsFromSupabase(): Promise<Partial<HotelSettings>
         tax_percentage: typeof row.tax_percentage === 'number' ? row.tax_percentage : 5,
         allow_pay_at_hotel: row.allow_pay_at_hotel,
         hold_timeout_minutes: row.hold_timeout_minutes,
+        allow_partial_advance: row.allow_partial_advance !== false,
+        require_advance_payment: Boolean(row.require_advance_payment),
+        min_advance_percentage: typeof row.min_advance_percentage === 'number' ? row.min_advance_percentage : 20,
+        min_advance_fixed_rupees: typeof row.min_advance_fixed_rupees === 'number' ? row.min_advance_fixed_rupees : 500,
       };
     } finally {
       client.release();
@@ -1363,36 +1389,63 @@ export async function syncExpenseToSupabase(expense: Expense): Promise<void> {
   try {
     const client = await db.connect();
     try {
-      await client.query(
-        `INSERT INTO expenses (
-          id, category, title, description, amount, payment_method,
-          recorded_by, expense_date, receipt_ref, status, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
-        ON CONFLICT (id) DO UPDATE SET
-          category = EXCLUDED.category,
-          title = EXCLUDED.title,
-          description = EXCLUDED.description,
-          amount = EXCLUDED.amount,
-          payment_method = EXCLUDED.payment_method,
-          recorded_by = EXCLUDED.recorded_by,
-          expense_date = EXCLUDED.expense_date,
-          receipt_ref = EXCLUDED.receipt_ref,
-          status = EXCLUDED.status,
-          updated_at = NOW();`,
-        [
-          expense.id,
-          expense.category,
-          expense.title,
-          expense.description || '',
-          Number(expense.amount || 0),
-          expense.payment_method || 'cash',
-          expense.recorded_by || 'Admin',
-          expense.expense_date || new Date().toISOString().split('T')[0],
-          expense.receipt_ref || null,
-          expense.status || 'approved',
-          expense.created_at || new Date().toISOString(),
-        ]
-      );
+      const commonParams = [
+        expense.id,
+        expense.category,
+        expense.title,
+        expense.description || '',
+        Number(expense.amount || 0),
+        expense.payment_method || 'cash',
+        expense.recorded_by || 'Admin',
+        expense.expense_date || new Date().toISOString().split('T')[0],
+        expense.receipt_ref || null,
+        expense.status || 'approved',
+        expense.created_at || new Date().toISOString(),
+      ];
+
+      try {
+        await client.query(
+          `INSERT INTO expenses (
+            id, category, title, description, amount, payment_method,
+            recorded_by, expense_date, receipt_ref, status, created_at,
+            linked_cash_tx_id, idempotency_key, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+          ON CONFLICT (id) DO UPDATE SET
+            category = EXCLUDED.category,
+            title = EXCLUDED.title,
+            description = EXCLUDED.description,
+            amount = EXCLUDED.amount,
+            payment_method = EXCLUDED.payment_method,
+            recorded_by = EXCLUDED.recorded_by,
+            expense_date = EXCLUDED.expense_date,
+            receipt_ref = EXCLUDED.receipt_ref,
+            status = EXCLUDED.status,
+            linked_cash_tx_id = COALESCE(EXCLUDED.linked_cash_tx_id, expenses.linked_cash_tx_id),
+            idempotency_key = COALESCE(EXCLUDED.idempotency_key, expenses.idempotency_key),
+            updated_at = NOW();`,
+          [...commonParams, expense.linked_cash_tx_id || null, expense.idempotency_key || null]
+        );
+      } catch (err) {
+        if (!isUndefinedColumnError(err)) throw err;
+        await client.query(
+          `INSERT INTO expenses (
+            id, category, title, description, amount, payment_method,
+            recorded_by, expense_date, receipt_ref, status, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+          ON CONFLICT (id) DO UPDATE SET
+            category = EXCLUDED.category,
+            title = EXCLUDED.title,
+            description = EXCLUDED.description,
+            amount = EXCLUDED.amount,
+            payment_method = EXCLUDED.payment_method,
+            recorded_by = EXCLUDED.recorded_by,
+            expense_date = EXCLUDED.expense_date,
+            receipt_ref = EXCLUDED.receipt_ref,
+            status = EXCLUDED.status,
+            updated_at = NOW();`,
+          commonParams
+        );
+      }
     } finally {
       client.release();
     }
@@ -1410,14 +1463,27 @@ export async function loadExpensesFromSupabase(): Promise<Expense[] | null> {
   try {
     const client = await db.connect();
     try {
-      const res = await client.query(`
-        SELECT 
-          id, category, title, description, amount::float as amount,
-          payment_method, recorded_by, expense_date::text as expense_date,
-          receipt_ref, status, created_at
-        FROM expenses
-        ORDER BY expense_date DESC, created_at DESC;
-      `);
+      let res;
+      try {
+        res = await client.query(`
+          SELECT 
+            id, category, title, description, amount::float as amount,
+            payment_method, recorded_by, expense_date::text as expense_date,
+            receipt_ref, status, linked_cash_tx_id, idempotency_key, created_at
+          FROM expenses
+          ORDER BY expense_date DESC, created_at DESC;
+        `);
+      } catch (err) {
+        if (!isUndefinedColumnError(err)) throw err;
+        res = await client.query(`
+          SELECT 
+            id, category, title, description, amount::float as amount,
+            payment_method, recorded_by, expense_date::text as expense_date,
+            receipt_ref, status, created_at
+          FROM expenses
+          ORDER BY expense_date DESC, created_at DESC;
+        `);
+      }
 
       return res.rows.map((row: any) => ({
         id: row.id,
@@ -1430,6 +1496,8 @@ export async function loadExpensesFromSupabase(): Promise<Expense[] | null> {
         expense_date: row.expense_date,
         receipt_ref: row.receipt_ref || undefined,
         status: row.status,
+        linked_cash_tx_id: row.linked_cash_tx_id || undefined,
+        idempotency_key: row.idempotency_key || undefined,
         created_at: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
       }));
     } finally {
@@ -2182,39 +2250,64 @@ export async function syncCashTransactionToSupabase(tx: CashTransaction): Promis
     const client = await db.connect();
     try {
       if (tx.idempotency_key) {
-        const existingIdem = await client.query(
-          `SELECT id FROM cash_transactions WHERE idempotency_key = $1 LIMIT 1;`,
-          [tx.idempotency_key]
-        );
-        if (existingIdem.rows && existingIdem.rows.length > 0) {
-          return;
+        try {
+          const existingIdem = await client.query(
+            `SELECT id FROM cash_transactions WHERE idempotency_key = $1 LIMIT 1;`,
+            [tx.idempotency_key]
+          );
+          if (existingIdem.rows && existingIdem.rows.length > 0 && existingIdem.rows[0].id !== tx.id) {
+            return;
+          }
+        } catch (err) {
+          if (!isUndefinedColumnError(err)) throw err;
         }
       }
 
-      await client.query(
-        `INSERT INTO cash_transactions (
-          id, shift_id, type, category, amount, reason, booking_reference, receipt_ref, performed_by, performed_at, idempotency_key, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-        ON CONFLICT (id) DO UPDATE SET
-          amount = EXCLUDED.amount,
-          reason = EXCLUDED.reason,
-          booking_reference = EXCLUDED.booking_reference,
-          receipt_ref = EXCLUDED.receipt_ref;`,
-        [
-          tx.id,
-          tx.shift_id || null,
-          tx.type,
-          tx.category,
-          Number(tx.amount || 0),
-          tx.reason || (tx as any).description || 'Cash Transaction',
-          tx.booking_reference || null,
-          tx.receipt_ref || null,
-          tx.performed_by,
-          tx.performed_at,
-          tx.idempotency_key || null,
-          tx.performed_at,
-        ]
-      );
+      const baseParams = [
+        tx.id,
+        tx.shift_id || null,
+        tx.type,
+        tx.category,
+        Number(tx.amount || 0),
+        tx.reason || (tx as any).description || 'Cash Transaction',
+        tx.booking_reference || null,
+        tx.receipt_ref || null,
+        tx.performed_by,
+        tx.performed_at,
+        tx.idempotency_key || null,
+        tx.performed_at,
+      ];
+
+      try {
+        await client.query(
+          `INSERT INTO cash_transactions (
+            id, shift_id, type, category, amount, reason, booking_reference, receipt_ref, performed_by, performed_at, idempotency_key, created_at,
+            linked_expense_id, expense_category
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          ON CONFLICT (id) DO UPDATE SET
+            amount = EXCLUDED.amount,
+            reason = EXCLUDED.reason,
+            booking_reference = EXCLUDED.booking_reference,
+            receipt_ref = EXCLUDED.receipt_ref,
+            idempotency_key = COALESCE(EXCLUDED.idempotency_key, cash_transactions.idempotency_key),
+            linked_expense_id = COALESCE(EXCLUDED.linked_expense_id, cash_transactions.linked_expense_id),
+            expense_category = COALESCE(EXCLUDED.expense_category, cash_transactions.expense_category);`,
+          [...baseParams, tx.linked_expense_id || null, tx.expense_category || null]
+        );
+      } catch (err) {
+        if (!isUndefinedColumnError(err)) throw err;
+        await client.query(
+          `INSERT INTO cash_transactions (
+            id, shift_id, type, category, amount, reason, booking_reference, receipt_ref, performed_by, performed_at, idempotency_key, created_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          ON CONFLICT (id) DO UPDATE SET
+            amount = EXCLUDED.amount,
+            reason = EXCLUDED.reason,
+            booking_reference = EXCLUDED.booking_reference,
+            receipt_ref = EXCLUDED.receipt_ref;`,
+          baseParams
+        );
+      }
     } finally {
       client.release();
     }
@@ -2232,13 +2325,37 @@ export async function loadCashTransactionsFromSupabase(): Promise<CashTransactio
   try {
     const client = await db.connect();
     try {
-      const res = await client.query(`
-        SELECT 
-          id, shift_id, type, category, amount::float as amount, reason,
-          booking_reference, receipt_ref, performed_by, performed_at
-        FROM cash_transactions
-        ORDER BY performed_at DESC;
-      `);
+      let res;
+      try {
+        res = await client.query(`
+          SELECT 
+            id, shift_id, type, category, amount::float as amount, reason,
+            booking_reference, receipt_ref, performed_by, performed_at,
+            idempotency_key, linked_expense_id, expense_category
+          FROM cash_transactions
+          ORDER BY performed_at DESC;
+        `);
+      } catch (err) {
+        if (!isUndefinedColumnError(err)) throw err;
+        try {
+          res = await client.query(`
+            SELECT 
+              id, shift_id, type, category, amount::float as amount, reason,
+              booking_reference, receipt_ref, performed_by, performed_at, idempotency_key
+            FROM cash_transactions
+            ORDER BY performed_at DESC;
+          `);
+        } catch (innerErr) {
+          if (!isUndefinedColumnError(innerErr)) throw innerErr;
+          res = await client.query(`
+            SELECT 
+              id, shift_id, type, category, amount::float as amount, reason,
+              booking_reference, receipt_ref, performed_by, performed_at
+            FROM cash_transactions
+            ORDER BY performed_at DESC;
+          `);
+        }
+      }
 
       return res.rows.map((row: any) => ({
         id: row.id,
@@ -2251,6 +2368,9 @@ export async function loadCashTransactionsFromSupabase(): Promise<CashTransactio
         receipt_ref: row.receipt_ref || undefined,
         performed_by: row.performed_by,
         performed_at: row.performed_at ? new Date(row.performed_at).toISOString() : new Date().toISOString(),
+        idempotency_key: row.idempotency_key || undefined,
+        linked_expense_id: row.linked_expense_id || undefined,
+        expense_category: (row.expense_category as ExpenseCategory | undefined) || undefined,
       }));
     } finally {
       client.release();
@@ -4469,5 +4589,164 @@ export async function loadDailyAuditRunsFromSupabase(limit = 20): Promise<Array<
     client.release();
   }
 }
+
+// ==============================================================================
+// PAYMENT ORDERS (SERVER-BOUND RAZORPAY INTENT LEDGER)
+// ==============================================================================
+
+export async function syncPaymentOrderToSupabase(order: PaymentOrder): Promise<void> {
+  if (typeof window !== 'undefined' || !order || !order.razorpay_order_id) return;
+  const db = getSupabasePgPool();
+  if (!db) return;
+
+  try {
+    const client = await db.connect();
+    try {
+      const bRes = await client.query(
+        'SELECT id FROM bookings WHERE booking_reference = $1 LIMIT 1;',
+        [order.booking_reference]
+      );
+      const bookingUuid = bRes.rows[0]?.id || null;
+      await client.query(
+        `INSERT INTO payment_orders (
+          booking_reference, booking_id, razorpay_order_id, receipt,
+          payment_purpose, amount_paise, amount_rupees, booking_total_rupees,
+          currency, status, guest_name, guest_email, guest_phone, notes,
+          created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4,
+          $5, $6, $7, $8,
+          $9, $10, $11, $12, $13, $14::jsonb,
+          $15, $16
+        )
+        ON CONFLICT (razorpay_order_id) DO UPDATE SET
+          status = EXCLUDED.status,
+          booking_id = COALESCE(payment_orders.booking_id, EXCLUDED.booking_id),
+          notes = COALESCE(EXCLUDED.notes, payment_orders.notes),
+          updated_at = EXCLUDED.updated_at;`,
+        [
+          order.booking_reference,
+          bookingUuid,
+          order.razorpay_order_id,
+          order.receipt || order.booking_reference,
+          order.payment_purpose || 'full',
+          Math.round(Number(order.amount_paise || 0)),
+          Number(order.amount_rupees || 0),
+          Number(order.booking_total_rupees || 0),
+          order.currency || 'INR',
+          order.status || 'PENDING',
+          order.guest_name || null,
+          order.guest_email || null,
+          order.guest_phone || null,
+          JSON.stringify(order.notes || {}),
+          order.created_at || new Date().toISOString(),
+          order.updated_at || new Date().toISOString(),
+        ]
+      );
+    } finally {
+      client.release();
+    }
+  } catch (err: unknown) {
+    console.warn('[SUPABASE PAYMENT ORDER SYNC WARN]', err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function loadPaymentOrderByRazorpayIdFromSupabase(
+  razorpayOrderId: string
+): Promise<PaymentOrder | null> {
+  if (typeof window !== 'undefined' || !razorpayOrderId) return null;
+  const db = getSupabasePgPool();
+  if (!db) return null;
+
+  try {
+    const client = await db.connect();
+    try {
+      const res = await client.query(
+        `SELECT
+          id::text, booking_reference, razorpay_order_id, receipt,
+          payment_purpose, amount_paise::bigint, amount_rupees::float,
+          booking_total_rupees::float, currency, status,
+          guest_name, guest_email, guest_phone, notes,
+          created_at, updated_at
+        FROM payment_orders
+        WHERE razorpay_order_id = $1
+        LIMIT 1;`,
+        [razorpayOrderId]
+      );
+      if (res.rows.length === 0) return null;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        booking_reference: r.booking_reference,
+        razorpay_order_id: r.razorpay_order_id,
+        receipt: r.receipt,
+        payment_purpose: r.payment_purpose || 'full',
+        amount_paise: Number(r.amount_paise),
+        amount_rupees: Number(r.amount_rupees),
+        booking_total_rupees: Number(r.booking_total_rupees || 0),
+        currency: r.currency || 'INR',
+        status: (r.status || 'PENDING') as PaymentOrderStatus,
+        guest_name: r.guest_name || undefined,
+        guest_email: r.guest_email || undefined,
+        guest_phone: r.guest_phone || undefined,
+        notes: r.notes && typeof r.notes === 'object' ? r.notes : undefined,
+        created_at: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
+      };
+    } finally {
+      client.release();
+    }
+  } catch (err: unknown) {
+    console.warn('[SUPABASE LOAD PAYMENT ORDER WARN]', err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+export async function loadPaymentOrdersFromSupabase(): Promise<PaymentOrder[] | null> {
+  if (typeof window !== 'undefined') return null;
+  const db = getSupabasePgPool();
+  if (!db) return null;
+
+  try {
+    const client = await db.connect();
+    try {
+      const res = await client.query(
+        `SELECT
+          id::text, booking_reference, razorpay_order_id, receipt,
+          payment_purpose, amount_paise::bigint, amount_rupees::float,
+          booking_total_rupees::float, currency, status,
+          guest_name, guest_email, guest_phone, notes,
+          created_at, updated_at
+        FROM payment_orders
+        ORDER BY created_at DESC
+        LIMIT 300;`
+      );
+      return res.rows.map((r: any) => ({
+        id: r.id,
+        booking_reference: r.booking_reference,
+        razorpay_order_id: r.razorpay_order_id,
+        receipt: r.receipt,
+        payment_purpose: r.payment_purpose || 'full',
+        amount_paise: Number(r.amount_paise),
+        amount_rupees: Number(r.amount_rupees),
+        booking_total_rupees: Number(r.booking_total_rupees || 0),
+        currency: r.currency || 'INR',
+        status: (r.status || 'PENDING') as PaymentOrderStatus,
+        guest_name: r.guest_name || undefined,
+        guest_email: r.guest_email || undefined,
+        guest_phone: r.guest_phone || undefined,
+        notes: r.notes && typeof r.notes === 'object' ? r.notes : undefined,
+        created_at: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
+      }));
+    } finally {
+      client.release();
+    }
+  } catch (err: unknown) {
+    console.warn('[SUPABASE LOAD PAYMENT ORDERS WARN]', err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
 
 

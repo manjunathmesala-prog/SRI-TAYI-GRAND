@@ -51,21 +51,20 @@ export function RBACProvider({
   children: React.ReactNode;
   initialRole?: string;
 }) {
-  const [roleStr, setRoleStr] = useState<string>(initialRole || 'Super Admin');
+  const [roleStr, setRoleStr] = useState<string>(initialRole || 'Staff');
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const activeRole = authStorage.getRole();
       if (activeRole) {
         setRoleStr(activeRole);
-      } else {
-        // Transparent rehydration if tab opened fresh with active httpOnly session cookie
-        authStorage.rehydrate().then((claims) => {
-          if (claims?.role) {
-            setRoleStr(claims.role);
-          }
-        });
       }
+      // Always verify/rehydrate against the server-side httpOnly session cookie
+      authStorage.rehydrate().then((claims) => {
+        if (claims?.role) {
+          setRoleStr(claims.role);
+        }
+      });
     }
   }, []);
 

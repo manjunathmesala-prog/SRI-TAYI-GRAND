@@ -3,20 +3,20 @@
 import Link from 'next/link';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { ReceptionStandeeModal } from '@/components/admin/ReceptionStandeeModal';
-import { StatutoryWalkInModal } from '@/components/admin/StatutoryWalkInModal';
 import { PrintGrcModal } from '@/components/admin/PrintGrcModal';
 import { PrintGstInvoiceModal } from '@/components/admin/PrintGstInvoiceModal';
 import { GuestFolioModal } from '@/components/admin/GuestFolioModal';
 import { ChangeRoomModal } from '@/components/admin/ChangeRoomModal';
 import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
+import { CheckInModal } from '@/components/admin/CheckInModal';
+import { CheckOutModal } from '@/components/admin/CheckOutModal';
 import { Booking, PhysicalRoom, RoomCategory, PaymentRecord } from '@/types';
 import {
   issuePhysicalKeycard,
-  checkoutPhysicalCard,
   playChimeSound,
   checkBridgeHealth,
 } from '@/lib/rfid/bridge-client';
-import { useRealtimeSync, adminOperations, cashbookClient, getAdminHeaders } from '@/lib/realtime-client';
+import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
 import {
   ConciergeBell,
   Search,
@@ -35,6 +35,7 @@ import {
   AlertCircle,
   Radio,
   UserCheck,
+  UserPlus,
   ShieldCheck,
   Phone,
   Zap,
@@ -67,34 +68,9 @@ export default function FrontDeskPage() {
   const [folioModalBooking, setFolioModalBooking] = useState<Booking | null>(null);
   const [changeRoomModalBooking, setChangeRoomModalBooking] = useState<Booking | null>(null);
   const [extendStayModalBooking, setExtendStayModalBooking] = useState<Booking | null>(null);
-  const [showStatutoryModal, setShowStatutoryModal] = useState(false);
-  const [statutoryInitialData, setStatutoryInitialData] = useState<any>(null);
-
-  // Check-in form fields
-  const [selectedRoomId, setSelectedRoomId] = useState('');
-  const [issueRfid, setIssueRfid] = useState(true);
-  const [checkInError, setCheckInError] = useState<string | null>(null);
-  const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState(false);
-  const [checkInCollectPayment, setCheckInCollectPayment] = useState<boolean>(true);
-  const [checkInPaymentAmount, setCheckInPaymentAmount] = useState<number>(0);
-  const [checkInPaymentMethod, setCheckInPaymentMethod] = useState<'cash' | 'upi' | 'card'>('cash');
-  const [checkInPrintGrc, setCheckInPrintGrc] = useState<boolean>(true);
-
-  // Check-out form fields
-  const [checkOutError, setCheckOutError] = useState<string | null>(null);
-  const [isSubmittingCheckOut, setIsSubmittingCheckOut] = useState(false);
-  const [additionalCharges, setAdditionalCharges] = useState<number>(0);
-  const [chargeDescription, setChargeDescription] = useState('Extra Mineral Water & Tea');
-  const [settlementMethod, setSettlementMethod] = useState<'cash' | 'upi' | 'card'>('cash');
+  const [activeCashShiftOpen, setActiveCashShiftOpen] = useState<boolean | null>(null);
   const [checkOutSuccessRef, setCheckOutSuccessRef] = useState<string | null>(null);
   const [lastCheckedOutBooking, setLastCheckedOutBooking] = useState<Booking | null>(null);
-
-  // Expected arrival statutory check-in fields
-  const [arrivalIdType, setArrivalIdType] = useState('Aadhaar Card');
-  const [arrivalIdNumber, setArrivalIdNumber] = useState('');
-  const [arrivalNationality, setArrivalNationality] = useState<'Indian' | 'Foreigner'>('Indian');
-  const [arrivalCity, setArrivalCity] = useState('Kadiri');
-  const [arrivalPurpose, setArrivalPurpose] = useState('Pilgrimage / Temple Darshan');
 
   // Hardware RFID Bridge monitoring
   const [rfidOnline, setRfidOnline] = useState<boolean>(true);
@@ -139,6 +115,9 @@ export default function FrontDeskPage() {
         setRooms(data.rooms || []);
         if (data.categories) setCategories(data.categories);
         if (data.payments) setPayments(data.payments);
+        if (data.cashBalance !== undefined) {
+          setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
+        }
       }
     } catch {
       // Ignored
@@ -313,207 +292,12 @@ export default function FrontDeskPage() {
       .reduce((sum, p) => sum + (p.amount || 0), 0);
   }, [payments, todayStr]);
 
-  // Selectable clean rooms for check-in assignment
-  const selectableRoomsForCheckIn = rooms.filter((r) => {
-    if (r.housekeeping_status !== 'clean') return false;
-    if (r.operational_status === 'available') return true;
-    if (
-      checkInModalBooking &&
-      (r.id === checkInModalBooking.assigned_room_id ||
-        r.room_number === checkInModalBooking.assigned_room_number ||
-        (r.current_booking_ref &&
-          r.current_booking_ref.toLowerCase() === checkInModalBooking.booking_reference.toLowerCase()))
-    ) {
-      return true;
-    }
-    return false;
-  });
-
-  // Execute Authoritative Check-In
-  const handleConfirmCheckIn = async (e?: React.FormEvent | React.MouseEvent) => {
-    if (e) e.preventDefault();
-    if (!checkInModalBooking) return;
-
-    setCheckInError(null);
-
-    let effectiveRoomId = selectedRoomId;
-    if (!effectiveRoomId && selectableRoomsForCheckIn.length > 0) {
-      effectiveRoomId = selectableRoomsForCheckIn[0].id;
-      setSelectedRoomId(effectiveRoomId);
-    }
-
-    if (!effectiveRoomId) {
-      setCheckInError('Please select a clean physical room to allocate before confirming check-in.');
-      return;
-    }
-
-    const assignedRoom = rooms.find((r) => r.id === effectiveRoomId || r.room_number === effectiveRoomId);
-    if (!assignedRoom) {
-      setCheckInError(`Selected room identifier (${effectiveRoomId}) could not be resolved. Please select an available clean room.`);
-      return;
-    }
-
-    if (!arrivalIdNumber || !arrivalIdNumber.trim()) {
-      setCheckInError('Guest Government ID Number is mandatory per Indian statutory hotel compliance norms.');
-      return;
-    }
-
-    setIsSubmittingCheckIn(true);
-
-    try {
-      const result = await adminOperations.checkIn({
-        bookingReference: checkInModalBooking.booking_reference,
-        roomId: assignedRoom.id,
-        roomNumber: assignedRoom.room_number,
-        issueRfid,
-        idProofType: arrivalIdType,
-        idProofNumber: arrivalIdNumber.trim() || undefined,
-        nationality: arrivalNationality,
-        cityOfOrigin: arrivalCity.trim() || undefined,
-        purposeOfVisit: arrivalPurpose,
-        staffName: 'Front Desk Reception',
-        collectPayment: checkInCollectPayment && checkInPaymentAmount > 0,
-        paymentAmount: checkInCollectPayment ? checkInPaymentAmount : 0,
-        paymentMethod: checkInPaymentMethod,
-      });
-
-      if (issueRfid) {
-        try {
-          await issuePhysicalKeycard({
-            roomNumber: assignedRoom.room_number,
-            guestName: checkInModalBooking.guest_name,
-            staffUser: 'Front Desk Reception',
-            bookingRef: checkInModalBooking.booking_reference,
-          });
-        } catch {
-          // Non-blocking bridge warning
-        }
-      }
-
-      try {
-        playChimeSound(true);
-      } catch {}
-
-      const guestName = checkInModalBooking.guest_name;
-      const roomNum = assignedRoom.room_number;
-      const completedBooking: Booking = {
-        ...checkInModalBooking,
-        status: 'checked_in',
-        assigned_room_id: assignedRoom.id,
-        assigned_room_number: roomNum,
-        id_proof_type: arrivalIdType,
-        id_proof_number: arrivalIdNumber.trim(),
-        nationality: arrivalNationality,
-        city_of_origin: arrivalCity.trim(),
-        purpose_of_visit: arrivalPurpose,
-        paid_amount:
-          checkInModalBooking.paid_amount +
-          (checkInCollectPayment && checkInPaymentAmount > 0 ? checkInPaymentAmount : 0),
-        payment_status:
-          checkInModalBooking.paid_amount +
-            (checkInCollectPayment && checkInPaymentAmount > 0 ? checkInPaymentAmount : 0) >=
-          checkInModalBooking.total_amount
-            ? 'successful'
-            : 'pending',
-      };
-
-      setCheckInModalBooking(null);
-      setSelectedRoomId('');
-      setCheckInError(null);
-      setWalkInAlert({
-        type: 'success',
-        message: `Guest ${guestName} checked into Room ${roomNum} successfully.${
-          checkInCollectPayment && checkInPaymentAmount > 0
-            ? ` Payment of ₹${checkInPaymentAmount} collected via ${checkInPaymentMethod}.`
-            : ''
-        }`,
-      });
-
-      // Auto-open GRC for counter signature if requested
-      if (checkInPrintGrc) {
-        setGrcModalBooking(completedBooking);
-      }
-
-      await fetchLiveState();
-      await fetchWalkInQueue();
-    } catch (err: any) {
-      console.error('[CHECK IN ERROR]', err);
-      setCheckInError(err.message || 'Check-in failed. Please verify room status and permissions.');
-      setWalkInAlert({ type: 'error', message: err.message || 'Check-in failed' });
-    } finally {
-      setIsSubmittingCheckIn(false);
-    }
-  };
-
-  // Execute Authoritative Check-Out
-  const handleConfirmCheckOut = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!checkOutModalBooking) return;
-
-    setCheckOutError(null);
-    setIsSubmittingCheckOut(true);
-
-    try {
-      await adminOperations.checkOut({
-        bookingReference: checkOutModalBooking.booking_reference,
-        additionalCharges,
-        chargeDescription,
-        settlementMethod,
-        staffName: 'Front Desk Reception',
-      });
-
-      const targetRooms =
-        checkOutModalBooking.assigned_room_numbers && checkOutModalBooking.assigned_room_numbers.length > 0
-          ? checkOutModalBooking.assigned_room_numbers
-          : checkOutModalBooking.assigned_room_number
-          ? [checkOutModalBooking.assigned_room_number]
-          : [];
-
-      for (const tr of targetRooms) {
-        checkoutPhysicalCard(tr, 'Front Desk Reception').catch(() => {});
-      }
-
-      const ref = checkOutModalBooking.booking_reference;
-      const departedBooking: Booking = {
-        ...checkOutModalBooking,
-        status: 'checked_out',
-        total_amount: checkOutModalBooking.total_amount + additionalCharges,
-        paid_amount: checkOutModalBooking.total_amount + additionalCharges,
-        payment_status: 'successful',
-      };
-
-      setCheckOutSuccessRef(ref);
-      setLastCheckedOutBooking(departedBooking);
-      setWalkInAlert({
-        type: 'success',
-        message: `Folio ${ref} checked out and settled. Room${
-          targetRooms.length > 1 ? `s #${targetRooms.join(', #')}` : ` #${targetRooms[0] || ''}`
-        } released for housekeeping turnover.`,
-      });
-
-      setCheckOutModalBooking(null);
-      setAdditionalCharges(0);
-      setCheckOutError(null);
-
-      // Offer immediate GST Tax Invoice print
-      setInvoiceModalBooking(departedBooking);
-
-      await fetchLiveState();
-      await fetchWalkInQueue();
-    } catch (err: any) {
-      setCheckOutError(err.message || 'Check-out failed');
-      setWalkInAlert({ type: 'error', message: err.message || 'Check-out failed' });
-    } finally {
-      setIsSubmittingCheckOut(false);
-    }
-  };
-
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Welcome & Telemetry Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex flex-wrap items-center gap-2 mb-1">
             <span className="text-[10px] uppercase tracking-[0.2em] font-semibold text-[#8D672F]">
               Front Office Operations
             </span>
@@ -548,6 +332,13 @@ export default function FrontDeskPage() {
 
         {/* Action Buttons & Search */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+          <Link
+            href="/admin/walk-in"
+            className="px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#EAD8B8] text-xs font-semibold transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+          >
+            <UserPlus className="w-3.5 h-3.5 text-[#D8AD56]" />
+            <span>{isTelugu ? '+ వాక్-ఇన్ చెక్-ఇన్' : '+ Walk-In Check-In'}</span>
+          </Link>
           <div className="relative w-full sm:w-72">
             <Search className="w-4 h-4 text-[#786A5B] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -651,14 +442,14 @@ export default function FrontDeskPage() {
 
       {/* Checkout Success Banner with Instant Print Invoice Shortcut */}
       {checkOutSuccessRef && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-center justify-between shadow-xs">
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
             <span>
               Stay <strong>{checkOutSuccessRef}</strong> successfully checked out and settled. Room released for housekeeping turnover.
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {lastCheckedOutBooking && (
               <button
                 type="button"
@@ -741,13 +532,11 @@ export default function FrontDeskPage() {
               <span>Desk Standee QR</span>
             </button>
             <a
-              href="/walk-in"
-              target="_blank"
-              rel="noopener noreferrer"
+              href="/admin/walk-in"
               className="px-3 py-2 rounded-xl bg-white hover:bg-[#FAF6EE] border border-[#E6D9C5] text-[#786A5B] hover:text-[#2A1D13] text-xs font-medium flex items-center gap-1 transition-all"
             >
               <ExternalLink className="w-3.5 h-3.5 text-[#8D672F]" />
-              <span>Open Walk-In Form</span>
+              <span>Walk-In Desk</span>
             </a>
           </div>
         </div>
@@ -857,24 +646,19 @@ export default function FrontDeskPage() {
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStatutoryInitialData({
-                          guestName: item.guest_name,
-                          guestPhone: item.guest_phone,
-                          guestEmail: item.guest_email,
-                          categoryId: item.category_id,
-                          roomNumber: currentSelectedRoom,
-                          bookingReference: item.booking_reference,
-                        });
-                        setShowStatutoryModal(true);
-                      }}
+                    <Link
+                      href={`/admin/walk-in?${new URLSearchParams({
+                        ...(item.guest_name ? { guestName: item.guest_name } : {}),
+                        ...(item.guest_phone ? { guestPhone: item.guest_phone } : {}),
+                        ...(item.guest_email ? { guestEmail: item.guest_email } : {}),
+                        ...(item.category_id ? { categoryId: item.category_id } : {}),
+                        ...(currentSelectedRoom ? { room: currentSelectedRoom } : {}),
+                      }).toString()}`}
                       className="w-full py-1.5 px-3 rounded-lg bg-[#FAF7F2] hover:bg-[#EFE3D6] border border-[#D8AD56]/40 text-[#382216] text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5 text-[#D8AD56]" />
-                      <span>Statutory Registration & Tariff Form</span>
-                    </button>
+                      <span>Statutory Registration &amp; Tariff Form</span>
+                    </Link>
                   </div>
                 </div>
               );
@@ -962,7 +746,7 @@ export default function FrontDeskPage() {
 
                   {/* HIGHLIGHTED GOVERNMENT ID BADGE */}
                   {b.id_proof_number ? (
-                    <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-xs shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-xs shadow-2xs">
                       <span className="inline-flex items-center gap-1 font-extrabold uppercase text-[9px] bg-amber-200 text-amber-950 px-1.5 py-0.5 rounded">
                         <ShieldCheck className="w-3 h-3 text-amber-800" />
                         {b.id_proof_type?.replace(/_/g, ' ').toUpperCase() || 'GOVT ID'}
@@ -1000,42 +784,7 @@ export default function FrontDeskPage() {
                       {/* Check In CTA */}
                       <button
                         type="button"
-                        onClick={() => {
-                          setCheckInError(null);
-                          setCheckInModalBooking(b);
-                          const preAssigned = rooms.find(
-                            (r) =>
-                              (b.assigned_room_id && r.id === b.assigned_room_id) ||
-                              (b.assigned_room_number && r.room_number === b.assigned_room_number) ||
-                              (r.current_booking_ref &&
-                                r.current_booking_ref.toLowerCase() === b.booking_reference.toLowerCase())
-                          );
-                          if (preAssigned && preAssigned.housekeeping_status === 'clean') {
-                            setSelectedRoomId(preAssigned.id);
-                          } else {
-                            const match = rooms.find(
-                              (r) =>
-                                r.operational_status === 'available' &&
-                                r.housekeeping_status === 'clean' &&
-                                r.category_id === b.category_id
-                            );
-                            const anyClean = rooms.find(
-                              (r) => r.operational_status === 'available' && r.housekeeping_status === 'clean'
-                            );
-                            setSelectedRoomId(match ? match.id : anyClean ? anyClean.id : '');
-                          }
-                          setArrivalIdType(b.id_proof_type || 'Aadhaar Card');
-                          setArrivalIdNumber(b.id_proof_number || '');
-                          setArrivalNationality((b.nationality as any) || 'Indian');
-                          setArrivalCity(b.city_of_origin || 'Kadiri');
-                          setArrivalPurpose(b.purpose_of_visit || 'Pilgrimage / Temple Darshan');
-
-                          const pendingAmt = Math.max(0, b.total_amount - (b.paid_amount || 0));
-                          setCheckInCollectPayment(b.payment_status !== 'successful' && pendingAmt > 0);
-                          setCheckInPaymentAmount(pendingAmt);
-                          setCheckInPaymentMethod('cash');
-                          setCheckInPrintGrc(true);
-                        }}
+                        onClick={() => setCheckInModalBooking(b)}
                         className="px-3.5 py-1.5 rounded-lg bg-[#43001F] hover:bg-[#2E0015] text-white text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                       >
                         <ConciergeBell className="w-3.5 h-3.5" />
@@ -1078,8 +827,8 @@ export default function FrontDeskPage() {
                     key={b.id}
                     className="p-4 rounded-xl border border-[#EFE3D6] hover:border-[#D8AD56] transition-all bg-white shadow-xs space-y-3"
                   >
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                         <div className="px-2.5 py-1.5 rounded-lg bg-[#382216] text-[#D8AD56] font-bold text-sm tracking-wide">
                           {b.assigned_room_numbers && b.assigned_room_numbers.length > 1
                             ? `Rooms #${b.assigned_room_numbers.join(', #')}`
@@ -1221,421 +970,52 @@ export default function FrontDeskPage() {
       </div>
 
       {/* CHECK-IN MODAL */}
-      {checkInModalBooking && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 sm:p-7 max-w-lg w-full shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
-              <div>
-                <span className="text-[10px] uppercase font-semibold text-[#D8AD56]">RECEPTION CHECK-IN</span>
-                <h3 className="font-serif text-lg font-bold text-[#241912]">
-                  Check In {checkInModalBooking.guest_name}
-                </h3>
-              </div>
-              <button
-                onClick={() => {
-                  setCheckInModalBooking(null);
-                  setCheckInError(null);
-                }}
-                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {checkInError && (
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2 shadow-xs">
-                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <p className="font-bold">Check-in could not be completed</p>
-                  <p className="text-[11px] mt-0.5 leading-relaxed">{checkInError}</p>
-                </div>
-              </div>
-            )}
-
-            <form onSubmit={handleConfirmCheckIn} className="space-y-4">
-              <div className="p-3 rounded-lg bg-[#FAF7F2] text-xs space-y-1">
-                <div>
-                  Ref: <strong>{checkInModalBooking.booking_reference}</strong>
-                </div>
-                <div>
-                  Category: <strong>{checkInModalBooking.category_name}</strong>
-                </div>
-                <div>
-                  Dates: <strong>{checkInModalBooking.check_in_date} to {checkInModalBooking.check_out_date}</strong>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] uppercase font-semibold text-[#786B61] mb-1">
-                  Assign Physical Room (Clean & Ready) *
-                </label>
-                <LuxurySelect
-                  size="md"
-                  variant="admin"
-                  value={selectedRoomId}
-                  placeholder="Select a ready clean room..."
-                  onChange={(val) => {
-                    setSelectedRoomId(String(val));
-                    setCheckInError(null);
-                  }}
-                  options={selectableRoomsForCheckIn.map((r) => {
-                    const isPreAssigned =
-                      checkInModalBooking &&
-                      (r.id === checkInModalBooking.assigned_room_id ||
-                        r.room_number === checkInModalBooking.assigned_room_number ||
-                        (r.current_booking_ref &&
-                          r.current_booking_ref.toLowerCase() === checkInModalBooking.booking_reference.toLowerCase()));
-                    return {
-                      value: r.id,
-                      label: `Room ${r.room_number} (Floor ${r.floor_number} - ${r.category_name})${
-                        isPreAssigned ? ' • Pre-Assigned' : ''
-                      }`,
-                    };
-                  })}
-                />
-                {selectableRoomsForCheckIn.length === 0 && (
-                  <p className="text-[11px] text-amber-700 mt-1.5 flex items-center gap-1 font-medium">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    No clean rooms currently available for this category. Please check Housekeeping status.
-                  </p>
-                )}
-              </div>
-
-              {/* Statutory Guest Identity & Origin (Form C Norms) */}
-              <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#EFE3D6] space-y-2.5">
-                <div className="flex items-center gap-1.5 text-[10px] uppercase font-bold text-[#D8AD56]">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Indian Statutory Identity Verification</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-0.5">Govt ID Type *</label>
-                    <LuxurySelect
-                      size="sm"
-                      variant="admin"
-                      value={arrivalIdType}
-                      onChange={(val) => setArrivalIdType(String(val))}
-                      options={[
-                        { value: 'Aadhaar Card', label: 'Aadhaar Card' },
-                        { value: 'Passport', label: 'Passport' },
-                        { value: 'Driving License', label: 'Driving License' },
-                        { value: 'Voter ID', label: 'Voter ID' },
-                      ]}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-0.5">Govt ID Number *</label>
-                    <input
-                      type="text"
-                      required
-                      value={arrivalIdNumber}
-                      onChange={(e) => setArrivalIdNumber(e.target.value)}
-                      placeholder="e.g. 5482 1928 3847"
-                      className="w-full p-2 text-xs font-mono font-bold rounded-lg border border-[#EFE3D6] bg-white text-[#241912]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-0.5">Nationality</label>
-                    <LuxurySelect
-                      size="sm"
-                      variant="admin"
-                      value={arrivalNationality}
-                      onChange={(val) => setArrivalNationality(val as any)}
-                      options={[
-                        { value: 'Indian', label: 'Indian Citizen' },
-                        { value: 'Foreigner', label: 'Foreign National' },
-                      ]}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-0.5">City of Origin</label>
-                    <input
-                      type="text"
-                      value={arrivalCity}
-                      onChange={(e) => setArrivalCity(e.target.value)}
-                      placeholder="e.g. Bengaluru"
-                      className="w-full p-2 text-xs rounded-lg border border-[#EFE3D6] bg-white text-[#241912]"
-                    />
-                  </div>
-
-                  <div className="col-span-2">
-                    <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-0.5">Purpose of Visit</label>
-                    <LuxurySelect
-                      size="sm"
-                      variant="admin"
-                      value={arrivalPurpose}
-                      onChange={(val) => setArrivalPurpose(String(val))}
-                      options={[
-                        { value: 'Pilgrimage / Temple Darshan', label: 'Pilgrimage / Temple Darshan' },
-                        { value: 'Business', label: 'Business' },
-                        { value: 'Transit', label: 'Transit' },
-                        { value: 'Personal / Family', label: 'Personal / Family' },
-                      ]}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Front Desk Payment Collection at Check-In */}
-              <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#EFE3D6] space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase font-bold text-[#D8AD56]">
-                    <Banknote className="w-3.5 h-3.5 text-[#D8AD56]" />
-                    <span>{isTelugu ? 'చెక్-ఇన్ చెల్లింపు సేకరణ' : 'Collect Stay Payment at Check-In'}</span>
-                  </div>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checkInCollectPayment}
-                      onChange={(e) => setCheckInCollectPayment(e.target.checked)}
-                      className="w-4 h-4 text-[#D8AD56] rounded"
-                    />
-                    <span className="text-xs font-semibold text-[#241912]">
-                      {isTelugu ? 'ఇప్పుడే వసూలు' : 'Collect Now'}
-                    </span>
-                  </label>
-                </div>
-
-                {checkInCollectPayment && (
-                  <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                    <div>
-                      <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-1">
-                        {isTelugu ? 'మొత్తం (₹)' : 'Collection Amount (₹)'}
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={checkInPaymentAmount}
-                        onChange={(e) => setCheckInPaymentAmount(Number(e.target.value))}
-                        className="w-full p-2 text-xs font-mono font-bold rounded-lg border border-[#EFE3D6] bg-white text-[#241912]"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[10px] font-bold text-[#786B61] uppercase block mb-1">
-                        {isTelugu ? 'చెల్లింపు విధానం' : 'Payment Method'}
-                      </label>
-                      <LuxurySelect
-                        size="sm"
-                        variant="admin"
-                        value={checkInPaymentMethod}
-                        onChange={(val) => setCheckInPaymentMethod(val as any)}
-                        options={[
-                          { value: 'cash', label: isTelugu ? 'నగదు (Cash Drawer)' : 'Cash (Drawer)' },
-                          { value: 'upi', label: 'UPI / QR Code' },
-                          { value: 'card', label: 'Credit / Debit Card' },
-                        ]}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Auto-Print GRC Slip on Check-In */}
-              <div className="p-3 rounded-lg border border-[#EFE3D6] flex items-center justify-between bg-white">
-                <div className="flex items-center gap-2 text-xs">
-                  <Printer className="w-4 h-4 text-[#D8AD56]" />
-                  <span>{isTelugu ? 'చెక్-ఇన్ పూర్తయ్యాక GRC ప్రింట్ చేయండి' : 'Auto-Print Guest Registration Card (GRC)'}</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={checkInPrintGrc}
-                  onChange={(e) => setCheckInPrintGrc(e.target.checked)}
-                  className="w-4 h-4 text-[#D8AD56] rounded cursor-pointer"
-                />
-              </div>
-
-              {/* Hardware RFID Keycard Encoding */}
-              <div className="p-3 rounded-lg border border-[#EFE3D6] flex items-center justify-between bg-white">
-                <div className="flex items-center gap-2 text-xs">
-                  <KeyRound className="w-4 h-4 text-[#D8AD56]" />
-                  <span>Issue Encoded RFID Room Keycard</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={issueRfid}
-                  onChange={(e) => setIssueRfid(e.target.checked)}
-                  className="w-4 h-4 text-[#D8AD56] rounded cursor-pointer"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EFE3D6]">
-                <button
-                  type="button"
-                  disabled={isSubmittingCheckIn}
-                  onClick={() => {
-                    setCheckInModalBooking(null);
-                    setCheckInError(null);
-                  }}
-                  className="px-4 py-2 rounded-lg border border-gray-300 text-xs text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!selectedRoomId || isSubmittingCheckIn}
-                  className="px-5 py-2 rounded-lg bg-[#43001F] text-white text-xs font-bold hover:bg-[#2E0015] disabled:opacity-50 flex items-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  {isSubmittingCheckIn ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>Checking In...</span>
-                    </>
-                  ) : (
-                    <span>Confirm Check-in</span>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <CheckInModal
+        booking={checkInModalBooking}
+        rooms={rooms}
+        allBookings={bookings}
+        activeCashShiftOpen={activeCashShiftOpen}
+        staffActorName="Front Desk Receptionist"
+        showStatutoryDetails={true}
+        showPrintGrcToggle={true}
+        defaultPrintGrc={true}
+        isTelugu={isTelugu}
+        onClose={() => setCheckInModalBooking(null)}
+        onSuccess={async ({ completedBooking, roomNumbers, rfidEncoded, printGrc }) => {
+          setWalkInAlert({
+            type: 'success',
+            message: `Guest ${completedBooking.guest_name} checked in to Room${
+              roomNumbers.length > 1 ? `s #${roomNumbers.join(', #')}` : ` ${roomNumbers[0]}`
+            }.${rfidEncoded ? ' RFID Keycard(s) activated.' : ''}`,
+          });
+          setCheckInModalBooking(null);
+          if (printGrc) {
+            setGrcModalBooking(completedBooking);
+          }
+          await fetchLiveState();
+          await fetchWalkInQueue();
+        }}
+      />
 
       {/* CHECK-OUT & SETTLEMENT MODAL */}
-      {checkOutModalBooking && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 sm:p-7 max-w-lg w-full shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
-              <div>
-                <span className="text-[10px] uppercase font-semibold text-[#D8AD56]">RECEPTION CHECK-OUT</span>
-                <h3 className="font-serif text-lg font-bold text-[#241912]">
-                  Checkout Room {checkOutModalBooking.assigned_room_number}
-                </h3>
-              </div>
-              <button
-                onClick={() => {
-                  setCheckOutModalBooking(null);
-                  setCheckOutError(null);
-                }}
-                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {checkOutError && (
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2 shadow-xs">
-                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <p className="font-bold">Checkout could not be completed</p>
-                  <p className="text-[11px] mt-0.5 leading-relaxed">{checkOutError}</p>
-                </div>
-              </div>
-            )}
-
-            <form onSubmit={handleConfirmCheckOut} className="space-y-4">
-              <div className="p-3 rounded-lg bg-[#FAF7F2] text-xs space-y-1.5">
-                <div className="flex justify-between">
-                  <span>Guest Name:</span>
-                  <strong>{checkOutModalBooking.guest_name}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Room Charge:</span>
-                  <span>₹ {checkOutModalBooking.subtotal_amount.toLocaleString('en-IN')}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>GST Taxes (5%):</span>
-                  <span>₹ {checkOutModalBooking.tax_amount.toLocaleString('en-IN')}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Previously Paid:</span>
-                  <span className="text-[#2E7D32]">₹ {checkOutModalBooking.paid_amount.toLocaleString('en-IN')}</span>
-                </div>
-              </div>
-
-              {/* Add Incidental Charges */}
-              <div>
-                <label className="block text-[11px] uppercase font-semibold text-[#786B61] mb-1">
-                  Add Incidentals / Minibar / Room Service Charges
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={chargeDescription}
-                    onChange={(e) => setChargeDescription(e.target.value)}
-                    placeholder="Description"
-                    className="flex-1 text-xs p-2 rounded-lg border border-[#EFE3D6]"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    value={additionalCharges}
-                    onChange={(e) => setAdditionalCharges(Number(e.target.value))}
-                    placeholder="Amount (₹)"
-                    className="w-28 text-xs p-2 rounded-lg border border-[#EFE3D6]"
-                  />
-                </div>
-              </div>
-
-              {/* Net Balance & Settlement */}
-              <div className="p-3 rounded-lg bg-[#EFE3D6]/50 border border-[#D8AD56]/30 flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#241912]">Settlement Amount:</span>
-                <span className="font-serif text-lg font-bold text-[#382216]">
-                  ₹{' '}
-                  {Math.max(
-                    0,
-                    checkOutModalBooking.total_amount + additionalCharges - checkOutModalBooking.paid_amount
-                  ).toLocaleString('en-IN')}
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-[11px] uppercase font-semibold text-[#786B61] mb-1">
-                  Payment Collection Method
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {['cash', 'upi', 'card'].map((method) => (
-                    <button
-                      type="button"
-                      key={method}
-                      onClick={() => setSettlementMethod(method as any)}
-                      className={`p-2 rounded-lg text-xs font-semibold uppercase border transition-all cursor-pointer ${
-                        settlementMethod === method
-                          ? 'bg-[#382216] text-[#D8AD56] border-[#D8AD56]'
-                          : 'bg-white text-gray-700 border-gray-200'
-                      }`}
-                    >
-                      {method}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EFE3D6]">
-                <button
-                  type="button"
-                  disabled={isSubmittingCheckOut}
-                  onClick={() => {
-                    setCheckOutModalBooking(null);
-                    setCheckOutError(null);
-                  }}
-                  className="px-4 py-2 rounded-lg border border-gray-300 text-xs text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingCheckOut}
-                  className="px-5 py-2 rounded-lg bg-[#43001F] text-white text-xs font-bold hover:bg-[#2E0015] disabled:opacity-50 flex items-center gap-2 shadow-sm transition-all cursor-pointer"
-                >
-                  {isSubmittingCheckOut ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>Checking Out...</span>
-                    </>
-                  ) : (
-                    <span>Complete Checkout & Settle</span>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <CheckOutModal
+        booking={checkOutModalBooking}
+        staffActorName="Front Desk Receptionist"
+        onClose={() => setCheckOutModalBooking(null)}
+        onSuccess={async ({ departedBooking, roomNumbers }) => {
+          setCheckOutSuccessRef(departedBooking.booking_reference);
+          setLastCheckedOutBooking(departedBooking);
+          setWalkInAlert({
+            type: 'success',
+            message: `Stay ${departedBooking.booking_reference} checked out (${
+              roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+            }). Room marked Vacant Dirty & keycard deactivated.`,
+          });
+          setCheckOutModalBooking(null);
+          await fetchLiveState();
+          await fetchWalkInQueue();
+        }}
+      />
 
       {/* PRINT GRC REGISTRATION MODAL */}
       <PrintGrcModal
@@ -1689,28 +1069,6 @@ export default function FrontDeskPage() {
         rooms={rooms}
         onStayExtended={async () => {
           await fetchLiveState();
-        }}
-      />
-
-      {/* STATUTORY WALK-IN REGISTRATION MODAL */}
-      <StatutoryWalkInModal
-        isOpen={showStatutoryModal}
-        onClose={() => {
-          setShowStatutoryModal(false);
-          setStatutoryInitialData(null);
-        }}
-        availableRooms={availableCleanRooms}
-        categories={categories}
-        allRooms={rooms}
-        allBookings={bookings}
-        initialData={statutoryInitialData}
-        onSuccess={async (booking, roomNum) => {
-          setWalkInAlert({
-            message: `Walk-in guest ${booking.guest_name} registered and checked into Room ${roomNum}! Smart keycard encoded.`,
-            type: 'success',
-          });
-          await fetchLiveState();
-          await fetchWalkInQueue();
         }}
       />
     </div>

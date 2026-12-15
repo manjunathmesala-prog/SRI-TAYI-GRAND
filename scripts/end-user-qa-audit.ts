@@ -250,7 +250,7 @@ async function runEndUserAudit() {
 
   // Test 2.1: Session Token Signature Persistence Across Independent Contexts
   try {
-    const authResult = authenticateStaff('admin@sritayigrand.com', 'GrandHotel@Kadiri2026!');
+    const authResult = authenticateStaff('admin@sritayigrand.com', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
     if (!authResult.success || !authResult.session) {
       recordTest('Refresh Persistence', 'Staff Authentication Credentials', 'FAIL', 'Failed to authenticate default admin account.', true);
     } else {

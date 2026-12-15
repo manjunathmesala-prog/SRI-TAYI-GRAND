@@ -45,8 +45,11 @@ scratch/
 
 .vercel
 .env*
+data/*.json
 data/backups/
 backup_*/
 supabase/.temp/
 public/reports/night-audit/*.pdf
+public/qa-screenshots/
+rfid-bridge/bin/rfid_tap_audit.log
 *.zip

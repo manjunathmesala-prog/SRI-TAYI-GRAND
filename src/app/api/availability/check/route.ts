@@ -1,5 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { searchAvailability } from '@/lib/booking-engine';
+import { repo } from '@/lib/db/repository';
 
 export async function GET(request: NextRequest) {
   try {
@@ -25,6 +26,9 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    await repo.ensureSettingsLoaded();
+    const settings = repo.getSettings();
+
     const results = searchAvailability(
       checkIn,
       checkOut,
@@ -35,7 +39,17 @@ export async function GET(request: NextRequest) {
     );
 
     return NextResponse.json(
-      { success: true, results },
+      {
+        success: true,
+        results,
+        hotelPolicy: {
+          allow_pay_at_hotel: settings.allow_pay_at_hotel !== false,
+          allow_partial_advance: settings.allow_partial_advance !== false,
+          min_advance_percentage: Number(settings.min_advance_percentage ?? 20),
+          min_advance_fixed_rupees: Number(settings.min_advance_fixed_rupees ?? 500),
+          tax_percentage: Number(settings.tax_percentage ?? 5),
+        },
+      },
       {
         headers: {
           'Cache-Control': 'public, s-maxage=10, stale-while-revalidate=30',
@@ -67,6 +81,9 @@ export async function POST(request: Request) {
       );
     }
 
+    await repo.ensureSettingsLoaded();
+    const settings = repo.getSettings();
+
     const results = searchAvailability(
       checkIn,
       checkOut,
@@ -76,7 +93,17 @@ export async function POST(request: Request) {
       channel === 'walk_in' ? 'walk_in' : 'online'
     );
 
-    return NextResponse.json({ success: true, results });
+    return NextResponse.json({
+      success: true,
+      results,
+      hotelPolicy: {
+        allow_pay_at_hotel: settings.allow_pay_at_hotel !== false,
+        allow_partial_advance: settings.allow_partial_advance !== false,
+        min_advance_percentage: Number(settings.min_advance_percentage ?? 20),
+        min_advance_fixed_rupees: Number(settings.min_advance_fixed_rupees ?? 500),
+        tax_percentage: Number(settings.tax_percentage ?? 5),
+      },
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to check availability';
     return NextResponse.json({ error: message }, { status: 500 });

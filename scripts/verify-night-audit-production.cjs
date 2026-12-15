@@ -3,8 +3,8 @@ const http = require('http');
 const fs = require('fs');
 const crypto = require('crypto');
 
-let connStr = 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
-let adminSecret = 'sri_tayi_grand_secure_default_hmac_jwt_secret_kadiri_2026_enterprise';
+let connStr = (process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || '');
+let adminSecret = (process.env.ADMIN_JWT_SECRET || '');
 
 if (fs.existsSync('.env.local')) {
   const content = fs.readFileSync('.env.local', 'utf8');

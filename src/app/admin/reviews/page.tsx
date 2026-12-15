@@ -251,7 +251,7 @@ export default function AdminReviewsPage() {
   const ratingOnlyCount = reviews.filter((r) => r.is_rating_only || !r.excerpt?.trim()).length;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-16">
       {/* =========================================================================
           TOP BANNER & ACTIONS
           ========================================================================= */}
@@ -390,7 +390,7 @@ export default function AdminReviewsPage() {
           </div>
 
           {/* Filter Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 pb-1 md:pb-0">
             <button
               onClick={() => setFilterType('all')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
@@ -449,7 +449,88 @@ export default function AdminReviewsPage() {
           REVIEWS TABLE / LIST
           ========================================================================= */}
       <div className="bg-white rounded-2xl border border-[#D8AD56]/20 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Review Cards (< md) */}
+        <div className="block md:hidden divide-y divide-[#EFE3D6]">
+          {filteredReviews.length === 0 ? (
+            <div className="py-12 px-4 text-center text-[#786B61]">
+              <MessageSquareQuote className="w-8 h-8 text-[#D8AD56]/40 mx-auto mb-2" />
+              <p className="font-semibold text-sm text-[#241912]">No reviews matched your filters</p>
+            </div>
+          ) : (
+            filteredReviews.map((review) => {
+              const isActionLoading = actionLoadingId === review.id;
+              const isRatingOnly = review.is_rating_only || !review.excerpt?.trim();
+
+              return (
+                <div key={review.id} className="p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-[#25150F] text-[#D8AD56] font-semibold text-xs flex items-center justify-center shrink-0 border border-[#D8AD56]/30">
+                        {review.reviewer_name.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[#241912] block truncate">{review.reviewer_name}</span>
+                        <span className="text-[10px] text-[#786B61]">{review.review_date_display}</span>
+                      </div>
+                    </div>
+                    <div className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#FAF7F2] border border-[#D8AD56]/30 shrink-0">
+                      <Star className="w-3 h-3 fill-[#D8AD56] text-[#D8AD56]" />
+                      <span className="font-bold text-[11px] text-[#241912]">5.0</span>
+                    </div>
+                  </div>
+
+                  {isRatingOnly ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium bg-gray-100 text-[#786B61] border border-gray-200">
+                      ★ Rating Only (No written comments)
+                    </span>
+                  ) : (
+                    <p className="text-[#38281F] leading-relaxed italic text-xs bg-[#FAF7F2]/60 p-2.5 rounded-xl border border-[#EFE3D6]">
+                      &ldquo;{review.excerpt || review.full_text}&rdquo;
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      onClick={() => handleToggleFeatured(review)}
+                      disabled={isActionLoading}
+                      className={`flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                        review.is_featured
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                          : 'bg-gray-100 text-gray-600 border border-gray-200'
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{review.is_featured ? 'Featured' : 'Standard'}</span>
+                    </button>
+                    <button
+                      onClick={() => handleTogglePublished(review)}
+                      disabled={isActionLoading}
+                      className={`flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                        review.is_published
+                          ? 'bg-green-100 text-green-900 border border-green-300'
+                          : 'bg-red-100 text-red-900 border border-red-300'
+                      }`}
+                    >
+                      {review.is_published ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      <span>{review.is_published ? 'Live' : 'Hidden'}</span>
+                    </button>
+                    <button
+                      onClick={() => handleDeleteReview(review)}
+                      disabled={isActionLoading}
+                      className="min-h-[40px] min-w-[40px] p-2 rounded-xl border border-stone-200 text-gray-500 hover:text-red-600 hover:bg-red-50 flex items-center justify-center"
+                      title="Delete review"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Review Table (>= md) */}
+        <div className="hidden md:block overflow-x-auto touch-scroll">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-[#25150F] text-[#EFE3D6] text-[11px] uppercase tracking-wider font-semibold border-b border-[#D8AD56]/20">
@@ -619,8 +700,8 @@ export default function AdminReviewsPage() {
           IMPORT PASTED REVIEW MODAL
           ========================================================================= */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl border border-[#D8AD56]/40 w-full max-w-lg shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl border border-[#D8AD56]/40 w-full max-w-lg shadow-2xl max-h-[90dvh] overflow-y-auto my-auto animate-in zoom-in-95 duration-200">
             {/* Modal Header */}
             <div className="bg-[#25150F] text-white p-5 border-b border-[#D8AD56]/20 flex items-center justify-between">
               <div>

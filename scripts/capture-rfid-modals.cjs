@@ -23,7 +23,7 @@ async function capture() {
   // Login as Sagar
   await page.goto(`${BASE_URL}/admin/login`, { waitUntil: 'networkidle' });
   await page.fill('input[type="email"]', 'sagar@sritayigrand.com');
-  await page.fill('input[type="password"]', 'GrandHotel@Kadiri2026!');
+  await page.fill('input[type="password"]', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
   await page.click('button[type="submit"]');
   await page.waitForURL('**/admin/dashboard', { timeout: 15000 });
 

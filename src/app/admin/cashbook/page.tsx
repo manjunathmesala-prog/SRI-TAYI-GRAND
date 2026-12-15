@@ -1,12 +1,19 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { CashShift, CashTransaction, CashTransactionCategory } from '@/types';
+import { CashShift, CashTransaction, CashTransactionCategory, ExpenseCategory } from '@/types';
+import {
+  inferExpenseCategory,
+  isExpenseLinkedCashCategory,
+  isFolioLinkedCashInCategory,
+  isSystemLockedCashCategory,
+} from '@/lib/expenses/cashbook-expense-utils';
 import { useRealtimeSync, cashbookClient } from '@/lib/realtime-client';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
 import { UnifiedShiftControl } from '@/components/admin/UnifiedShiftControl';
+import { getISTTodayKey } from '@/lib/date-ist';
 import {
   Wallet,
   ArrowDownLeft,
@@ -48,6 +55,7 @@ export default function AdminCashbookPage() {
   // Transaction form states
   const [txType, setTxType] = useState<'cash_in' | 'cash_out'>('cash_in');
   const [txCategory, setTxCategory] = useState<CashTransactionCategory>('guest_payment');
+  const [txExpenseCategory, setTxExpenseCategory] = useState<ExpenseCategory>('other');
   const [txAmount, setTxAmount] = useState<number>(0);
   const [txReason, setTxReason] = useState('');
   const [txBookingRef, setTxBookingRef] = useState('');
@@ -117,7 +125,9 @@ export default function AdminCashbookPage() {
         event.eventType === 'cash_shift_opened' ||
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'cash_transaction_created' ||
+        event.eventType === 'cash_transaction_deleted' ||
         event.eventType === 'expense_created' ||
+        event.eventType === 'expense_deleted' ||
         event.eventType === 'manager_clocked_in' ||
         event.eventType === 'manager_clocked_out' ||
         event.eventType === 'attendance_recorded' ||
@@ -140,9 +150,17 @@ export default function AdminCashbookPage() {
       showNotification('error', 'Please specify a description / reason.');
       return;
     }
+    if (isFolioLinkedCashInCategory(txType, txCategory) && !txBookingRef.trim()) {
+      showNotification(
+        'error',
+        'Booking Reference is required for Guest Payment / Advance Cash-In entries so the guest folio stays reconciled.'
+      );
+      return;
+    }
     try {
       setSubmitting(true);
       const staffName = authStorage.getUserName() || 'Front Desk Staff';
+      const isOpCashOut = txType === 'cash_out' && isExpenseLinkedCashCategory(txCategory);
       const res = await fetch('/api/admin/cashbook', {
         method: 'POST',
         headers: getAuthHeaders(),
@@ -154,16 +172,19 @@ export default function AdminCashbookPage() {
           reason: txReason.trim(),
           bookingReference: txBookingRef.trim() || undefined,
           receiptRef: txReceiptRef.trim() || undefined,
+          expenseCategory: isOpCashOut ? txExpenseCategory : undefined,
           performedBy: staffName,
         }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        cashbookClient.invalidate();
         showNotification('success', data.message);
         setIsAddTxModalOpen(false);
         setTxReason('');
         setTxBookingRef('');
         setTxReceiptRef('');
+        setTxExpenseCategory('other');
         fetchCashbook();
       } else {
         showNotification('error', data.error || 'Failed to record transaction.');
@@ -250,14 +271,14 @@ export default function AdminCashbookPage() {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `SriTayiGrand_Cashbook_Ledger_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `SriTayiGrand_Cashbook_Ledger_${getISTTodayKey()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Toast Notification */}
       {feedback && (
         <div
@@ -309,7 +330,7 @@ export default function AdminCashbookPage() {
                 className="px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-[#B18A4A]" />
-                <span>{isTelugu ? '+ నగదు నమోదు' : '+ Cash Entry'}</span>
+                <span>{isTelugu ? 'నగదు నమోదు' : 'Cash Entry'}</span>
               </button>
               <button
                 onClick={() => setSelectedShiftForPrint(activeShift)}
@@ -457,16 +478,16 @@ export default function AdminCashbookPage() {
             <span>{isTelugu ? 'లావాదేవీల రికార్డు' : 'Transactions Ledger'}</span>
           </h2>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {/* Search Input */}
-            <div className="relative">
+            <div className="relative flex-1 sm:flex-initial w-full sm:w-auto">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#786A5B]" />
               <input
                 type="text"
                 placeholder={isTelugu ? 'శోధించండి...' : 'Search ledger...'}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-3 py-1.5 rounded-xl border border-[#E6D9C5] text-xs text-[#2A1D13] focus:outline-none focus:border-[#8D672F] min-w-[200px]"
+                className="w-full sm:min-w-[200px] pl-8 pr-3 py-1.5 rounded-xl border border-[#E6D9C5] text-xs text-[#2A1D13] focus:outline-none focus:border-[#8D672F]"
               />
             </div>
 
@@ -553,10 +574,15 @@ export default function AdminCashbookPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between text-[11px] text-[#786A5B] pt-1.5 border-t border-[#E6D9C5]/40 gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#E6D9C5]/60 capitalize text-[10px] font-medium text-gray-700">
                       {tx.category.replace(/_/g, ' ')}
                     </span>
+                    {tx.linked_expense_id && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                        Linked Expense{tx.expense_category ? ` • ${tx.expense_category.replace(/_/g, ' ')}` : ''}
+                      </span>
+                    )}
                     {(tx.booking_reference || tx.receipt_ref) && (
                       <span className="font-mono text-[10px] text-gray-500">
                         {tx.booking_reference || tx.receipt_ref}
@@ -565,14 +591,27 @@ export default function AdminCashbookPage() {
                   </div>
                   <div className="flex items-center gap-2 ml-auto">
                     <span className="text-gray-600 text-[10px]">{tx.performed_by}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTransaction(tx.id, tx.reason)}
-                      className="p-1.5 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                      title={isTelugu ? 'లావాదేవీ తొలగించు' : 'Delete Transaction'}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {(() => {
+                      const txShift = tx.shift_id
+                        ? shifts.find((s) => s.id === tx.shift_id || s.shift_number === tx.shift_id)
+                        : undefined;
+                      const locked =
+                        txShift?.status === 'closed' || isSystemLockedCashCategory(tx.category);
+                      return locked ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-stone-100 text-stone-500 border border-stone-200">
+                          Locked
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTransaction(tx.id, tx.reason)}
+                          className="p-1.5 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                          title={isTelugu ? 'లావాదేవీ తొలగించు' : 'Delete Transaction'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -621,7 +660,14 @@ export default function AdminCashbookPage() {
                       </span>
                     </td>
                     <td className="py-3 px-3 font-medium capitalize text-gray-700">
-                      {tx.category.replace(/_/g, ' ')}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{tx.category.replace(/_/g, ' ')}</span>
+                        {tx.linked_expense_id && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 normal-case">
+                            Linked Expense{tx.expense_category ? ` • ${tx.expense_category.replace(/_/g, ' ')}` : ''}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-3 font-semibold text-[#241912]">{tx.reason}</td>
                     <td className="py-3 px-3 text-gray-500 font-mono text-[11px]">
@@ -634,14 +680,34 @@ export default function AdminCashbookPage() {
                       </span>
                     </td>
                     <td className="py-3 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteTransaction(tx.id, tx.reason)}
-                        className="p-1 rounded text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                        title={isTelugu ? 'లావాదేవీ తొలగించు' : 'Delete Transaction'}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {(() => {
+                        const txShift = tx.shift_id
+                          ? shifts.find((s) => s.id === tx.shift_id || s.shift_number === tx.shift_id)
+                          : undefined;
+                        const locked =
+                          txShift?.status === 'closed' || isSystemLockedCashCategory(tx.category);
+                        return locked ? (
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-stone-100 text-stone-500 border border-stone-200"
+                            title={
+                              txShift?.status === 'closed'
+                                ? 'Closed shift audit entry (use Authorize Shift Correction)'
+                                : 'System-linked folio entry (reverse via Bookings / Payments)'
+                            }
+                          >
+                            Locked
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTransaction(tx.id, tx.reason)}
+                            className="p-1 rounded text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title={isTelugu ? 'లావాదేవీ తొలగించు' : 'Delete Transaction'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))
@@ -832,8 +898,8 @@ export default function AdminCashbookPage() {
 
       {/* MODAL: Record Transaction */}
       {isAddTxModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp my-8">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <h3 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                 <Plus className="w-5 h-5 text-[#D8AD56]" />
@@ -891,7 +957,13 @@ export default function AdminCashbookPage() {
                   size="md"
                   variant="admin"
                   value={txCategory}
-                  onChange={(val) => setTxCategory(val as CashTransactionCategory)}
+                  onChange={(val) => {
+                    const nextCat = val as CashTransactionCategory;
+                    setTxCategory(nextCat);
+                    if (txType === 'cash_out' && isExpenseLinkedCashCategory(nextCat)) {
+                      setTxExpenseCategory(inferExpenseCategory(undefined, txReason));
+                    }
+                  }}
                   options={
                     txType === 'cash_in'
                       ? [
@@ -909,6 +981,41 @@ export default function AdminCashbookPage() {
                   }
                 />
               </div>
+
+              {txType === 'cash_out' && isExpenseLinkedCashCategory(txCategory) && (
+                <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
+                  <div>
+                    <label className="block font-bold text-[#382216] mb-1 text-[11px]">
+                      Expense Cost Center (Operating P&amp;L Sync)
+                    </label>
+                    <LuxurySelect
+                      size="sm"
+                      variant="admin"
+                      value={txExpenseCategory}
+                      onChange={(val) => setTxExpenseCategory(val as ExpenseCategory)}
+                      options={[
+                        { value: 'laundry', label: 'Linen & Laundry' },
+                        { value: 'maintenance', label: 'Housekeeping & Maintenance' },
+                        { value: 'fnb_supplies', label: 'F&B & Guest Amenity Supplies' },
+                        { value: 'utilities', label: 'Electricity, Water & Wifi' },
+                        { value: 'staff_welfare', label: 'Staff Welfare & Salaries' },
+                        { value: 'repairs', label: 'Plumbing, AC & Electrical Repairs' },
+                        { value: 'marketing', label: 'Local Marketing & Signboards' },
+                        { value: 'other', label: 'Miscellaneous Expenses' },
+                      ]}
+                    />
+                  </div>
+                  <p className="text-[10px] text-amber-800 font-medium">
+                    Auto-records a synced voucher in Operating Expenses &amp; General Ledger.
+                  </p>
+                </div>
+              )}
+
+              {isFolioLinkedCashInCategory(txType, txCategory) && (
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-800 font-medium">
+                  Credits the guest&apos;s Booking Folio, Payments Ledger, and Cash Drawer together (Booking Ref required).
+                </div>
+              )}
 
               <div>
                 <label className="block font-bold text-[#241912] mb-1">
@@ -946,10 +1053,15 @@ export default function AdminCashbookPage() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block font-semibold text-gray-600 mb-1">
-                    {isTelugu ? 'బుకింగ్ రిఫరెన్స్' : 'Booking Ref (Optional)'}
+                    {isFolioLinkedCashInCategory(txType, txCategory)
+                      ? 'Booking Ref * (Required)'
+                      : isTelugu
+                      ? 'బుకింగ్ రిఫరెన్స్'
+                      : 'Booking Ref (Optional)'}
                   </label>
                   <input
                     type="text"
+                    required={isFolioLinkedCashInCategory(txType, txCategory)}
                     placeholder="e.g. STG-2026-904"
                     value={txBookingRef}
                     onChange={(e) => setTxBookingRef(e.target.value)}
@@ -993,8 +1105,8 @@ export default function AdminCashbookPage() {
 
       {/* PRINTABLE SLIP MODAL: Shift Handover Report */}
       {selectedShiftForPrint && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp my-8">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <div className="flex items-center gap-2">
                 <Printer className="w-5 h-5 text-[#D8AD56]" />

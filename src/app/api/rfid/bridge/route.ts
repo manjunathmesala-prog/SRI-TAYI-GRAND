@@ -1,12 +1,80 @@
 import { NextResponse } from 'next/server';
+import crypto from 'crypto';
 import { repo } from '@/lib/db/repository';
 import { getRegisteredBridgeTunnelUrl, saveRegisteredBridgeTunnelUrl } from '@/lib/db/supabase-rfid';
+import { verifyStaffRole } from '@/lib/auth';
 import path from 'path';
 import fs from 'fs';
 import { spawn } from 'child_process';
 
 const DEFAULT_BRIDGE_URL = process.env.RFID_BRIDGE_URL || 'http://127.0.0.1:8989';
 const PERMANENT_TUNNEL_URL = process.env.RFID_PERMANENT_TUNNEL_URL || 'https://rfid.sritayigrand.com';
+
+const ALLOWED_BRIDGE_ENDPOINTS = new Set([
+  '/api/status',
+  '/api/read-card',
+  '/api/issue-card',
+  '/api/checkout-card',
+]);
+
+function getBridgeOutgoingHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const secret = (process.env.RFID_BRIDGE_SECRET || '').trim();
+  return {
+    ...extra,
+    ...(secret ? { 'X-Bridge-Auth': secret } : {}),
+  };
+}
+
+function timingSafeTokenMatch(provided: string | null | undefined, expected: string | undefined): boolean {
+  if (!provided || !expected) return false;
+  const key = crypto.randomBytes(32);
+  const a = crypto.createHmac('sha256', key).update(provided.trim(), 'utf8').digest();
+  const b = crypto.createHmac('sha256', key).update(expected.trim(), 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isValidTunnelRegistrationUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'rfid.sritayigrand.com' ||
+      host.endsWith('.sritayigrand.com') ||
+      /^[a-z0-9-]+\.trycloudflare\.com$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedBridgeHost(rawHost: string, registeredTunnelUrl: string | null): boolean {
+  try {
+    const parsed = new URL(rawHost);
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+    if (parsed.pathname !== '/' && parsed.pathname !== '') return false;
+
+    const hostname = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'http:') {
+      const port = parsed.port || '80';
+      return (hostname === '127.0.0.1' || hostname === 'localhost') && ['8989', '8990', '8991'].includes(port);
+    }
+    if (parsed.protocol === 'https:') {
+      if (hostname === 'rfid.sritayigrand.com' || hostname.endsWith('.sritayigrand.com')) return true;
+      try {
+        if (PERMANENT_TUNNEL_URL && parsed.origin === new URL(PERMANENT_TUNNEL_URL).origin) return true;
+      } catch {}
+      if (registeredTunnelUrl) {
+        try {
+          if (parsed.origin === new URL(registeredTunnelUrl).origin) return true;
+        } catch {}
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 let cachedTunnelUrl: string | null = null;
 let lastTunnelFetchTime = 0;
@@ -93,11 +161,27 @@ function autoSpawnHardwareBridge(): boolean {
  * Automatically bridges local USB Be-Tech encoder with sritayigrand.com production cloud.
  */
 export async function GET(req: Request) {
+  const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized: Staff session required.' },
+      { status: auth.session ? 403 : 401 }
+    );
+  }
+
   const url = new URL(req.url);
   const rawHost = url.searchParams.get('host') || DEFAULT_BRIDGE_URL;
   const targetHost = rawHost.trim().replace(/\/+$/, '');
-  const isLocalHost = targetHost.includes('127.0.0.1') || targetHost.includes('localhost');
   const tunnelUrl = await getResolvedTunnelUrl();
+
+  if (!isAllowedBridgeHost(targetHost, tunnelUrl)) {
+    return NextResponse.json(
+      { success: false, error: 'Rejected bridge host: only registered hotel RFID bridge endpoints are allowed.' },
+      { status: 400 }
+    );
+  }
+
+  const isLocalHost = targetHost.includes('127.0.0.1') || targetHost.includes('localhost');
 
   let isOnline = false;
   let bridgeData: any = null;
@@ -110,7 +194,9 @@ export async function GET(req: Request) {
       const portFile = path.join(process.cwd(), 'rfid-bridge', 'bin', 'bridge_active_port.txt');
       if (fs.existsSync(portFile)) {
         const p = fs.readFileSync(portFile, 'utf8').trim();
-        if (p) localCandidates.unshift(`http://127.0.0.1:${p}`);
+        if (/^\d+$/.test(p) && ['8989', '8990', '8991'].includes(p)) {
+          localCandidates.unshift(`http://127.0.0.1:${p}`);
+        }
       }
     } catch {}
     if (!localCandidates.includes('http://127.0.0.1:8989')) localCandidates.push('http://127.0.0.1:8989');
@@ -119,12 +205,14 @@ export async function GET(req: Request) {
 
   for (const candHost of Array.from(new Set(localCandidates))) {
     if (isOnline) break;
+    if (!isAllowedBridgeHost(candHost, tunnelUrl)) continue;
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 1500);
 
       const res = await fetch(`${candHost}/api/status`, {
         method: 'GET',
+        headers: getBridgeOutgoingHeaders(),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -140,13 +228,14 @@ export async function GET(req: Request) {
   }
 
   // 2. If targetHost failed and we have an active secure tunnel, check the tunnel
-  if (!isOnline && tunnelUrl && tunnelUrl !== targetHost) {
+  if (!isOnline && tunnelUrl && tunnelUrl !== targetHost && isAllowedBridgeHost(tunnelUrl, tunnelUrl)) {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 4000);
 
       const res = await fetch(`${tunnelUrl}/api/status`, {
         method: 'GET',
+        headers: getBridgeOutgoingHeaders(),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -174,6 +263,7 @@ export async function GET(req: Request) {
         const timeout = setTimeout(() => controller.abort(), 2000);
         const res = await fetch(`${targetHost}/api/status`, {
           method: 'GET',
+          headers: getBridgeOutgoingHeaders(),
           signal: controller.signal,
         });
         clearTimeout(timeout);
@@ -216,9 +306,27 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
 
-    // Support registering dynamic tunnel URL from front-desk PC
+    // Support registering dynamic tunnel URL only from authenticated Super Admin / Manager or verified sync token
     if (body.action === 'register_tunnel' && body.tunnelUrl) {
+      const staffAuth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager']);
+      const syncTokenProvided = req.headers.get('x-tunnel-sync-token');
+      const validSyncToken = timingSafeTokenMatch(syncTokenProvided, process.env.RFID_TUNNEL_SYNC_TOKEN);
+
+      if (!staffAuth.authorized && !validSyncToken) {
+        return NextResponse.json(
+          { success: false, error: 'Unauthorized: Super Admin or valid X-Tunnel-Sync-Token required.' },
+          { status: staffAuth.session ? 403 : 401 }
+        );
+      }
+
       const cleanUrl = String(body.tunnelUrl).trim().replace(/\/+$/, '');
+      if (!isValidTunnelRegistrationUrl(cleanUrl)) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid tunnelUrl: only HTTPS Cloudflare or sritayigrand.com endpoints are accepted.' },
+          { status: 400 }
+        );
+      }
+
       cachedTunnelUrl = cleanUrl;
       lastTunnelFetchTime = Date.now();
       try {
@@ -234,18 +342,46 @@ export async function POST(req: Request) {
       });
     }
 
-    const { endpoint, payload, staffUser = 'Front Desk' } = body;
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized: Staff session required.' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
+    const { endpoint, payload } = body;
+    const staffUser = auth.session?.name || body.staffUser || 'Front Desk';
     const rawHost = body.targetHost || DEFAULT_BRIDGE_URL;
     let targetHost = rawHost.trim().replace(/\/+$/, '');
-    const isLocalHost = targetHost.includes('127.0.0.1') || targetHost.includes('localhost');
     const tunnelUrl = await getResolvedTunnelUrl();
+
+    if (!isAllowedBridgeHost(targetHost, tunnelUrl)) {
+      return NextResponse.json(
+        { success: false, error: 'Rejected targetHost: unauthorized RFID bridge URL.' },
+        { status: 400 }
+      );
+    }
+
+    const rawEndpoint = typeof endpoint === 'string' ? endpoint.trim() : '';
+    const targetEndpoint = rawEndpoint.startsWith('/') ? rawEndpoint : `/${rawEndpoint}`;
+    if (!ALLOWED_BRIDGE_ENDPOINTS.has(targetEndpoint)) {
+      return NextResponse.json(
+        { success: false, error: 'Rejected bridge endpoint: unauthorized hardware command.' },
+        { status: 400 }
+      );
+    }
+
+    const isLocalHost = targetHost.includes('127.0.0.1') || targetHost.includes('localhost');
 
     if (isLocalHost && process.platform === 'win32') {
       try {
         const portFile = path.join(process.cwd(), 'rfid-bridge', 'bin', 'bridge_active_port.txt');
         if (fs.existsSync(portFile)) {
           const p = fs.readFileSync(portFile, 'utf8').trim();
-          if (p) targetHost = `http://127.0.0.1:${p}`;
+          if (/^\d+$/.test(p) && ['8989', '8990', '8991'].includes(p)) {
+            targetHost = `http://127.0.0.1:${p}`;
+          }
         }
       } catch {}
     }
@@ -255,19 +391,20 @@ export async function POST(req: Request) {
       targetHost = tunnelUrl;
     }
 
-    const targetEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-
     const executeHardwareCommand = async (hostUrl: string) => {
+      if (!isAllowedBridgeHost(hostUrl, tunnelUrl)) {
+        throw new Error('Disallowed bridge host');
+      }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 25000);
 
       const res = await fetch(`${hostUrl}${targetEndpoint}`, {
-        method: 'POST',
-        headers: {
+        method: targetEndpoint === '/api/status' ? 'GET' : 'POST',
+        headers: getBridgeOutgoingHeaders({
           'Content-Type': 'application/json',
           'X-Staff-User': staffUser,
-        },
-        body: payload ? JSON.stringify(payload) : undefined,
+        }),
+        body: targetEndpoint === '/api/status' ? undefined : payload ? JSON.stringify(payload) : undefined,
         signal: controller.signal,
       });
       clearTimeout(timeout);

@@ -1,11 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { hasBookingAccessCookie } from '@/lib/guest-access';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = getClientIp(req);
+    const rateCheck = checkRateLimit(`booking-cancel:${clientIp}`, 15, 5 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Too many requests. Retry in ${rateCheck.retryAfterSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json();
     const { bookingReference, guestPhone, guestEmail, reason } = body;
 
@@ -24,25 +35,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // BOLA/IDOR Defense: Verify requesting caller is either authorized staff or verified guest
+    // BOLA/IDOR Defense: Verify requesting caller is authorized staff, holds signed guest cookie, or proves contact ownership
     const staffAuth = verifyStaffRole(req);
     const isStaff = staffAuth.authorized;
+    const hasGuestCookie = hasBookingAccessCookie(req, booking.booking_reference);
 
-    if (!isStaff) {
-      // For guest self-service, require matching registered contact info (phone or email)
+    if (!isStaff && !hasGuestCookie) {
       const inputPhone = (guestPhone || '').replace(/\D/g, '');
       const recordPhone = (booking.guest_phone || '').replace(/\D/g, '');
-      const phoneMatch = inputPhone.length >= 8 && recordPhone.endsWith(inputPhone);
+      const phoneMatch =
+        inputPhone.length >= 10 &&
+        recordPhone.length >= 10 &&
+        inputPhone.slice(-10) === recordPhone.slice(-10);
 
       const inputEmail = (guestEmail || '').trim().toLowerCase();
       const recordEmail = (booking.guest_email || '').trim().toLowerCase();
-      const emailMatch = inputEmail.length > 3 && inputEmail === recordEmail;
+      const emailMatch = inputEmail.includes('@') && inputEmail === recordEmail;
 
       if (!phoneMatch && !emailMatch) {
         return NextResponse.json(
           {
             success: false,
-            error: 'Verification required: Please provide the phone number or email address registered with this reservation to cancel.',
+            error: 'Verification required: Please provide the full 10-digit phone number or email address registered with this reservation to cancel.',
           },
           { status: 403 }
         );
@@ -113,10 +127,18 @@ export async function POST(req: NextRequest) {
       });
     } catch {}
 
+    const paidAmount = Number(booking.paid_amount || 0);
+    const refundMessage =
+      paidAmount > 0 && paidAmount < Number(booking.total_amount || 0)
+        ? `Reservation ${bookingReference} has been successfully cancelled. Refundable advance paid (₹${paidAmount.toLocaleString('en-IN')}) will be processed per hotel cancellation policy.`
+        : `Reservation ${bookingReference} has been successfully cancelled. Any eligible refund will be credited back per hotel cancellation policy.`;
+
     return NextResponse.json({
       success: true,
       booking: updated,
-      message: `Reservation ${bookingReference} has been successfully cancelled. Any eligible refund will be credited back per hotel cancellation policy.`,
+      paidAmount,
+      refundEligibleAmount: paidAmount,
+      message: refundMessage,
     });
   } catch (err: any) {
     return NextResponse.json(

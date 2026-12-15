@@ -431,7 +431,7 @@ export default function AdminMaintenancePage() {
   }, [tickets, categoryFilter, priorityFilter, statusFilter, searchQuery]);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/60">
         <div>
@@ -564,7 +564,7 @@ export default function AdminMaintenancePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          <div className="min-w-[170px]">
+          <div className="w-full xs:w-auto min-w-[150px] sm:min-w-[170px]">
             <LuxurySelect
               size="sm"
               variant="admin"
@@ -583,7 +583,7 @@ export default function AdminMaintenancePage() {
             />
           </div>
 
-          <div className="min-w-[140px]">
+          <div className="flex-1 xs:flex-initial min-w-[130px] sm:min-w-[140px]">
             <LuxurySelect
               size="sm"
               variant="admin"
@@ -599,7 +599,7 @@ export default function AdminMaintenancePage() {
             />
           </div>
 
-          <div className="min-w-[140px]">
+          <div className="flex-1 xs:flex-initial min-w-[130px] sm:min-w-[140px]">
             <LuxurySelect
               size="sm"
               variant="admin"
@@ -632,7 +632,128 @@ export default function AdminMaintenancePage() {
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Card View (< md) */}
+        <div className="block md:hidden divide-y divide-[#EFE3D6]">
+          {filteredTickets.length === 0 ? (
+            <div className="py-12 px-4 text-center text-xs text-[#786A5B]">
+              {isTelugu ? 'ఫిల్టర్‌లకు సరిపోయే నిర్వహణ టిక్కెట్లు లేవు.' : 'No maintenance tickets matching the current filters.'}
+            </div>
+          ) : (
+            filteredTickets.map((ticket) => {
+              const cat = CATEGORY_CONFIG[ticket.category] || CATEGORY_CONFIG.other;
+              const prio = PRIORITY_BADGES[ticket.priority] || PRIORITY_BADGES.normal;
+              const stat = STATUS_BADGES[ticket.status] || STATUS_BADGES.reported;
+
+              return (
+                <div key={ticket.id} className="p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-[#786A5B]">#{ticket.id}</span>
+                      <span className="font-bold text-sm text-[#241912] font-mono">
+                        Room {ticket.room_number}
+                      </span>
+                      {ticket.room_blocked && ticket.status !== 'resolved' && (
+                        <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px] font-bold border border-purple-200 inline-flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>OOO</span>
+                        </span>
+                      )}
+                    </div>
+                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${stat.badgeClass}`}>
+                      {isTelugu ? stat.labelTe : stat.label}
+                    </span>
+                  </div>
+
+                  <div>
+                    <div className="font-bold text-[#241912] text-sm leading-snug">{ticket.issue_title}</div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${cat.iconBg} ${cat.textCol}`}>
+                        {isTelugu ? cat.labelTe : cat.label}
+                      </span>
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] border ${prio.badgeClass}`}>
+                        {isTelugu ? prio.labelTe : prio.label}
+                      </span>
+                    </div>
+                    {ticket.description && (
+                      <p className="text-[11px] text-[#786A5B] mt-1.5 italic">{ticket.description}</p>
+                    )}
+                    {ticket.resolution_notes && (
+                      <p className="text-[10px] text-emerald-800 mt-1.5 bg-emerald-50 px-2 py-1 rounded border border-emerald-200 font-medium">
+                        ✓ {ticket.resolution_notes}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#786A5B] bg-[#FAF7F2] px-3 py-2 rounded-xl border border-[#EFE3D6]">
+                    <span>
+                      {ticket.assigned_to || (isTelugu ? 'కేటాయించలేదు' : 'Unassigned')} &bull; By {ticket.reported_by}
+                    </span>
+                    <span className="font-mono font-bold text-[#241912]">
+                      ₹{(ticket.actual_cost ?? ticket.estimated_cost ?? 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {ticket.status === 'reported' && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStatus(ticket, 'in_progress')}
+                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{isTelugu ? 'ప్రారంభించు' : 'Start Work'}</span>
+                      </button>
+                    )}
+                    {ticket.status !== 'resolved' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleRoomBlock(ticket)}
+                          className={`min-h-[40px] min-w-[40px] px-2.5 py-2 rounded-xl border inline-flex items-center justify-center gap-1 cursor-pointer ${
+                            ticket.room_blocked
+                              ? 'bg-purple-50 text-purple-700 border-purple-200'
+                              : 'bg-stone-50 text-stone-600 border-stone-200'
+                          }`}
+                          title={ticket.room_blocked ? 'Unblock Room' : 'Block Room (OOO)'}
+                        >
+                          {ticket.room_blocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResolvingTicket(ticket);
+                            setActualCost(ticket.estimated_cost || 0);
+                            setResolutionNotes('');
+                          }}
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{isTelugu ? 'పరిష్కరించు' : 'Resolve'}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-emerald-700 font-semibold text-xs px-3 py-2 bg-emerald-50 rounded-xl border border-emerald-200 inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{isTelugu ? 'పూర్తయింది' : 'Done'}</span>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTicket(ticket.id, ticket.room_number)}
+                      className="min-h-[40px] min-w-[40px] p-2 rounded-xl border border-stone-200 hover:bg-rose-50 text-[#786A5B] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+                      title={isTelugu ? 'టిక్కెట్ తొలగించు' : 'Delete Ticket'}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table View (>= md) */}
+        <div className="hidden md:block overflow-x-auto touch-scroll">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#FAF7F2] text-[#786A5B] font-semibold uppercase tracking-wider border-b border-[#EFE3D6]">
               <tr>
@@ -673,10 +794,18 @@ export default function AdminMaintenancePage() {
                           {ticket.room_blocked && ticket.status !== 'resolved' && (
                             <span
                               className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px] font-bold border border-purple-200 flex items-center gap-1 shrink-0"
-                              title="Room is Out-of-Order (Blocked from guest bookings)"
+                              title={
+                                rooms.find((r) => r.room_number === ticket.room_number)?.operational_status === 'occupied'
+                                  ? 'Room has an active occupied guest; will auto-block into Maintenance upon checkout'
+                                  : 'Room is Out-of-Order (Blocked from guest bookings)'
+                              }
                             >
                               <Lock className="w-2.5 h-2.5" />
-                              <span>OOO</span>
+                              <span>
+                                {rooms.find((r) => r.room_number === ticket.room_number)?.operational_status === 'occupied'
+                                  ? 'OOO (Active Stay)'
+                                  : 'OOO'}
+                              </span>
                             </span>
                           )}
                         </div>
@@ -816,8 +945,8 @@ export default function AdminMaintenancePage() {
 
       {/* CREATE WORK ORDER MODAL */}
       {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-6 sm:p-8 space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-5 sm:p-8 space-y-5 my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-[#D8AD56]">
@@ -837,7 +966,7 @@ export default function AdminMaintenancePage() {
             </div>
 
             <form onSubmit={handleCreateTicket} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-bold text-[#241912] uppercase tracking-wider mb-1">
                     {isTelugu ? 'గది సంఖ్య *' : 'Room Number *'}
@@ -887,7 +1016,7 @@ export default function AdminMaintenancePage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-bold text-[#241912] uppercase tracking-wider mb-1">
                     {isTelugu ? 'విభాగం *' : 'Category *'}
@@ -976,7 +1105,7 @@ export default function AdminMaintenancePage() {
                 </label>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EFE3D6]">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 pt-3 border-t border-[#EFE3D6]">
                 <button
                   type="button"
                   onClick={() => setIsCreateModalOpen(false)}
@@ -1001,8 +1130,8 @@ export default function AdminMaintenancePage() {
 
       {/* RESOLVE TICKET MODAL */}
       {resolvingTicket && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-6 sm:p-8 space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto border border-[#EFE3D6] shadow-2xl p-5 sm:p-8 space-y-5 my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-widest text-emerald-600">
@@ -1085,7 +1214,7 @@ export default function AdminMaintenancePage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EFE3D6]">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 pt-3 border-t border-[#EFE3D6]">
                 <button
                   type="button"
                   onClick={() => setResolvingTicket(null)}

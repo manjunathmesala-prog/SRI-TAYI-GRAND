@@ -4,7 +4,7 @@ import Image from 'next/image';
 import NextLink from 'next/link';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
-import HorizonBookingBar from '@/components/anantha/HorizonBookingBar';
+import { BookingWidget } from '@/components/booking/BookingWidget';
 import MobileStickyBookingBar from '@/components/anantha/MobileStickyBookingBar';
 import FloatingActionBar from '@/components/anantha/FloatingActionBar';
 import TayiBrandIcon from '@/components/anantha/TayiBrandIcon';
@@ -65,7 +65,7 @@ export default function RoomsPage() {
         </div>
 
         <div className="relative z-30 max-w-4xl mx-auto mt-10 animate-fade-in-up delay-150">
-          <HorizonBookingBar buttonText="CHECK AVAILABILITY" />
+          <BookingWidget buttonText="CHECK AVAILABILITY" />
         </div>
       </section>
 

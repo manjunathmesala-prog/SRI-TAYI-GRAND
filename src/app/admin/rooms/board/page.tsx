@@ -41,7 +41,11 @@ import {
 } from 'lucide-react';
 import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
 import { RfidHistoryTable } from '@/components/admin/RfidHistoryTable';
+import { CheckInModal } from '@/components/admin/CheckInModal';
+import { CheckOutModal } from '@/components/admin/CheckOutModal';
+import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import { toast } from '@/components/ui/Toast';
 
 // Timezone-safe local date string helper (YYYY-MM-DD)
 function formatDateIso(d: Date): string {
@@ -79,20 +83,17 @@ export default function RoomTapeChartPage() {
   } | null>(null);
 
   // Direct actions inside modal
-  const [actionLoading, setActionLoading] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-
-  // New reservation form in modal
-  const [newResGuestName, setNewResGuestName] = useState('');
-  const [newResPhone, setNewResPhone] = useState('');
-  const [newResEmail, setNewResEmail] = useState('');
-  const [newResCheckIn, setNewResCheckIn] = useState('');
-  const [newResCheckOut, setNewResCheckOut] = useState('');
-  const [newResAdults, setNewResAdults] = useState(2);
-  const [newResChildren, setNewResChildren] = useState(0);
-  const [newResSubmitting, setNewResSubmitting] = useState(false);
   const [modalFeedback, setModalFeedback] = useState<string | null>(null);
+  const [checkInTarget, setCheckInTarget] = useState<Booking | null>(null);
+  const [checkOutTarget, setCheckOutTarget] = useState<Booking | null>(null);
   const [extendStayBooking, setExtendStayBooking] = useState<Booking | null>(null);
+
+  // Room assignment guards for unallocated bookings on board
+  const [activeCashShiftOpen, setActiveCashShiftOpen] = useState<boolean | null>(null);
+  const [assignBoardBooking, setAssignBoardBooking] = useState<Booking | null>(null);
+  const [assignBoardRoomIds, setAssignBoardRoomIds] = useState<string[]>([]);
+  const [assigningBoard, setAssigningBoard] = useState(false);
 
   // Real-time hook for live tape chart updates
   const { isConnected } = useRealtimeSync({
@@ -127,6 +128,9 @@ export default function RoomTapeChartPage() {
         setRooms(data.rooms || []);
         setBookings(data.bookings || []);
         setCategories(data.categories || []);
+        if (data.cashBalance !== undefined) {
+          setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
+        }
       }
     } catch {
       // Gracefully handle network interruptions
@@ -220,7 +224,7 @@ export default function RoomTapeChartPage() {
     (room: PhysicalRoom, date: Date) => {
       const dateIso = formatDateIso(date);
       return bookings.find((b) => {
-        if (b.status === 'cancelled') return false;
+        if (b.status === 'cancelled' || b.status === 'checked_out') return false;
         if (!isRoomAssigned(b, room)) return false;
 
         // Active stay covers check_in_date <= dateIso < check_out_date
@@ -235,7 +239,7 @@ export default function RoomTapeChartPage() {
     (room: PhysicalRoom, date: Date) => {
       const dateIso = formatDateIso(date);
       return bookings.find((b) => {
-        if (b.status === 'cancelled') return false;
+        if (b.status === 'cancelled' || b.status === 'checked_out') return false;
         if (!isRoomAssigned(b, room)) return false;
         return b.check_out_date === dateIso;
       });
@@ -248,7 +252,7 @@ export default function RoomTapeChartPage() {
     (room: PhysicalRoom, date: Date) => {
       const dateIso = formatDateIso(date);
       return bookings.find((b) => {
-        if (b.status === 'cancelled') return false;
+        if (b.status === 'cancelled' || b.status === 'checked_out') return false;
         if (!isRoomAssigned(b, room)) return false;
         return b.check_in_date === dateIso;
       });
@@ -266,7 +270,7 @@ export default function RoomTapeChartPage() {
       let occ = 0;
       rooms.forEach((r) => {
         const hasStay = bookings.some((b) => {
-          if (b.status === 'cancelled') return false;
+          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
           return isRoomAssigned(b, r) && b.check_in_date <= dateIso && b.check_out_date > dateIso;
         });
         if (hasStay) occ++;
@@ -323,128 +327,57 @@ export default function RoomTapeChartPage() {
   // Open Quick Modal
   const openQuickModal = (room: PhysicalRoom, dateStr: string) => {
     setQuickRoomModal({ room, dateStr });
-    setNewResCheckIn(dateStr);
-    const nextDay = new Date(`${dateStr}T12:00:00`);
-    nextDay.setDate(nextDay.getDate() + 1);
-    setNewResCheckOut(formatDateIso(nextDay));
-    setNewResGuestName('');
-    setNewResPhone('');
-    setNewResEmail('');
     setModalFeedback(null);
   };
 
-  // Submit new quick reservation
-  const handleCreateReservation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickRoomModal) return;
+  useEffect(() => {
+    if (!selectedBooking) return;
+    setActionFeedback(null);
+  }, [selectedBooking]);
 
-    setNewResSubmitting(true);
-    setModalFeedback(null);
+  const unassignedAdvanceBookings = useMemo(() => {
+    return bookings.filter((b) => {
+      if (b.status === 'cancelled' || b.status === 'checked_out' || b.status === 'no_show') return false;
+      const hasAssigned =
+        Boolean(b.assigned_room_number) ||
+        Boolean(b.room_number) ||
+        (Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0);
+      return !hasAssigned;
+    });
+  }, [bookings]);
 
+  const handleAssignBoardRooms = async () => {
+    if (!assignBoardBooking) return;
+    const expectedCount = Math.max(1, Number(assignBoardBooking.rooms_count || 1), assignBoardBooking.booking_rooms?.length || 0);
+    const clean = assignBoardRoomIds.map((r) => r.trim()).filter(Boolean);
+    if (clean.length < expectedCount) {
+      setActionFeedback({ type: 'error', message: `Please select ${expectedCount} physical room(s).` });
+      return;
+    }
+    if (new Set(clean).size !== clean.length) {
+      setActionFeedback({ type: 'error', message: 'Each selected physical room must be unique.' });
+      return;
+    }
+    setAssigningBoard(true);
     try {
-      const room = quickRoomModal.room;
-      const category = categories.find((c) => c.id === room.category_id);
-      const basePrice = category ? category.base_price_per_night : 1800;
-
-      const checkInDate = new Date(`${newResCheckIn}T12:00:00`);
-      const checkOutDate = new Date(`${newResCheckOut}T12:00:00`);
-      const nights = Math.max(
-        1,
-        Math.round((checkOutDate.getTime() - checkInDate.getTime()) / (1000 * 60 * 60 * 24))
-      );
-
-      const subtotal = basePrice * nights;
-      const taxAmount = Math.round(subtotal * 0.05 * 100) / 100;
-      const totalAmount = subtotal + taxAmount;
-
-      const data = await adminOperations.createBooking(
-        {
-          guest_name: newResGuestName,
-          guest_phone: newResPhone,
-          guest_email: newResEmail || `${newResGuestName.toLowerCase().replace(/\s+/g, '')}@guest.sritayigrand.com`,
-          category_id: room.category_id,
-          category_name: room.category_name || category?.name || 'Standard Room',
-          assigned_room_id: room.id,
-          assigned_room_number: room.room_number,
-          check_in_date: newResCheckIn,
-          check_out_date: newResCheckOut,
-          adults_count: Number(newResAdults),
-          children_count: Number(newResChildren),
-          rooms_count: 1,
-          status: 'confirmed',
-          payment_status: 'pay_at_hotel',
-          payment_method: 'pay_at_hotel',
-          subtotal_amount: subtotal,
-          tax_amount: taxAmount,
-          additional_charges_amount: 0,
-          total_amount: totalAmount,
-          paid_amount: 0,
-          special_requests: `Created from Interactive Tape Chart Matrix for Room ${room.room_number}.`,
-        },
-        'Front Desk Matrix'
-      );
-
-      if (data.success) {
-        setModalFeedback(`Reservation ${data.booking?.booking_reference} confirmed!`);
+      const res = await adminOperations.assignRoom({
+        roomId: clean[0],
+        roomNumbers: clean,
+        bookingReference: assignBoardBooking.booking_reference,
+        guestName: assignBoardBooking.guest_name,
+        staffName: 'Front Desk Matrix',
+      });
+      if (res.success) {
+        setAssignBoardBooking(null);
+        setAssignBoardRoomIds([]);
         fetchData(false);
-        setTimeout(() => {
-          setQuickRoomModal(null);
-        }, 1500);
       } else {
-        setModalFeedback(`Error: ${data.error || 'Failed to create reservation'}`);
+        setActionFeedback({ type: 'error', message: res.error || 'Failed to assign room(s).' });
       }
     } catch (err: any) {
-      setModalFeedback(`Error: ${err.message}`);
+      setActionFeedback({ type: 'error', message: err.message || 'Failed to assign room(s).' });
     } finally {
-      setNewResSubmitting(false);
-    }
-  };
-
-  // Direct Check-In from Matrix
-  const handleDirectCheckIn = async (booking: Booking) => {
-    setActionLoading(true);
-    setActionFeedback(null);
-    try {
-      const roomNum = booking.assigned_room_number || booking.room_number;
-      await adminOperations.checkIn({
-        bookingReference: booking.booking_reference,
-        roomId: booking.assigned_room_id,
-        roomNumber: roomNum,
-        staffName: 'Front Desk Matrix',
-      });
-      setActionFeedback({ type: 'success', message: `Guest ${booking.guest_name} successfully checked into Room ${roomNum}!` });
-      fetchData(false);
-      setTimeout(() => {
-        setSelectedBooking(null);
-        setActionFeedback(null);
-      }, 1600);
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', message: err.message || 'Check-in failed' });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Direct Checkout from Matrix
-  const handleDirectCheckOut = async (booking: Booking) => {
-    setActionLoading(true);
-    setActionFeedback(null);
-    try {
-      await adminOperations.checkOut({
-        bookingReference: booking.booking_reference,
-        settlementMethod: 'cash',
-        staffName: 'Front Desk Matrix',
-      });
-      setActionFeedback({ type: 'success', message: `Guest ${booking.guest_name} checked out. Room released for turnaround!` });
-      fetchData(false);
-      setTimeout(() => {
-        setSelectedBooking(null);
-        setActionFeedback(null);
-      }, 1600);
-    } catch (err: any) {
-      setActionFeedback({ type: 'error', message: err.message || 'Checkout failed' });
-    } finally {
-      setActionLoading(false);
+      setAssigningBoard(false);
     }
   };
 
@@ -491,7 +424,7 @@ export default function RoomTapeChartPage() {
   };
 
   return (
-    <div className="space-y-6 max-w-[1600px] mx-auto pb-16">
+    <div className="space-y-6 max-w-[1600px] mx-auto w-full min-w-0 pb-16">
       {/* Top Welcome & Telemetry Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
         <div>
@@ -681,13 +614,13 @@ export default function RoomTapeChartPage() {
         {/* Filter Controls Bar */}
         <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-stone-100 text-xs">
           {/* Floor Filter */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
             <span className="text-stone-500 font-medium">Floor:</span>
             {(['all', '1', '2', '3'] as const).map((f) => (
               <button
                 key={f}
                 onClick={() => setFloorFilter(f)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                className={`px-2.5 py-1.5 min-h-[36px] sm:min-h-0 sm:py-1 rounded-lg font-medium transition-colors cursor-pointer ${
                   floorFilter === f
                     ? 'bg-[#382216] text-[#D8AD56] font-semibold'
                     : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
@@ -699,9 +632,9 @@ export default function RoomTapeChartPage() {
           </div>
 
           {/* Category Filter */}
-          <div className="flex items-center gap-1.5 ml-1 sm:ml-2">
-            <span className="text-stone-500 font-medium">Category:</span>
-            <div className="min-w-[150px]">
+          <div className="flex items-center gap-1.5 w-full xs:w-auto">
+            <span className="text-stone-500 font-medium shrink-0">Category:</span>
+            <div className="flex-1 xs:flex-initial min-w-[140px] sm:min-w-[150px]">
               <LuxurySelect
                 size="sm"
                 variant="admin"
@@ -716,9 +649,9 @@ export default function RoomTapeChartPage() {
           </div>
 
           {/* Status Filter */}
-          <div className="flex items-center gap-1.5 ml-1 sm:ml-2">
-            <span className="text-stone-500 font-medium">Status:</span>
-            <div className="min-w-[140px]">
+          <div className="flex items-center gap-1.5 w-full xs:w-auto">
+            <span className="text-stone-500 font-medium shrink-0">Status:</span>
+            <div className="flex-1 xs:flex-initial min-w-[130px] sm:min-w-[140px]">
               <LuxurySelect
                 size="sm"
                 variant="admin"
@@ -737,7 +670,7 @@ export default function RoomTapeChartPage() {
           </div>
 
           {/* Search Box */}
-          <div className="relative flex-1 min-w-[220px] ml-auto">
+          <div className="relative flex-1 min-w-0 w-full sm:w-auto sm:min-w-[220px] sm:ml-auto">
             <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -750,15 +683,89 @@ export default function RoomTapeChartPage() {
         </div>
       </div>
 
+      {/* Unassigned Advance / Category-Held Reservations Strip */}
+      {unassignedAdvanceBookings.length > 0 && (
+        <div className="bg-amber-50/90 rounded-2xl border border-amber-300/70 p-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BedDouble className="w-4 h-4 text-amber-800" />
+              <h3 className="font-serif font-bold text-sm text-amber-950">
+                Unassigned Advance Arrivals ({unassignedAdvanceBookings.length} Waiting Room Allocation)
+              </h3>
+            </div>
+            <span className="text-[11px] text-amber-800 font-medium">
+              Category inventory is held — assign physical room(s) before or at check-in
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {unassignedAdvanceBookings.map((ub) => {
+              const bal = getBookingBalanceBreakdown(ub);
+              return (
+                <div
+                  key={ub.id || ub.booking_reference}
+                  className="bg-white rounded-xl p-3 border border-amber-200 flex items-center justify-between gap-2 text-xs shadow-2xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono font-bold text-[10px] text-[#8D672F]">{ub.booking_reference}</span>
+                      {ub.ota_platform_name && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-100 text-amber-900">
+                          {ub.ota_platform_name}
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-bold text-[#241912] truncate">{ub.guest_name}</div>
+                    <div className="text-[10px] text-[#786A5B]">
+                      {ub.check_in_date} &rarr; {ub.check_out_date} &bull; {ub.category_name} ({Math.max(1, Number(ub.rooms_count || 1))}R)
+                    </div>
+                    <div className="text-[10px] font-mono mt-0.5">
+                      {bal.isPrepaidOta ? (
+                        <span className="text-emerald-700 font-bold">OTA Prepaid</span>
+                      ) : bal.balanceDue > 0 ? (
+                        <span className="text-amber-700 font-bold">
+                          Paid ₹{bal.paid.toLocaleString('en-IN')} · Due ₹{bal.balanceDue.toLocaleString('en-IN')}
+                        </span>
+                      ) : (
+                        <span className="text-emerald-700 font-bold">Settled (₹{bal.total.toLocaleString('en-IN')})</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAssignBoardBooking(ub);
+                        const cnt = Math.max(1, Number(ub.rooms_count || 1), ub.booking_rooms?.length || 0);
+                        setAssignBoardRoomIds(Array.from({ length: cnt }, () => ''));
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
+                    >
+                      Assign Room
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBooking(ub)}
+                      className="px-2.5 py-1 rounded-lg bg-[#241912] hover:bg-black text-[#D8AD56] text-[10px] font-bold cursor-pointer"
+                    >
+                      Check In
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 2D Interactive Room Tape Chart Matrix */}
       <div className="bg-white rounded-2xl border border-[#D8AD56]/20 shadow-md overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto touch-scroll">
           <table className="w-full border-collapse text-xs">
             {/* Table Header: Dates Row */}
             <thead>
               <tr className="bg-[#241912] text-[#FAF7F2] border-b border-[#D8AD56]/30">
                 {/* Fixed Room Column */}
-                <th className="sticky left-0 z-20 bg-[#241912] w-52 min-w-[208px] p-3 text-left font-serif font-bold text-sm tracking-wide border-r border-[#D8AD56]/30">
+                <th className="sticky left-0 z-20 bg-[#241912] w-28 min-w-[112px] sm:w-44 sm:min-w-[176px] lg:w-52 lg:min-w-[208px] p-2 sm:p-3 text-left font-serif font-bold text-xs sm:text-sm tracking-wide border-r border-[#D8AD56]/30">
                   <div className="flex items-center justify-between">
                     <span>Rooms ({filteredRooms.length})</span>
                     <Layers className="w-4 h-4 text-[#D8AD56]" />
@@ -825,12 +832,14 @@ export default function RoomTapeChartPage() {
                   <tr className="bg-[#FAF7F2] font-semibold text-[#8A5A2B] border-y border-[#D8AD56]/20">
                     <td
                       colSpan={15}
-                      className="sticky left-0 px-4 py-2 text-xs font-serif font-bold tracking-wide flex items-center gap-2"
+                      className="px-3 sm:px-4 py-2 text-xs font-serif font-bold tracking-wide"
                     >
-                      <Building className="w-3.5 h-3.5 text-[#8A5A2B]" />
-                      <span>
-                        FLOOR {floor} ({floorRooms.length} Rooms)
-                      </span>
+                      <div className="sticky left-3 inline-flex items-center gap-2">
+                        <Building className="w-3.5 h-3.5 text-[#8A5A2B]" />
+                        <span>
+                          FLOOR {floor} ({floorRooms.length} Rooms)
+                        </span>
+                      </div>
                     </td>
                   </tr>
 
@@ -839,13 +848,13 @@ export default function RoomTapeChartPage() {
                     return (
                       <tr key={room.id} className="hover:bg-amber-50/20 transition-colors group">
                         {/* Room Meta Left Column (Sticky) */}
-                        <td className="sticky left-0 z-10 bg-white group-hover:bg-[#FDFBF7] p-2.5 border-r border-stone-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="font-serif font-bold text-sm text-[#241912]">
-                                Room {room.room_number}
+                        <td className="sticky left-0 z-10 bg-white group-hover:bg-[#FDFBF7] p-2 sm:p-2.5 border-r border-stone-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">
+                          <div className="flex items-center justify-between gap-1 sm:gap-2">
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:gap-2 min-w-0">
+                              <span className="font-serif font-bold text-xs sm:text-sm text-[#241912] truncate">
+                                Rm {room.room_number}
                               </span>
-                              <span className="text-[10px] text-stone-500 font-mono">
+                              <span className="text-[9px] sm:text-[10px] text-stone-500 font-mono truncate">
                                 {room.category_name?.replace('Room', '').trim()}
                               </span>
                             </div>
@@ -1021,8 +1030,8 @@ export default function RoomTapeChartPage() {
 
       {/* Booking Details & Stay Action Modal */}
       {selectedBooking && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-lg w-full overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto">
             <div className="bg-[#241912] text-[#FAF7F2] p-5 flex items-center justify-between border-b border-[#D8AD56]/30">
               <div>
                 <span className="text-[10px] uppercase font-mono tracking-wider text-[#D8AD56]">
@@ -1123,7 +1132,9 @@ export default function RoomTapeChartPage() {
                 <div className="flex items-center gap-2 text-stone-700">
                   <CreditCard className="w-3.5 h-3.5 text-[#8A5A2B]" />
                   <span>
-                    Total: ₹{selectedBooking.total_amount.toLocaleString('en-IN')} (
+                    Total: ₹{selectedBooking.total_amount.toLocaleString('en-IN')} | Paid: ₹
+                    {(selectedBooking.paid_amount || 0).toLocaleString('en-IN')} | Due: ₹
+                    {Math.max(0, selectedBooking.total_amount - (selectedBooking.paid_amount || 0)).toLocaleString('en-IN')} (
                     {selectedBooking.payment_status.toUpperCase()})
                   </span>
                 </div>
@@ -1140,28 +1151,36 @@ export default function RoomTapeChartPage() {
               <div className="pt-3 border-t border-stone-200 space-y-2">
                 <span className="text-stone-500 font-semibold block">Front Desk Operations:</span>
                 <div className="grid grid-cols-2 gap-2">
-                  {selectedBooking.status === 'confirmed' && (
+                  {(selectedBooking.status === 'confirmed' ||
+                    selectedBooking.status === 'pending' ||
+                    selectedBooking.status === 'partially_checked_in') && (
                     <button
                       type="button"
-                      disabled={actionLoading}
-                      onClick={() => handleDirectCheckIn(selectedBooking)}
+                      onClick={() => {
+                        const b = selectedBooking;
+                        setSelectedBooking(null);
+                        setCheckInTarget(b);
+                      }}
                       className="py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      <span>{actionLoading ? 'Processing...' : 'Quick Check-In'}</span>
+                      <span>Check In Guest</span>
                     </button>
                   )}
 
-                  {selectedBooking.status === 'checked_in' && (
+                  {(selectedBooking.status === 'checked_in' || selectedBooking.status === 'partially_checked_in') && (
                     <>
                       <button
                         type="button"
-                        disabled={actionLoading}
-                        onClick={() => handleDirectCheckOut(selectedBooking)}
+                        onClick={() => {
+                          const b = selectedBooking;
+                          setSelectedBooking(null);
+                          setCheckOutTarget(b);
+                        }}
                         className="py-2 px-3 rounded-xl bg-stone-800 hover:bg-stone-900 text-[#D8AD56] font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" />
-                        <span>{actionLoading ? 'Processing...' : 'Checkout & Settle'}</span>
+                        <span>Checkout & Settle</span>
                       </button>
 
                       <button
@@ -1217,10 +1236,78 @@ export default function RoomTapeChartPage() {
         </div>
       )}
 
+      {/* Pre-Arrival Assign Room Modal for Unassigned Reservations */}
+      {assignBoardBooking && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-md w-full p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-[#8D672F]">Category Hold Allocation</span>
+                <h3 className="font-serif font-bold text-base text-[#241912]">
+                  Assign Room: {assignBoardBooking.guest_name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignBoardBooking(null)}
+                className="text-stone-400 hover:text-black cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              {assignBoardRoomIds.map((rmVal, idx) => (
+                <div key={idx} className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-[#786B61]">
+                    Room #{idx + 1} ({assignBoardBooking.category_name})
+                  </label>
+                  <LuxurySelect
+                    size="sm"
+                    variant="admin"
+                    value={rmVal}
+                    placeholder="Choose clean physical room..."
+                    onChange={(val) => {
+                      setAssignBoardRoomIds((prev) => {
+                        const next = [...prev];
+                        next[idx] = String(val);
+                        return next;
+                      });
+                    }}
+                    options={rooms
+                      .filter((r) => r.operational_status === 'available' && r.housekeeping_status === 'clean')
+                      .map((r) => ({
+                        value: r.room_number,
+                        label: `Room ${r.room_number} (Floor ${r.floor_number} • ${r.category_name})`,
+                      }))}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE3D6]">
+              <button
+                type="button"
+                onClick={() => setAssignBoardBooking(null)}
+                className="px-4 py-2 rounded-xl border border-[#EFE3D6] text-[#786B61] font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={assigningBoard || assignBoardRoomIds.some((id) => !id)}
+                onClick={handleAssignBoardRooms}
+                className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+              >
+                {assigningBoard ? 'Assigning...' : 'Confirm Room Allocation'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Quick Room Details & New Reservation Modal */}
       {quickRoomModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-lg w-full overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 shadow-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto">
             {/* Header */}
             <div className="bg-[#241912] text-[#FAF7F2] p-5 flex items-center justify-between border-b border-[#D8AD56]/30">
               <div className="flex items-center gap-2.5">
@@ -1263,7 +1350,7 @@ export default function RoomTapeChartPage() {
                 <label className="block text-stone-500 font-semibold mb-2">
                   Update Operational Status:
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 xs:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -1312,98 +1399,44 @@ export default function RoomTapeChartPage() {
                 </button>
               </div>
 
-              {/* Direct Reservation Form */}
-              <div className="pt-3 border-t border-stone-200">
-                <h4 className="font-serif font-bold text-sm text-[#241912] mb-2 flex items-center gap-1.5">
+              {/* Unified Walk-In / Advance / OTA Launch */}
+              <div className="pt-3 border-t border-stone-200 space-y-2.5">
+                <h4 className="font-serif font-bold text-sm text-[#241912] flex items-center gap-1.5">
                   <Plus className="w-4 h-4 text-[#8A5A2B]" />
-                  <span>Quick Walk-In / Front Desk Booking</span>
+                  <span>New Reservation for Room {quickRoomModal.room.room_number}</span>
                 </h4>
+                <p className="text-[11px] text-stone-600">
+                  Launch the unified Walk-In &amp; OTA Desk pre-filled with Room #{quickRoomModal.room.room_number} and check-in date {quickRoomModal.dateStr} (supports Immediate Check-In, Future Advance Deposit, Assign Room Later, and OTA Channel Bookings).
+                </p>
 
-                <form onSubmit={handleCreateReservation} className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-stone-600 font-medium mb-1">Guest Name</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="e.g. Ramesh Kumar"
-                        value={newResGuestName}
-                        onChange={(e) => setNewResGuestName(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-300 focus:outline-none focus:border-[#D8AD56] bg-stone-50/50"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-stone-600 font-medium mb-1">Phone Number</label>
-                      <input
-                        type="tel"
-                        required
-                        placeholder="e.g. 9848012345"
-                        value={newResPhone}
-                        onChange={(e) => setNewResPhone(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-300 focus:outline-none focus:border-[#D8AD56] bg-stone-50/50"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-stone-600 font-medium mb-1">Check-in Date</label>
-                      <input
-                        type="date"
-                        required
-                        value={newResCheckIn}
-                        onChange={(e) => setNewResCheckIn(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-300 focus:outline-none focus:border-[#D8AD56] bg-stone-50/50"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-stone-600 font-medium mb-1">Check-out Date</label>
-                      <input
-                        type="date"
-                        required
-                        value={newResCheckOut}
-                        onChange={(e) => setNewResCheckOut(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-300 focus:outline-none focus:border-[#D8AD56] bg-stone-50/50"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-stone-600 font-medium mb-1">Adults</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="4"
-                        value={newResAdults}
-                        onChange={(e) => setNewResAdults(Number(e.target.value))}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-300 focus:outline-none focus:border-[#D8AD56] bg-stone-50/50"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-stone-600 font-medium mb-1">Children</label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="3"
-                        value={newResChildren}
-                        onChange={(e) => setNewResChildren(Number(e.target.value))}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-300 focus:outline-none focus:border-[#D8AD56] bg-stone-50/50"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={newResSubmitting}
-                    className="w-full mt-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#D8AD56] to-[#b3883b] hover:from-[#e0b761] hover:to-[#c49744] text-[#241912] font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer"
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <NextLink
+                    href={`/admin/walk-in?${new URLSearchParams({
+                      room: quickRoomModal.room.room_number,
+                      categoryId: quickRoomModal.room.category_id,
+                      checkIn: quickRoomModal.dateStr,
+                    }).toString()}`}
+                    onClick={() => setQuickRoomModal(null)}
+                    className="py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#D8AD56] to-[#b3883b] hover:from-[#e0b761] hover:to-[#c49744] text-[#241912] font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all text-center"
                   >
-                    <Check className={`w-3.5 h-3.5 ${newResSubmitting ? 'animate-spin' : ''}`} />
-                    <span>
-                      {newResSubmitting ? 'Confirming Reservation...' : 'Confirm Room Reservation'}
-                    </span>
-                  </button>
-                </form>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Walk-In / Advance</span>
+                  </NextLink>
+
+                  <NextLink
+                    href={`/admin/walk-in?${new URLSearchParams({
+                      channel: 'ota',
+                      room: quickRoomModal.room.room_number,
+                      categoryId: quickRoomModal.room.category_id,
+                      checkIn: quickRoomModal.dateStr,
+                    }).toString()}`}
+                    onClick={() => setQuickRoomModal(null)}
+                    className="py-2.5 px-4 rounded-xl bg-[#2A1D13] hover:bg-black text-[#EAD8B8] font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all text-center"
+                  >
+                    <Building className="w-3.5 h-3.5 text-[#D8AD56]" />
+                    <span>Record OTA Booking</span>
+                  </NextLink>
+                </div>
               </div>
             </div>
           </div>
@@ -1412,8 +1445,8 @@ export default function RoomTapeChartPage() {
 
       {/* RFID TAP HISTORY MODAL FOR ROOM */}
       {rfidAuditRoom && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-4 sm:p-6 max-w-4xl w-full shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-5 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-4 sm:p-6 max-w-4xl w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-stone-200">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-[#FAF5EB] border border-[#E2D5BE] flex items-center justify-center text-[#9b7a3e]">
@@ -1441,6 +1474,41 @@ export default function RoomTapeChartPage() {
           </div>
         </div>
       )}
+
+      {/* SHARED CHECK-IN & CHECK-OUT MODALS */}
+      <CheckInModal
+        booking={checkInTarget}
+        rooms={rooms}
+        allBookings={bookings}
+        activeCashShiftOpen={activeCashShiftOpen}
+        staffActorName="Front Desk Matrix"
+        showStatutoryDetails={false}
+        onClose={() => setCheckInTarget(null)}
+        onSuccess={async ({ completedBooking, roomNumbers, rfidEncoded }) => {
+          toast.success(
+            `Guest ${completedBooking.guest_name} checked in to Room${
+              roomNumbers.length > 1 ? `s #${roomNumbers.join(', #')}` : ` #${roomNumbers[0]}`
+            }.${rfidEncoded ? ' RFID Keycard(s) activated.' : ''}`
+          );
+          setCheckInTarget(null);
+          await fetchData(false);
+        }}
+      />
+
+      <CheckOutModal
+        booking={checkOutTarget}
+        staffActorName="Front Desk Matrix"
+        onClose={() => setCheckOutTarget(null)}
+        onSuccess={async ({ roomNumbers }) => {
+          toast.success(
+            `Guest checked out. ${
+              roomNumbers.length > 1 ? `Rooms #${roomNumbers.join(', #')}` : `Room #${roomNumbers[0] || 'Room'}`
+            } marked as Vacant Dirty & RFID keycard deactivated.`
+          );
+          setCheckOutTarget(null);
+          await fetchData(false);
+        }}
+      />
 
       {/* EXTEND GUEST STAY MODAL */}
       <ExtendStayModal

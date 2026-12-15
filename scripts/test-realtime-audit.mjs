@@ -143,7 +143,7 @@ async function runAudit() {
   for (const r of roles) {
     const res = await request('/api/admin/auth', {
       method: 'POST',
-      body: { email: r.email, password: 'GrandHotel@Kadiri2026!' },
+      body: { email: r.email, password: (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || '') },
     });
 
     assert(res.ok && res.data.success && res.data.session?.role === r.role,

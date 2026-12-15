@@ -4,6 +4,11 @@ import { notifySuperAdmin } from '@/lib/notifications/engine';
 import { verifyStaffRole } from '@/lib/auth';
 import { BookingStatus, HousekeepingStatus, OperationalStatus, PaymentMethod } from '@/types';
 import { syncBookingToSupabase } from '@/lib/db/supabase-sync';
+import { getISTTodayKey } from '@/lib/date-ist';
+import { OtaBookingService, DuplicateOtaVoucherError } from '@/lib/services/ota-booking-service';
+import { recordAdminFolioPayment } from '@/lib/services/admin-payment-service';
+import { createAdminBookingWithDeposit } from '@/lib/services/admin-booking-service';
+import { updateRoomOperationalState } from '@/lib/services/room-status-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,10 +28,67 @@ export async function GET(req: NextRequest) {
 
     await repo.ensureAllLoaded();
     const fullState = repo.getFullState();
+    const callerRole = auth.session?.role || 'Front Desk';
+
+    let scopedState = fullState;
+    if (callerRole === 'Housekeeping') {
+      scopedState = {
+        ...fullState,
+        bookings: [],
+        payments: [],
+        expenses: [],
+        dailyClosings: [],
+        cashShifts: [],
+        cashTransactions: [],
+        cashBalance: {
+          activeShift: null,
+          currentBalance: 0,
+          openingFloat: 0,
+          totalCashIn: 0,
+          totalCashOut: 0,
+        },
+        rfidCards: [],
+        rfidDevices: [],
+        rfidEvents: [],
+        otaChannels: [],
+        channelSyncLogs: [],
+        pricingRules: [],
+        glAccounts: [],
+        journalEntries: [],
+        auditLogs: [],
+        stayExtensions: [],
+        settings: {
+          ...fullState.settings,
+          night_audit_config: undefined,
+        },
+      };
+    } else if (callerRole === 'Front Desk' || callerRole === 'Receptionist') {
+      scopedState = {
+        ...fullState,
+        expenses: [],
+        dailyClosings: [],
+        otaChannels: [],
+        channelSyncLogs: [],
+        pricingRules: [],
+        glAccounts: [],
+        journalEntries: [],
+        auditLogs: [],
+        settings: {
+          ...fullState.settings,
+          night_audit_config: undefined,
+        },
+      };
+    } else if (callerRole !== 'Super Admin') {
+      scopedState = {
+        ...fullState,
+        auditLogs: [],
+      };
+    }
+
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),
-      ...fullState,
+      ...scopedState,
     });
   } catch (err: any) {
     return NextResponse.json(
@@ -87,12 +149,69 @@ export async function POST(req: NextRequest) {
         }
 
         const staffName = auth.session?.name || body.staffName || 'Front Desk';
+        const effectiveIdNumber = String(body.idProofNumber || booking.id_proof_number || '').trim();
+        const effectiveIdType = String(body.idProofType || booking.id_proof_type || '').trim();
+        if (!effectiveIdNumber) {
+          return NextResponse.json(
+            { success: false, error: 'Guest Government ID Number is mandatory per Indian statutory check-in regulations.' },
+            { status: 400 }
+          );
+        }
 
-        // If specific room selected, assign it
-        const targetRoomIdentifier = roomId || roomNumber || booking.assigned_room_id;
-        if (targetRoomIdentifier && !booking.assigned_room_id) {
+        const requestedRoomNums: string[] | null = Array.isArray(body.roomNumbers)
+          ? body.roomNumbers.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : Array.isArray(body.room_numbers)
+          ? body.room_numbers.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : null;
+
+        // Pre-validate check-in payment collection before any room/status mutation (atomic 400 guard)
+        let pendingCheckInPayment: {
+          amount: number;
+          method: PaymentMethod;
+          reference?: string;
+        } | null = null;
+        if (body.collectPayment && Number(body.paymentAmount) > 0) {
+          const isPrepaidOta = booking.ota_payment_responsibility === 'prepaid_by_ota';
+          const effectivePaidBefore = repo.calculateBookingPaidAmount(booking.booking_reference);
+          const authoritativePaid = Math.max(Number(booking.paid_amount || 0), effectivePaidBefore);
+          const outstanding = Math.max(0, Number(booking.total_amount || 0) - authoritativePaid);
+
+          if (isPrepaidOta && outstanding <= 0) {
+            return NextResponse.json(
+              { success: false, error: 'Room tariff is already PREPAID VIA OTA. Cannot collect duplicate room tariff at Check-In.' },
+              { status: 400 }
+            );
+          }
+
+          const requestedAmt = Number(body.paymentAmount);
+          pendingCheckInPayment = {
+            amount: Math.min(requestedAmt, outstanding > 0 ? outstanding : requestedAmt),
+            method: (body.paymentMethod as PaymentMethod) || 'cash',
+            reference:
+              typeof body.paymentReference === 'string' && body.paymentReference.trim()
+                ? body.paymentReference.trim()
+                : undefined,
+          };
+        }
+
+        // Assign unassigned rooms (supports both single and multi-room reservations arriving without rooms)
+        const targetSingleIdentifier = roomId || roomNumber || booking.assigned_room_id;
+        if (requestedRoomNums && requestedRoomNums.length > 0) {
+          const alreadyAllAssigned = requestedRoomNums.every(
+            (rn) =>
+              booking.assigned_room_number === rn ||
+              (Array.isArray(booking.assigned_room_numbers) && booking.assigned_room_numbers.includes(rn))
+          );
+          if (!alreadyAllAssigned || !booking.assigned_room_id) {
+            try {
+              await repo.assignRoomsToBooking(requestedRoomNums, booking.booking_reference, booking.guest_name, staffName);
+            } catch (assignErr: any) {
+              return NextResponse.json({ success: false, error: assignErr.message }, { status: 409 });
+            }
+          }
+        } else if (targetSingleIdentifier && !booking.assigned_room_id) {
           try {
-            await repo.assignRoomToBooking(targetRoomIdentifier, booking.booking_reference, booking.guest_name, staffName);
+            await repo.assignRoomToBooking(targetSingleIdentifier, booking.booking_reference, booking.guest_name, staffName);
           } catch (assignErr: any) {
             return NextResponse.json({ success: false, error: assignErr.message }, { status: 409 });
           }
@@ -100,96 +219,79 @@ export async function POST(req: NextRequest) {
 
         // Support partial check-in if roomNumbers is specified as an array
         let updatedBooking: any;
-        const requestedRoomNums = Array.isArray(body.roomNumbers)
-          ? body.roomNumbers
-          : Array.isArray(body.room_numbers)
-          ? body.room_numbers
-          : null;
-
         if (requestedRoomNums && requestedRoomNums.length > 0) {
           updatedBooking = await repo.checkInSpecificRooms(bookingReference, requestedRoomNums, staffName);
         } else {
           updatedBooking = await repo.updateBookingStatus(bookingReference, 'checked_in', undefined, staffName);
         }
 
-        // Update statutory guest registration fields if provided
+        // Update statutory guest registration fields & sync back to Guest Directory
         if (updatedBooking) {
-          if (body.idProofType) updatedBooking.id_proof_type = body.idProofType;
-          if (body.idProofNumber) updatedBooking.id_proof_number = body.idProofNumber;
+          if (effectiveIdType) updatedBooking.id_proof_type = effectiveIdType;
+          if (effectiveIdNumber) updatedBooking.id_proof_number = effectiveIdNumber;
           if (body.nationality) updatedBooking.nationality = body.nationality;
           if (body.cityOfOrigin) updatedBooking.city_of_origin = body.cityOfOrigin;
           if (body.purposeOfVisit) updatedBooking.purpose_of_visit = body.purposeOfVisit;
+
+          repo.upsertGuestRecord({
+            guestId: updatedBooking.guest_id,
+            fullName: updatedBooking.guest_name,
+            phone: updatedBooking.guest_phone,
+            email: updatedBooking.guest_email,
+            idProofType: updatedBooking.id_proof_type,
+            idProofNumber: updatedBooking.id_proof_number,
+            nationality: updatedBooking.nationality,
+            cityOfOrigin: updatedBooking.city_of_origin,
+            purposeOfVisit: updatedBooking.purpose_of_visit,
+            incrementStays: false,
+          });
         }
 
-        // Record check-in advance / room payment if requested
-        if (body.collectPayment && Number(body.paymentAmount) > 0 && updatedBooking) {
-          const outstanding = Math.max(0, updatedBooking.total_amount - (updatedBooking.paid_amount || 0));
-          const requestedAmt = Number(body.paymentAmount);
-          const payAmt = Math.min(requestedAmt, outstanding > 0 ? outstanding : requestedAmt);
-          const payMethod = (body.paymentMethod as PaymentMethod) || 'cash';
+        // Record check-in balance payment if pre-validated above
+        if (pendingCheckInPayment && updatedBooking) {
           await repo.recordPayment(
             {
               booking_reference: updatedBooking.booking_reference,
               guest_name: updatedBooking.guest_name,
-              amount: payAmt,
-              payment_method: payMethod,
+              amount: pendingCheckInPayment.amount,
+              payment_method: pendingCheckInPayment.method,
+              payment_reference: pendingCheckInPayment.reference,
               currency: 'INR',
               status: 'successful',
               paid_at: new Date().toISOString(),
             },
             staffName
           );
+          updatedBooking = repo.getBookingByReference(updatedBooking.booking_reference) || updatedBooking;
         }
 
-        // Issue RFID if requested
+        // Record RFID metadata cleanly if caller supplied already-encoded card UID (physical hardware encoding happens once via /api/rfid/bridge)
         let issuedCard = null;
-        if (issueRfid && updatedBooking?.assigned_room_number) {
+        if (updatedBooking?.assigned_room_number && (body.cardUid || body.card_uid)) {
           const checkOutDateStr = updatedBooking.check_out_date || new Date(Date.now() + 86400000).toISOString().split('T')[0];
           const expiryIso = new Date(`${checkOutDateStr}T11:00:00+05:30`).toISOString();
-
-          // Attempt hardware bridge programming if Be-Tech encoder is connected on Port 8989
-          let bridgeCardNo: number | undefined;
-          try {
-            const bridgeRes = await fetch('http://127.0.0.1:8989/api/issue-card', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-Staff-User': staffName },
-              body: JSON.stringify({
-                roomNumber: updatedBooking.assigned_room_number,
-                guestName: updatedBooking.guest_name,
-                staffUser: staffName,
-                beginTime: '0001010000',
-                endTime: '9912312359',
-              }),
-              signal: AbortSignal.timeout(4000),
-            }).catch(() => null);
-            if (bridgeRes && bridgeRes.ok) {
-              const bData = await bridgeRes.json();
-              if (bData.cardNo) bridgeCardNo = bData.cardNo;
-            }
-          } catch {}
-
-          const customCardUid = bridgeCardNo ? `BT-57-${bridgeCardNo}` : (body.cardUid || body.card_uid || undefined);
+          const suppliedUid = String(body.cardUid || body.card_uid).trim();
           issuedCard = repo.issueRFIDCard(
             updatedBooking.assigned_room_number,
             updatedBooking.booking_reference,
             updatedBooking.guest_name,
             staffName,
             expiryIso,
-            customCardUid
+            suppliedUid
           );
           updatedBooking.keycard_issued_at = new Date().toISOString();
           updatedBooking.keycard_uid = issuedCard.card_uid;
         }
 
         if (updatedBooking) {
-          syncBookingToSupabase(updatedBooking);
+          await syncBookingToSupabase(updatedBooking);
         }
 
         notifySuperAdmin({
           eventType: 'EVENT_CHECK_IN',
           payload: {
             guestName: booking.guest_name,
-            roomNumber: updatedBooking?.assigned_room_number || targetRoomIdentifier || 'Room',
+            roomNumber: updatedBooking?.assigned_room_number || targetSingleIdentifier || 'Room',
             bookingReference: booking.booking_reference,
             checkInTime: new Date().toISOString(),
             staffName,
@@ -201,6 +303,7 @@ export async function POST(req: NextRequest) {
           message: `Guest ${booking.guest_name} successfully checked in.`,
           booking: updatedBooking,
           card: issuedCard,
+          cashShiftOpen: Boolean(repo.getActiveCashShift()),
         });
       }
 
@@ -279,27 +382,7 @@ export async function POST(req: NextRequest) {
         if (requestedCheckoutRooms && requestedCheckoutRooms.length > 0) {
           updatedBooking = await repo.checkOutSpecificRooms(bookingReference, requestedCheckoutRooms, staffName);
         } else {
-          // Deactivate card on hardware bridge if connected
-          const targetRooms =
-            booking.assigned_room_numbers && booking.assigned_room_numbers.length > 0
-              ? booking.assigned_room_numbers
-              : booking.assigned_room_number
-              ? [booking.assigned_room_number]
-              : booking.room_number
-              ? [booking.room_number]
-              : [];
-          for (const rNum of targetRooms) {
-            fetch('http://127.0.0.1:8989/api/checkout-card', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-Staff-User': staffName },
-              body: JSON.stringify({
-                roomNumber: rNum,
-                staffUser: staffName,
-              }),
-              signal: AbortSignal.timeout(3000),
-            }).catch(() => {});
-          }
-
+          // Physical keycard deactivation runs on Reception client via authenticated /api/rfid/bridge
           // Update status to checked_out and mark room dirty
           updatedBooking = await repo.updateBookingStatus(bookingReference, 'checked_out', undefined, staffName);
         }
@@ -383,10 +466,13 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
 
-        const { roomId, bookingReference, guestName } = body;
-        if (!roomId || !bookingReference) {
+        const { roomId, roomNumbers, bookingReference, guestName } = body;
+        const multiRoomList = Array.isArray(roomNumbers)
+          ? roomNumbers.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : [];
+        if ((!roomId && multiRoomList.length === 0) || !bookingReference) {
           return NextResponse.json(
-            { success: false, error: 'roomId and bookingReference are required' },
+            { success: false, error: 'roomId (or roomNumbers) and bookingReference are required' },
             { status: 400 }
           );
         }
@@ -410,11 +496,30 @@ export async function POST(req: NextRequest) {
 
         const staffName = auth.session?.name || body.staffName || 'Front Desk';
         try {
+          if (multiRoomList.length > 0) {
+            const assignedRooms = await repo.assignRoomsToBooking(
+              multiRoomList,
+              bookingReference,
+              guestName || booking.guest_name || 'Guest',
+              staffName
+            );
+            const updated = repo.getBookingByReference(bookingReference);
+            return NextResponse.json({
+              success: true,
+              message: `Room(s) ${assignedRooms.map((r) => r.room_number).join(', ')} assigned to booking ${bookingReference}.`,
+              room: assignedRooms[0],
+              rooms: assignedRooms,
+              booking: updated,
+            });
+          }
+
           const room = await repo.assignRoomToBooking(roomId, bookingReference, guestName || booking.guest_name || 'Guest', staffName);
+          const updated = repo.getBookingByReference(bookingReference);
           return NextResponse.json({
             success: true,
             message: `Room ${room.room_number} assigned to booking ${bookingReference}.`,
             room,
+            booking: updated,
           });
         } catch (conflictErr: any) {
           return NextResponse.json({ success: false, error: conflictErr.message }, { status: 409 });
@@ -683,81 +788,23 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
 
-        const roomId = body.roomId || body.room_id || body.roomNumber || body.room_number;
-        const operationalStatus = body.operationalStatus || body.operational_status;
-        const housekeepingStatus = body.housekeepingStatus || body.housekeeping_status;
-        const notes = body.notes;
+        const result = await updateRoomOperationalState({
+          roomIdentifier: body.roomId || body.room_id || body.roomNumber || body.room_number,
+          operationalStatus: body.operationalStatus || body.operational_status,
+          housekeepingStatus: body.housekeepingStatus || body.housekeeping_status,
+          notes: body.notes,
+          actorName: auth.session?.name || body.staffName || 'Housekeeping',
+          requireHousekeepingStatus: true,
+        });
 
-        if (!roomId || !housekeepingStatus) {
-          return NextResponse.json(
-            { success: false, error: 'roomId (or roomNumber) and housekeepingStatus are required' },
-            { status: 400 }
-          );
+        if (!result.ok) {
+          return NextResponse.json({ success: false, error: result.error }, { status: result.status });
         }
-
-        const validHkStatuses: HousekeepingStatus[] = ['clean', 'dirty', 'inspected', 'in_progress'];
-        if (!validHkStatuses.includes(housekeepingStatus as HousekeepingStatus)) {
-          return NextResponse.json(
-            { success: false, error: `Invalid housekeepingStatus: '${housekeepingStatus}'. Allowed: ${validHkStatuses.join(', ')}` },
-            { status: 400 }
-          );
-        }
-
-        if (operationalStatus) {
-          const validOpStatuses: OperationalStatus[] = ['available', 'occupied', 'reserved', 'maintenance', 'cleaning'];
-          if (!validOpStatuses.includes(operationalStatus as OperationalStatus)) {
-            return NextResponse.json(
-              { success: false, error: `Invalid operationalStatus: '${operationalStatus}'. Allowed: ${validOpStatuses.join(', ')}` },
-              { status: 400 }
-            );
-          }
-        }
-
-        const room = repo.getRoomById(roomId);
-        if (!room) {
-          return NextResponse.json({ success: false, error: `Room ${roomId} not found` }, { status: 404 });
-        }
-
-        // Check if room has an authoritative active checked-in stay
-        const hasActiveStay = repo.getBookings().some(
-          (b) =>
-            b.status === 'checked_in' &&
-            (b.assigned_room_id === room.id ||
-              b.assigned_room_number === room.room_number ||
-              (b.assigned_room_numbers && b.assigned_room_numbers.includes(room.room_number)) ||
-              (b.booking_rooms &&
-                b.booking_rooms.some(
-                  (br) =>
-                    (br.room_number === room.room_number || br.room_id === room.id) &&
-                    br.status === 'checked_in'
-                )))
-        );
-
-        // Operational status logic: preserve occupancy if guest is in-house
-        let targetOpStatus: OperationalStatus = room.operational_status;
-        if (hasActiveStay) {
-          targetOpStatus = 'occupied';
-        } else if (operationalStatus) {
-          targetOpStatus = operationalStatus as OperationalStatus;
-        } else if (housekeepingStatus === 'clean' || housekeepingStatus === 'inspected') {
-          targetOpStatus = room.operational_status === 'cleaning' ? 'available' : room.operational_status;
-        } else if (housekeepingStatus === 'dirty' || housekeepingStatus === 'in_progress') {
-          targetOpStatus = room.operational_status === 'available' ? 'cleaning' : room.operational_status;
-        }
-
-        const staffName = auth.session?.name || body.staffName || 'Housekeeping';
-        const updatedRoom = await repo.updateRoomStatus(
-          roomId,
-          targetOpStatus,
-          housekeepingStatus as HousekeepingStatus,
-          notes,
-          staffName
-        );
 
         return NextResponse.json({
           success: true,
-          message: `Room ${updatedRoom?.room_number} housekeeping updated to ${housekeepingStatus}.`,
-          room: updatedRoom,
+          message: `Room ${result.room.room_number} housekeeping updated to ${result.room.housekeeping_status}.`,
+          room: result.room,
         });
       }
 
@@ -802,48 +849,40 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
 
-        await Promise.all([
-          repo.ensureBookingsLoaded(),
-          repo.ensurePaymentsLoaded(),
-          repo.ensureCashbookLoaded(),
-        ]);
+        const { bookingReference, guestName, amount, paymentMethod, paymentReference } = body;
+        const result = await recordAdminFolioPayment({
+          bookingReference,
+          guestName,
+          amount: Number(amount),
+          paymentMethod: paymentMethod as PaymentMethod,
+          paymentReference,
+          actor: auth.session?.name || body.staffName || 'Accounts',
+          requireBookingExists: true,
+        });
 
-        const { bookingReference, guestName, amount, paymentMethod } = body;
-        if (!bookingReference || amount === undefined || isNaN(Number(amount)) || Number(amount) <= 0) {
-          return NextResponse.json(
-            { success: false, error: 'Valid bookingReference and positive numeric amount are required' },
-            { status: 400 }
-          );
+        if (!result.ok) {
+          return NextResponse.json({ success: false, error: result.error }, { status: result.status });
         }
 
-        const booking = repo.getBookingByReference(bookingReference);
-        if (!booking) {
-          return NextResponse.json({ success: false, error: `Booking ${bookingReference} not found` }, { status: 404 });
-        }
-
-        const staffName = auth.session?.name || body.staffName || 'Accounts';
-        const payment = await repo.recordPayment(
-          {
-            booking_reference: bookingReference,
-            guest_name: guestName || booking.guest_name || 'Valued Guest',
-            amount: Number(amount),
-            currency: 'INR',
-            payment_method: (paymentMethod as PaymentMethod) || 'cash',
-            status: 'successful',
-            paid_at: new Date().toISOString(),
-          },
-          staffName
-        );
+        const updatedBooking = repo.getBookingByReference(bookingReference);
 
         return NextResponse.json({
           success: true,
           message: `Payment of ₹${amount} recorded for ${bookingReference}.`,
-          payment,
+          payment: result.payment,
+          booking: updatedBooking,
         });
       }
 
       case 'create_booking': {
-        // Can be public website booking or front desk
+        const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+        if (!auth.authorized) {
+          return NextResponse.json(
+            { success: false, error: auth.error || 'Unauthorized' },
+            { status: auth.session ? 403 : 401 }
+          );
+        }
+
         const { bookingData } = body;
         if (!bookingData || !bookingData.category_id || !bookingData.guest_name || !bookingData.guest_phone) {
           return NextResponse.json(
@@ -853,11 +892,12 @@ export async function POST(req: NextRequest) {
         }
 
         try {
-          const booking = await repo.createBooking(bookingData, body.actor || 'Website Guest');
+          const actorName = auth.session?.name || 'Front Desk Staff';
+          const finalBooking = await createAdminBookingWithDeposit(bookingData, actorName);
           return NextResponse.json({
             success: true,
-            message: `Booking ${booking.booking_reference} confirmed.`,
-            booking,
+            message: `Booking ${finalBooking.booking_reference} confirmed.`,
+            booking: finalBooking,
           });
         } catch (overbookErr: any) {
           return NextResponse.json({ success: false, error: overbookErr.message }, { status: 409 });
@@ -866,11 +906,19 @@ export async function POST(req: NextRequest) {
 
       case 'statutory_walk_in': {
         const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
-        if (!auth.authorized) {
+        if (!auth.authorized || !auth.session) {
           return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
         }
 
         const {
+          channelMode,
+          otaPlatform,
+          otaPlatformName,
+          otaVoucherId,
+          otaExternalConfirmationNo,
+          otaPaymentResponsibility,
+          otaPaymentReference,
+          otaTotalAmount,
           guestName,
           guestPhone,
           guestEmail,
@@ -896,12 +944,133 @@ export async function POST(req: NextRequest) {
           specialRequests,
         } = body;
 
+        const staffName = auth.session.name || body.staffName || 'Front Desk Reception';
+        const todayIST = getISTTodayKey();
+        const resolvedCheckIn = checkInDate || todayIST;
+        const resolvedCheckOut = checkOutDate || (() => {
+          const d = new Date(`${resolvedCheckIn}T00:00:00Z`);
+          d.setUTCDate(d.getUTCDate() + 1);
+          return d.toISOString().split('T')[0];
+        })();
+        const isTodayStay = resolvedCheckIn <= todayIST && resolvedCheckOut > todayIST;
+        const shouldCheckInNow = isTodayStay && body.instantCheckIn !== false;
+
         const hasRoomsList = Array.isArray(body.rooms) && body.rooms.length > 0;
-        if (!guestName || !guestPhone || !idProofType || !idProofNumber || (!hasRoomsList && (!roomNumber || !categoryId))) {
+        const primaryCat = categoryId || (hasRoomsList ? body.rooms[0]?.categoryId : '');
+        const hasPhysicalRoom = Boolean(roomNumber) || (hasRoomsList && body.rooms.every((r: any) => Boolean(r?.roomNumber || r?.roomId)));
+
+        if (!guestName || !guestPhone || !primaryCat) {
           return NextResponse.json(
-            { success: false, error: 'Guest name, phone, Govt ID type, Govt ID number, and room selection are required' },
+            { success: false, error: 'Guest name, mobile number, and room category are required.' },
             { status: 400 }
           );
+        }
+
+        if (shouldCheckInNow && (!idProofType || !idProofNumber)) {
+          return NextResponse.json(
+            { success: false, error: 'Government ID type and number are strictly required for immediate check-in.' },
+            { status: 400 }
+          );
+        }
+
+        if (shouldCheckInNow && !hasPhysicalRoom) {
+          return NextResponse.json(
+            { success: false, error: 'Physical room selection is required for immediate check-in.' },
+            { status: 400 }
+          );
+        }
+
+        await Promise.all([
+          repo.ensureRoomsLoaded(),
+          repo.ensureBookingsLoaded(),
+          repo.ensurePaymentsLoaded(),
+          repo.ensureCashbookLoaded(),
+          repo.ensureGuestsLoaded(),
+          repo.ensureMaintenanceLoaded(),
+        ]);
+
+        // Unified OTA Booking path via Walk-In screen / modal
+        if (channelMode === 'ota') {
+          if (!otaPlatform) {
+            return NextResponse.json({ success: false, error: 'Please select an OTA platform.' }, { status: 400 });
+          }
+          const grossAmt = Number(otaTotalAmount ?? body.grossVoucherAmount ?? 0);
+          if (!Number.isFinite(grossAmt) || grossAmt <= 0) {
+            return NextResponse.json({ success: false, error: 'Valid OTA booking price (> ₹0) is required.' }, { status: 400 });
+          }
+
+          const otaResponsibility = otaPaymentResponsibility === 'pay_at_hotel' ? 'pay_at_hotel' : 'prepaid_by_ota';
+          const effectiveMode = body.pricingMode === 'gst_exclusive' ? 'gst_exclusive' : 'gst_inclusive';
+          const gstTaxCalc = effectiveMode === 'gst_inclusive'
+            ? Math.round((grossAmt - Math.round((grossAmt * 100) / 105)) * 100) / 100
+            : Math.round(grossAmt * 0.05 * 100) / 100;
+          const totalGrossForOta = effectiveMode === 'gst_exclusive' ? Math.round((grossAmt + gstTaxCalc) * 100) / 100 : grossAmt;
+
+          try {
+            const otaRes = await OtaBookingService.createOtaBooking(auth.session, {
+              otaPlatform,
+              otaPlatformName,
+              otaVoucherId: otaVoucherId || '',
+              externalConfirmationNo: otaExternalConfirmationNo,
+              categoryId: primaryCat,
+              roomsCount: hasRoomsList ? body.rooms.length : 1,
+              assignedRoomNumber: roomNumber || undefined,
+              assignedRoomNumbers: hasRoomsList
+                ? body.rooms.map((r: any) => String(r.roomNumber || '').trim()).filter(Boolean)
+                : undefined,
+              rooms: hasRoomsList ? body.rooms : undefined,
+              checkInDate: resolvedCheckIn,
+              checkOutDate: resolvedCheckOut,
+              adultsCount: Number(adultsCount) || 2,
+              childrenCount: Number(childrenCount) || 0,
+              guestName,
+              guestPhone,
+              guestEmail,
+              idProofType,
+              idProofNumber,
+              nationality,
+              cityOfOrigin,
+              purposeOfVisit: purposeOfVisit || 'Pilgrimage / Temple Darshan',
+              specialRequests,
+              paymentResponsibility: otaResponsibility,
+              otaPaymentReference,
+              pricingMode: effectiveMode,
+              grossVoucherAmount: totalGrossForOta,
+              taxAmount: gstTaxCalc,
+              taxSupplied: true,
+              amountCollected: otaResponsibility === 'pay_at_hotel' && amountCollected !== undefined ? Number(amountCollected) : 0,
+              paymentMethod: otaResponsibility === 'pay_at_hotel' ? (paymentMethod || 'cash') : 'online',
+              paymentReference,
+              instantCheckIn: shouldCheckInNow,
+              idempotencyKey: body.idempotencyKey,
+            });
+
+            const bk = otaRes.reservation;
+            const assignedRoom = bk.assigned_room_number ? repo.getRoomById(bk.assigned_room_number) : undefined;
+            const isCheckedIn = bk.status === 'checked_in';
+            return NextResponse.json({
+              success: true,
+              message: isCheckedIn
+                ? `OTA Walk-In (${bk.ota_platform_name || otaPlatform}) checked in to Room ${bk.assigned_room_number || 'Assigned'}.`
+                : `OTA Advance reservation ${bk.booking_reference} (${bk.ota_platform_name || otaPlatform}) confirmed (${bk.check_in_date} to ${bk.check_out_date}).`,
+              booking: bk,
+              room: assignedRoom,
+              payment: otaRes.payment,
+            });
+          } catch (otaErr: any) {
+            if (otaErr instanceof DuplicateOtaVoucherError) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  duplicateVoucher: true,
+                  error: otaErr.message,
+                  existingReservation: otaErr.existingReservation,
+                },
+                { status: 409 }
+              );
+            }
+            return NextResponse.json({ success: false, error: otaErr.message }, { status: 409 });
+          }
         }
 
         if (isTariffOverridden && !tariffOverrideReason) {
@@ -910,8 +1079,6 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
-
-        const staffName = auth.session?.name || body.staffName || 'Front Desk Reception';
 
         try {
           const result = await repo.createFrontDeskWalkIn({
@@ -923,11 +1090,11 @@ export async function POST(req: NextRequest) {
             idProofType,
             idProofNumber,
             purposeOfVisit: purposeOfVisit || 'Pilgrimage / Temple Darshan',
-            categoryId,
+            categoryId: primaryCat,
             roomNumber,
             rooms: body.rooms,
-            checkInDate: checkInDate || new Date().toISOString().split('T')[0],
-            checkOutDate: checkOutDate || new Date(Date.now() + 86400000).toISOString().split('T')[0],
+            checkInDate: resolvedCheckIn,
+            checkOutDate: resolvedCheckOut,
             adultsCount: Number(adultsCount) || 2,
             childrenCount: Number(childrenCount) || 0,
             baseTariff: baseTariff !== undefined ? Number(baseTariff) : undefined,
@@ -938,14 +1105,19 @@ export async function POST(req: NextRequest) {
             amountCollected: amountCollected !== undefined ? Number(amountCollected) : undefined,
             paymentReference,
             issueKeycard: issueKeycard !== false,
+            instantCheckIn: body.instantCheckIn,
             cardUid,
             specialRequests,
             staffName,
           });
 
+          const isCheckedIn = result.booking.status === 'checked_in';
+          const roomLabel = result.room?.room_number ? `Room ${result.room.room_number}` : 'Room Assign at Check-In';
           return NextResponse.json({
             success: true,
-            message: `Walk-in guest ${result.booking.guest_name} registered and checked into Room ${result.room.room_number}.`,
+            message: isCheckedIn
+              ? `Walk-in guest ${result.booking.guest_name} registered and checked into ${roomLabel}.`
+              : `Advance reservation ${result.booking.booking_reference} confirmed for ${result.booking.guest_name} (${result.booking.check_in_date} to ${result.booking.check_out_date}, ${roomLabel}).`,
             ...result,
           });
         } catch (err: any) {

@@ -1,16 +1,49 @@
 import { NextResponse } from 'next/server';
+import crypto from 'crypto';
 import { repo } from '@/lib/db/repository';
 import { notifySuperAdmin } from '@/lib/notifications/engine';
 import { recordRfidTapAsync } from '@/lib/rfid/tap-logger';
+import { verifyStaffRole } from '@/lib/auth';
+
+function hasValidBridgeSecret(request: Request): boolean {
+  const configured = (process.env.RFID_BRIDGE_SECRET || '').trim();
+  const provided = (
+    request.headers.get('x-bridge-secret') ||
+    request.headers.get('x-bridge-auth') ||
+    ''
+  ).trim();
+  if (!configured || !provided) return false;
+  const key = crypto.randomBytes(32);
+  const a = crypto.createHmac('sha256', key).update(configured, 'utf8').digest();
+  const b = crypto.createHmac('sha256', key).update(provided, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
 
 /**
  * RFID Tap Processing Engine
  * Endpoint: POST /api/rfid/tap
- * Processes card taps at door locks for Super Admin, Cleaner (in/out dual-tap), and Customer keys
- * Supports both camelCase and snake_case payloads from hardware readers, bridge daemon, and web UI.
  */
 export async function POST(request: Request) {
   try {
+    const auth = verifyStaffRole(request, [
+      'Super Admin',
+      'Hotel Manager',
+      'Front Desk',
+      'Receptionist',
+      'Housekeeping',
+    ]);
+    if (!auth.authorized && !hasValidBridgeSecret(request)) {
+      return NextResponse.json(
+        {
+          success: false,
+          authorized: false,
+          accessGranted: false,
+          error: 'Unauthorized: Staff session or valid bridge secret required.',
+        },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const body = await request.json();
     const cardUid = body.cardUid || body.card_uid;
     const roomNumber = body.roomNumber || body.room_number;

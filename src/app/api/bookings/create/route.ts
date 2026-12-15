@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { notifySuperAdmin } from '@/lib/notifications/engine';
 import { checkCategoryAvailability } from '@/lib/booking-engine';
-import { createRazorpayOrder } from '@/lib/razorpay';
 import { sendNotification } from '@/lib/notifications';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { attachBookingAccessCookie } from '@/lib/guest-access';
+import { validateAdvanceDepositAmount } from '@/lib/pricing';
+import { createAuthoritativeRazorpayOrder } from '@/lib/services/razorpay-order-service';
 
 export async function POST(request: Request) {
   try {
@@ -35,6 +37,8 @@ export async function POST(request: Request) {
       earlyCheckIn = false,
       lateCheckOut = false,
       paymentMethod = 'online', // 'online' | 'pay_at_hotel'
+      paymentPlan, // 'full' | 'advance' | 'pay_at_hotel'
+      advanceAmount,
     } = body;
 
     // 1. Perimeter Validation
@@ -51,6 +55,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    await repo.ensureSettingsLoaded();
+    const settings = repo.getSettings();
 
     // 2. Server-side Availability & Exact Price Calculation
     const avail = checkCategoryAvailability(
@@ -76,8 +83,39 @@ export async function POST(request: Request) {
       );
     }
 
+    const isPayAtHotel = paymentMethod === 'pay_at_hotel' || paymentPlan === 'pay_at_hotel';
+    if (isPayAtHotel && settings.allow_pay_at_hotel === false) {
+      return NextResponse.json(
+        { error: 'Pay at Hotel is currently disabled by hotel policy. Please pay full or advance deposit online.' },
+        { status: 400 }
+      );
+    }
+
+    // 2.2 Validate online advance/full deposit BEFORE persisting reservation
+    let amountPayableNow = isPayAtHotel ? 0 : avail.totalAmount;
+    let resolvedPurpose: 'full' | 'advance' | 'balance' = 'full';
+    if (!isPayAtHotel) {
+      const validation = validateAdvanceDepositAmount({
+        totalAmount: avail.totalAmount,
+        remainingDue: avail.totalAmount,
+        requestedAmount: advanceAmount,
+        paymentPlan: paymentPlan || (advanceAmount !== undefined && advanceAmount !== null && advanceAmount !== '' ? 'advance' : 'full'),
+        config: {
+          allowPayAtHotel: settings.allow_pay_at_hotel !== false,
+          allowPartialAdvance: settings.allow_partial_advance !== false,
+          minAdvancePercentage: Number(settings.min_advance_percentage ?? 20),
+          minAdvanceFixedRupees: Number(settings.min_advance_fixed_rupees ?? 500),
+        },
+      });
+      if (!validation.valid) {
+        return NextResponse.json({ error: validation.error || 'Invalid advance amount.' }, { status: 400 });
+      }
+      amountPayableNow = validation.amountRupees;
+      resolvedPurpose = validation.purpose;
+    }
+    const balanceAtCheckIn = Math.max(0, Math.round((avail.totalAmount - amountPayableNow) * 100) / 100);
+
     // 3. Create Booking Record
-    const isPayAtHotel = paymentMethod === 'pay_at_hotel';
     const booking = await repo.createBooking({
       guest_id: 'temp-id',
       guest_name: guestName.trim(),
@@ -107,36 +145,24 @@ export async function POST(request: Request) {
       tariff_source_date: avail.tariffSourceDate,
     });
 
-    // 4. If Online Payment, generate Razorpay Order
+    // 4. If Online Payment (full or partial advance), generate authoritative Razorpay Order
     let razorpayOrder = null;
+    let keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID || '';
     if (!isPayAtHotel) {
-      razorpayOrder = await createRazorpayOrder({
-        amount: avail.totalAmount,
-        currency: 'INR',
-        receipt: booking.booking_reference,
-        notes: {
-          booking_reference: booking.booking_reference,
-          guest_name: guestName,
-          category: avail.category.name,
-        },
+      const orderResult = await createAuthoritativeRazorpayOrder({
+        bookingReference: booking.booking_reference,
+        paymentPlan: resolvedPurpose,
+        advanceAmount: amountPayableNow,
+        guestName: booking.guest_name,
+        guestEmail: booking.guest_email,
+        guestPhone: booking.guest_phone,
       });
 
-      // Persist in authoritative PaymentOrder ledger with status PENDING
-      repo.createPaymentOrder({
-        booking_reference: booking.booking_reference,
-        guest_name: guestName,
-        guest_email: guestEmail,
-        guest_phone: guestPhone,
-        amount_paise: razorpayOrder.amount,
-        amount_rupees: avail.totalAmount,
-        currency: razorpayOrder.currency,
-        status: 'PENDING',
-        razorpay_order_id: razorpayOrder.id,
-        receipt: razorpayOrder.receipt,
-        notes: {
-          category: avail.category.name,
-        },
-      });
+      if (!orderResult.ok) {
+        return NextResponse.json({ error: orderResult.error }, { status: orderResult.status });
+      }
+      razorpayOrder = orderResult.razorpayOrder;
+      keyId = orderResult.keyId || keyId;
     }
 
     // 5. Send Notification
@@ -147,7 +173,11 @@ export async function POST(request: Request) {
       data: {
         reference: booking.booking_reference,
         hotelName: 'SRI TAYI GRAND',
-        total: avail.totalAmount,
+        totalAmount: avail.totalAmount,
+        advancePaid: 0,
+        amountPayableNow,
+        balanceDueAtCheckIn: isPayAtHotel ? avail.totalAmount : balanceAtCheckIn,
+        paymentPlan: isPayAtHotel ? 'Pay at Hotel' : resolvedPurpose === 'advance' ? 'Partial Advance Deposit' : 'Full Online Payment',
       },
     });
 
@@ -165,15 +195,18 @@ export async function POST(request: Request) {
       },
     });
 
-    const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID || '';
-
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       bookingReference: booking.booking_reference,
       booking,
       razorpayOrder,
+      paymentPurpose: isPayAtHotel ? 'pay_at_hotel' : resolvedPurpose,
+      amountPayableNow,
+      balanceAtCheckIn: isPayAtHotel ? avail.totalAmount : balanceAtCheckIn,
       keyId,
     });
+    attachBookingAccessCookie(request, response, booking.booking_reference);
+    return response;
   } catch (err: unknown) {
     console.error('Booking creation error:', err);
     const message = err instanceof Error ? err.message : 'Internal booking error';

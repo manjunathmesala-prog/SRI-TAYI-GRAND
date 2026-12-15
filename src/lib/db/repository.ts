@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {
   RoomCategory,
   PhysicalRoom,
@@ -20,6 +21,7 @@ import {
   PricingMode,
   StaffRole,
   Expense,
+  ExpenseCategory,
   DailyClosing,
   CashShift,
   CashTransaction,
@@ -124,6 +126,9 @@ import {
   executeStartManagerShiftSupabase,
   executeEndManagerShiftSupabase,
   executeEmergencyHandoverShiftSupabase,
+  syncPaymentOrderToSupabase,
+  loadPaymentOrderByRazorpayIdFromSupabase,
+  loadPaymentOrdersFromSupabase,
 } from './supabase-sync';
 import {
   loadPersistedCards,
@@ -138,6 +143,11 @@ import {
   getISTDayStartUTC,
   getISTMonthRangeUTC,
 } from '@/lib/date-ist';
+import {
+  inferExpenseCategory,
+  isExpenseLinkedCashCategory,
+  mapExpenseCategoryToGLCode,
+} from '@/lib/expenses/cashbook-expense-utils';
 import {
   INITIAL_HOTEL_SETTINGS,
   INITIAL_ROOM_CATEGORIES,
@@ -226,6 +236,8 @@ export class HotelRepository {
     if (pGuests.length > 0) this.guests = pGuests;
     const pPayments = loadPersistedData<PaymentRecord>('payments.json');
     if (pPayments.length > 0) this.payments = pPayments;
+    const pPaymentOrders = loadPersistedData<PaymentOrder>('payment_orders.json');
+    if (pPaymentOrders.length > 0) this.paymentOrders = pPaymentOrders;
     const pExpenses = loadPersistedData<Expense>('expenses.json');
     if (pExpenses.length > 0) this.expenses = pExpenses;
     const pMaintenance = loadPersistedData<MaintenanceTicket>('maintenance.json');
@@ -730,8 +742,16 @@ export class HotelRepository {
     }
 
     // Concurrency Lock: date-aware conflict check for room assignment
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getISTTodayKey();
     const isTodayStay = booking.check_in_date ? (booking.check_in_date <= today && booking.check_out_date > today) : true;
+    const isMaintBlocked =
+      room.operational_status === 'maintenance' ||
+      room.operational_status === 'out_of_service' ||
+      this.hasBlockingMaintenance(room.room_number);
+
+    if (isTodayStay && isMaintBlocked) {
+      throw new Error(`Room ${room.room_number} is currently blocked for maintenance (Out of Order).`);
+    }
 
     if (booking.check_in_date && booking.check_out_date) {
       const hasDateConflict = this.bookings.some(
@@ -852,6 +872,183 @@ export class HotelRepository {
     });
 
     return room;
+  }
+
+  /**
+   * Assigns one or multiple physical rooms cleanly to a reservation (supports unassigned future advance stays
+   * and multi-room reservations arriving at Check-In or pre-allocated beforehand).
+   */
+  async assignRoomsToBooking(
+    roomIdentifiers: string[],
+    bookingRef: string,
+    guestName: string,
+    actor?: string
+  ): Promise<PhysicalRoom[]> {
+    const cleanIds = roomIdentifiers.map((s) => String(s || '').trim()).filter(Boolean);
+    if (cleanIds.length === 0) {
+      throw new Error('At least one physical room identifier is required.');
+    }
+
+    const booking = this.getBookingByReference(bookingRef);
+    if (!booking) {
+      throw new Error(`Booking '${bookingRef}' was not found.`);
+    }
+    if (booking.status === 'checked_out') {
+      throw new Error(`Cannot assign rooms: Booking '${bookingRef}' has already checked out.`);
+    }
+    if (booking.status === 'cancelled') {
+      throw new Error(`Cannot assign rooms: Booking '${bookingRef}' has been cancelled.`);
+    }
+
+    const today = getISTTodayKey();
+    const isTodayStay = booking.check_in_date ? (booking.check_in_date <= today && booking.check_out_date > today) : true;
+    const resolvedRooms: PhysicalRoom[] = [];
+
+    for (const ident of cleanIds) {
+      const room = this.getRoomById(ident);
+      if (!room) {
+        throw new Error(`Room identifier '${ident}' was not found.`);
+      }
+      if (resolvedRooms.some((r) => r.id === room.id)) {
+        throw new Error(`Duplicate room selection: Room ${room.room_number} cannot be assigned twice.`);
+      }
+
+      const isMaintBlocked =
+        room.operational_status === 'maintenance' ||
+        room.operational_status === 'out_of_service' ||
+        this.hasBlockingMaintenance(room.room_number);
+      if (isTodayStay && isMaintBlocked) {
+        throw new Error(`Room ${room.room_number} is currently blocked for maintenance (Out of Order).`);
+      }
+
+      if (booking.check_in_date && booking.check_out_date) {
+        const hasDateConflict = this.bookings.some(
+          (b) =>
+            b.booking_reference !== bookingRef &&
+            b.status !== 'cancelled' &&
+            b.status !== 'checked_out' &&
+            (b.assigned_room_id === room.id ||
+              b.assigned_room_number === room.room_number ||
+              (Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.includes(room.room_number))) &&
+            b.check_in_date < booking.check_out_date &&
+            b.check_out_date > booking.check_in_date
+        );
+        if (hasDateConflict) {
+          throw new Error(`Conflict: Room ${room.room_number} is already booked for overlapping dates.`);
+        }
+      }
+
+      if (isTodayStay) {
+        if (room.operational_status === 'occupied' && room.current_booking_ref !== bookingRef) {
+          throw new Error(`Conflict: Room ${room.room_number} is already occupied today by ${room.current_guest_name || 'another guest'}.`);
+        }
+        if (
+          room.operational_status === 'reserved' &&
+          room.current_booking_ref &&
+          room.current_booking_ref.toLowerCase() !== bookingRef.toLowerCase()
+        ) {
+          throw new Error(`Conflict: Room ${room.room_number} is already reserved today for booking ${room.current_booking_ref}.`);
+        }
+      }
+
+      resolvedRooms.push(room);
+    }
+
+    const newRoomNumberSet = new Set(resolvedRooms.map((r) => r.room_number));
+    for (const prevRoom of this.rooms) {
+      if (
+        prevRoom.current_booking_ref?.toLowerCase() === bookingRef.toLowerCase() &&
+        !newRoomNumberSet.has(prevRoom.room_number)
+      ) {
+        prevRoom.operational_status = 'available';
+        prevRoom.current_booking_ref = undefined;
+        prevRoom.current_guest_name = undefined;
+        await syncRoomStatusToSupabase({
+          roomNumber: prevRoom.room_number,
+          operationalStatus: 'available',
+          housekeepingStatus: prevRoom.housekeeping_status,
+        });
+      }
+    }
+
+    for (const room of resolvedRooms) {
+      if (isTodayStay) {
+        room.current_booking_ref = bookingRef;
+        room.current_guest_name = guestName;
+        if (room.operational_status !== 'occupied') {
+          room.operational_status = 'reserved';
+        }
+      }
+      await syncRoomStatusToSupabase({
+        roomNumber: room.room_number,
+        operationalStatus: room.operational_status,
+        housekeepingStatus: room.housekeeping_status,
+      });
+    }
+
+    const primaryRoom = resolvedRooms[0];
+    booking.assigned_room_id = primaryRoom.id;
+    booking.assigned_room_number = primaryRoom.room_number;
+    booking.room_number = primaryRoom.room_number;
+    booking.assigned_room_numbers = resolvedRooms.map((r) => r.room_number);
+    booking.room_assigned_by = actor || 'Front Desk';
+    booking.rooms_count = Math.max(Number(booking.rooms_count || 1), resolvedRooms.length);
+
+    if (!Array.isArray(booking.booking_rooms) || booking.booking_rooms.length === 0) {
+      booking.booking_rooms = resolvedRooms.map((room) => ({
+        id: `br-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        room_id: room.id,
+        room_number: room.room_number,
+        category_id: room.category_id || booking.category_id,
+        category_name: room.category_name || booking.category_name,
+        price_per_night: booking.subtotal_amount
+          ? Math.round(booking.subtotal_amount / Math.max(1, resolvedRooms.length))
+          : 0,
+        status: booking.status === 'checked_in' ? 'checked_in' : 'confirmed',
+        assigned_guest_name: booking.guest_name,
+      }));
+    } else {
+      for (const room of resolvedRooms) {
+        const matched =
+          booking.booking_rooms.find((br) => br.room_number === room.room_number || br.room_id === room.id) ||
+          booking.booking_rooms.find((br) => !br.room_number);
+        if (matched) {
+          matched.room_id = room.id;
+          matched.room_number = room.room_number;
+          matched.category_id = matched.category_id || room.category_id || booking.category_id;
+          matched.category_name = matched.category_name || room.category_name || booking.category_name;
+          if (!matched.assigned_guest_name) matched.assigned_guest_name = booking.guest_name;
+        } else {
+          booking.booking_rooms.push({
+            id: `br-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            room_id: room.id,
+            room_number: room.room_number,
+            category_id: room.category_id || booking.category_id,
+            category_name: room.category_name || booking.category_name,
+            price_per_night: booking.subtotal_amount
+              ? Math.round(booking.subtotal_amount / Math.max(1, resolvedRooms.length))
+              : 0,
+            status: booking.status === 'checked_in' ? 'checked_in' : 'confirmed',
+            assigned_guest_name: booking.guest_name,
+          });
+        }
+      }
+    }
+
+    savePersistedData('bookings.json', this.bookings);
+    this.broadcastEvent(
+      'room_assigned',
+      {
+        roomId: primaryRoom.id,
+        roomNumber: primaryRoom.room_number,
+        roomNumbers: booking.assigned_room_numbers,
+        bookingRef,
+        guestName,
+      },
+      actor
+    );
+    await syncBookingToSupabase(booking);
+    return resolvedRooms;
   }
 
   /**
@@ -1288,7 +1485,7 @@ export class HotelRepository {
     );
     const checkIn = params.checkInDate;
     const checkOut = params.checkOutDate;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getISTTodayKey();
     const isTodayStay = checkIn && checkOut ? checkIn <= today && checkOut > today : true;
 
     const maintenanceCount = catRooms.filter(
@@ -1414,15 +1611,84 @@ export class HotelRepository {
     }
   }
 
+  /**
+   * Shared Guest Directory deduplication & upsert helper across Walk-In, Advance, OTA, and Check-In flows.
+   */
+  public upsertGuestRecord(params: {
+    guestId?: string;
+    fullName: string;
+    phone: string;
+    email?: string;
+    idProofType?: string;
+    idProofNumber?: string;
+    nationality?: string;
+    cityOfOrigin?: string;
+    purposeOfVisit?: string;
+    notes?: string;
+    incrementStays?: boolean;
+  }): Guest {
+    const cleanPhone = (params.phone || '').replace(/\D/g, '').slice(-10);
+    const cleanId = (params.idProofNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+    let guest =
+      (params.guestId ? this.guests.find((g) => g.id === params.guestId) : undefined) ||
+      this.guests.find((g) => {
+        const gCleanPhone = (g.phone || '').replace(/\D/g, '').slice(-10);
+        const gCleanId = (g.id_number || '').trim().toUpperCase().replace(/\s+/g, '');
+        return (
+          (cleanPhone.length >= 6 && gCleanPhone && gCleanPhone === cleanPhone) ||
+          (cleanId.length >= 4 && gCleanId && gCleanId === cleanId)
+        );
+      });
+
+    if (guest) {
+      if (params.incrementStays !== false) {
+        guest.total_stays = (guest.total_stays || 0) + 1;
+      }
+      if (params.fullName.trim()) guest.full_name = params.fullName.trim();
+      if (params.email?.trim()) guest.email = params.email.trim();
+      if (params.idProofType?.trim()) guest.id_type = params.idProofType.trim();
+      if (params.idProofNumber?.trim()) guest.id_number = params.idProofNumber.trim();
+      if (params.nationality?.trim()) guest.nationality = params.nationality.trim();
+      if (params.cityOfOrigin?.trim()) {
+        guest.city_of_origin = params.cityOfOrigin.trim();
+        guest.city = params.cityOfOrigin.trim();
+      }
+      if (params.purposeOfVisit?.trim()) guest.purpose_of_visit = params.purposeOfVisit.trim();
+      if (params.notes?.trim()) guest.notes = params.notes.trim();
+    } else {
+      guest = {
+        id: `gst-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        full_name: params.fullName.trim(),
+        phone: params.phone.trim(),
+        email: params.email?.trim() || `${params.phone.replace(/\D/g, '')}@guest.sritayigrand.com`,
+        id_type: params.idProofType?.trim() || undefined,
+        id_number: params.idProofNumber?.trim() || undefined,
+        nationality: params.nationality || 'Indian',
+        city_of_origin: params.cityOfOrigin?.trim(),
+        city: params.cityOfOrigin?.trim(),
+        purpose_of_visit: params.purposeOfVisit?.trim(),
+        country: params.nationality === 'Foreigner' ? 'International' : 'India',
+        notes: params.notes?.trim(),
+        total_stays: 1,
+        created_at: new Date().toISOString(),
+      };
+      this.guests.push(guest);
+    }
+
+    savePersistedData('guests.json', this.guests);
+    syncGuestToSupabase(guest).catch(() => {});
+    return guest;
+  }
+
   async createFrontDeskWalkIn(params: {
     guestName: string;
     guestPhone: string;
     guestEmail?: string;
     nationality?: string;
     cityOfOrigin?: string;
-    idProofType: string;
-    idProofNumber: string;
-    purposeOfVisit: string;
+    idProofType?: string;
+    idProofNumber?: string;
+    purposeOfVisit?: string;
     categoryId?: string;
     roomNumber?: string;
     rooms?: Array<{
@@ -1445,18 +1711,27 @@ export class HotelRepository {
     amountCollected?: number;
     paymentReference?: string;
     issueKeycard?: boolean;
+    instantCheckIn?: boolean;
     cardUid?: string;
     specialRequests?: string;
     staffName?: string;
   }): Promise<{
     booking: Booking;
-    room: PhysicalRoom;
+    room?: PhysicalRoom;
     card?: RFIDCard;
     payment?: PaymentRecord;
   }> {
     const staffName = params.staffName || 'Front Desk Reception';
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getISTTodayKey();
+    if (!params.checkInDate || !params.checkOutDate || params.checkOutDate <= params.checkInDate) {
+      throw new Error('Check-out date must be strictly after check-in date.');
+    }
     const isTodayStay = params.checkInDate <= today && params.checkOutDate > today;
+    const shouldCheckInNow = isTodayStay && params.instantCheckIn !== false;
+
+    if (shouldCheckInNow && (!params.idProofType?.trim() || !params.idProofNumber?.trim())) {
+      throw new Error('Government ID proof type and number are strictly required for immediate check-in.');
+    }
 
     // Calculate nights
     const start = new Date(params.checkInDate);
@@ -1465,12 +1740,12 @@ export class HotelRepository {
     const nights = isNaN(diffTime) || diffTime < 1 ? 1 : diffTime;
     const taxRate = (typeof this.settings.tax_percentage === 'number' ? this.settings.tax_percentage : 5) / 100;
 
-    const allocatedRooms: PhysicalRoom[] = [];
+    const allocatedRoomSlots: Array<PhysicalRoom | null> = [];
     const allocatedCategories: RoomCategory[] = [];
     const allocatedNightlyRates: number[] = [];
 
     if (Array.isArray(params.rooms) && params.rooms.length > 0) {
-      // 1. Multiple room selection mode
+      // 1. Multiple / structured room selection mode (supports optional unassigned room slots for future dates)
       const rawRoomIdentifiers = params.rooms.map((r) => String(r.roomNumber || r.roomId || '').trim()).filter(Boolean);
       if (new Set(rawRoomIdentifiers).size !== rawRoomIdentifiers.length) {
         throw new Error('Duplicate rooms cannot be selected in the same reservation.');
@@ -1478,33 +1753,38 @@ export class HotelRepository {
 
       for (const rReq of params.rooms) {
         const ident = String(rReq.roomNumber || rReq.roomId || '').trim();
-        const room = this.rooms.find((r) => r.room_number === ident || r.id === ident);
-        if (!room) {
-          throw new Error(`Physical Room '${ident}' does not exist in hotel inventory.`);
-        }
-        if (!room.is_active || room.operational_status === 'maintenance' || room.operational_status === 'out_of_service') {
-          throw new Error(`Room ${room.room_number} is currently out of service or in maintenance.`);
+        let room: PhysicalRoom | null = null;
+        if (ident) {
+          room = this.rooms.find((r) => r.room_number === ident || r.id === ident) || null;
+          if (!room) {
+            throw new Error(`Physical Room '${ident}' does not exist in hotel inventory.`);
+          }
+          if (!room.is_active || room.operational_status === 'maintenance' || room.operational_status === 'out_of_service' || this.hasBlockingMaintenance(room.room_number)) {
+            throw new Error(`Room ${room.room_number} is currently out of service or in maintenance.`);
+          }
+
+          // Concurrency / Date overlap conflict check
+          const hasOverlap = this.bookings.some((b) => {
+            if (b.status === 'cancelled' || b.status === 'checked_out') return false;
+            const matches =
+              b.assigned_room_id === room!.id ||
+              b.assigned_room_number === room!.room_number ||
+              (b.assigned_room_numbers && b.assigned_room_numbers.includes(room!.room_number));
+            if (!matches) return false;
+            return b.check_in_date < params.checkOutDate && b.check_out_date > params.checkInDate;
+          });
+          if (hasOverlap) {
+            throw new Error(`Conflict: Room ${room.room_number} is already booked for overlapping stay dates.`);
+          }
+
+          if (isTodayStay && room.operational_status === 'occupied') {
+            throw new Error(`Room ${room.room_number} is currently occupied by ${room.current_guest_name || 'another guest'}`);
+          }
+        } else if (shouldCheckInNow) {
+          throw new Error('Physical room allocation is mandatory for immediate check-in.');
         }
 
-        // Concurrency / Date overlap conflict check
-        const hasOverlap = this.bookings.some((b) => {
-          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
-          const matches =
-            b.assigned_room_id === room.id ||
-            b.assigned_room_number === room.room_number ||
-            (b.assigned_room_numbers && b.assigned_room_numbers.includes(room.room_number));
-          if (!matches) return false;
-          return b.check_in_date < params.checkOutDate && b.check_out_date > params.checkInDate;
-        });
-        if (hasOverlap) {
-          throw new Error(`Conflict: Room ${room.room_number} is already booked for overlapping stay dates.`);
-        }
-
-        if (isTodayStay && room.operational_status === 'occupied') {
-          throw new Error(`Room ${room.room_number} is currently occupied by ${room.current_guest_name || 'another guest'}`);
-        }
-
-        const catId = rReq.categoryId || room.category_id;
+        const catId = rReq.categoryId || room?.category_id || params.categoryId || '';
         const cat =
           this.categories.find(
             (c) => c.id === catId || c.slug === catId || normalizeCategoryId(c.id) === normalizeCategoryId(catId)
@@ -1517,39 +1797,48 @@ export class HotelRepository {
             ? params.baseTariff
             : cat.base_price_per_night || 1800;
 
-        allocatedRooms.push(room);
+        allocatedRoomSlots.push(room);
         allocatedCategories.push(cat);
         allocatedNightlyRates.push(nightlyRate);
       }
     } else {
-      // 2. Single room legacy mode
+      // 2. Single room / category hold mode
       const catId = params.categoryId || '';
       const category =
         this.categories.find(
           (c) => c.id === catId || c.slug === catId || normalizeCategoryId(c.id) === normalizeCategoryId(catId)
         ) || this.categories[0];
 
-      const roomNum = params.roomNumber || '';
-      const room = this.rooms.find((r) => r.room_number === roomNum || r.id === roomNum);
-      if (!room) {
-        throw new Error(`Physical Room ${params.roomNumber} does not exist`);
-      }
-      if (room.operational_status === 'occupied') {
-        throw new Error(`Room ${params.roomNumber} is currently occupied by ${room.current_guest_name || 'another guest'}`);
-      }
+      const roomNum = String(params.roomNumber || '').trim();
+      let room: PhysicalRoom | null = null;
 
-      // Check overlap
-      const hasOverlap = this.bookings.some((b) => {
-        if (b.status === 'cancelled' || b.status === 'checked_out') return false;
-        const matches =
-          b.assigned_room_id === room.id ||
-          b.assigned_room_number === room.room_number ||
-          (b.assigned_room_numbers && b.assigned_room_numbers.includes(room.room_number));
-        if (!matches) return false;
-        return b.check_in_date < params.checkOutDate && b.check_out_date > params.checkInDate;
-      });
-      if (hasOverlap) {
-        throw new Error(`Conflict: Room ${room.room_number} is already booked for overlapping stay dates.`);
+      if (roomNum) {
+        room = this.rooms.find((r) => r.room_number === roomNum || r.id === roomNum) || null;
+        if (!room) {
+          throw new Error(`Physical Room ${params.roomNumber} does not exist`);
+        }
+        if (!room.is_active || room.operational_status === 'maintenance' || room.operational_status === 'out_of_service' || this.hasBlockingMaintenance(room.room_number)) {
+          throw new Error(`Room ${room.room_number} is currently out of service or in maintenance.`);
+        }
+        if (isTodayStay && room.operational_status === 'occupied') {
+          throw new Error(`Room ${params.roomNumber} is currently occupied by ${room.current_guest_name || 'another guest'}`);
+        }
+
+        // Check overlap
+        const hasOverlap = this.bookings.some((b) => {
+          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
+          const matches =
+            b.assigned_room_id === room!.id ||
+            b.assigned_room_number === room!.room_number ||
+            (b.assigned_room_numbers && b.assigned_room_numbers.includes(room!.room_number));
+          if (!matches) return false;
+          return b.check_in_date < params.checkOutDate && b.check_out_date > params.checkInDate;
+        });
+        if (hasOverlap) {
+          throw new Error(`Conflict: Room ${room.room_number} is already booked for overlapping stay dates.`);
+        }
+      } else if (shouldCheckInNow) {
+        throw new Error('Physical room selection is required for immediate check-in.');
       }
 
       const nightlyRate =
@@ -1557,12 +1846,14 @@ export class HotelRepository {
           ? params.baseTariff
           : category?.base_price_per_night || 1800;
 
-      allocatedRooms.push(room);
+      allocatedRoomSlots.push(room);
       allocatedCategories.push(category);
       allocatedNightlyRates.push(nightlyRate);
     }
 
-    // Category-level overbooking prevention (includes unassigned OTA/website bookings across the stay dates)
+    const allocatedRooms = allocatedRoomSlots.filter((r): r is PhysicalRoom => Boolean(r));
+
+    // Category-level overbooking prevention (includes unassigned OTA/website/advance bookings across stay dates)
     const requestedByCat = new Map<string, { name: string; count: number }>();
     for (const cat of allocatedCategories) {
       const nCat = normalizeCategoryId(cat.id);
@@ -1577,7 +1868,7 @@ export class HotelRepository {
       });
       if (avail.availableCount < reqInfo.count) {
         throw new Error(
-          `Overbooking Prevention: Category '${reqInfo.name}' has only ${avail.availableCount} room(s) available for ${params.checkInDate} to ${params.checkOutDate} (blocked by existing/OTA reservations), but ${reqInfo.count} requested.`
+          `Overbooking Prevention: Category '${reqInfo.name}' has only ${avail.availableCount} room(s) available for ${params.checkInDate} to ${params.checkOutDate} (blocked by existing/advance/OTA reservations), but ${reqInfo.count} requested.`
         );
       }
     }
@@ -1606,53 +1897,30 @@ export class HotelRepository {
       total = subtotal + tax;
     }
 
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const dateStr = today.replace(/-/g, '');
     const randCode = Math.floor(1000 + Math.random() * 9000);
     const bookingReference = `TG-FD-${dateStr}-${randCode}`;
 
     const collected = Number(params.amountCollected ?? total);
     const paidAmount = isNaN(collected) ? 0 : Math.max(0, collected);
-    const paymentStatus: PaymentStatus = paidAmount >= total ? 'successful' : paidAmount > 0 ? 'partial' : 'pay_at_hotel';
+    const paymentStatus: PaymentStatus = paidAmount >= total && total > 0 ? 'successful' : paidAmount > 0 ? 'partial' : 'pay_at_hotel';
 
     const primaryRoom = allocatedRooms[0];
     const primaryCat = allocatedCategories[0];
+    const resolvedPurpose = params.purposeOfVisit?.trim() || 'Pilgrimage / Temple Darshan';
 
-    // Identify or reuse existing guest record (phone or government ID deduplication)
-    const cleanPhone = (params.guestPhone || '').replace(/\D/g, '').slice(-10);
-    const cleanId = (params.idProofNumber || '').trim().toUpperCase().replace(/\s+/g, '');
-    let guest = this.guests.find((g) => {
-      const gCleanPhone = (g.phone || '').replace(/\D/g, '').slice(-10);
-      const gCleanId = (g.id_number || '').trim().toUpperCase().replace(/\s+/g, '');
-      return (cleanPhone && gCleanPhone && gCleanPhone === cleanPhone) || (cleanId && gCleanId && gCleanId === cleanId);
+    // Deduplicate & persist guest via unified helper
+    const guest = this.upsertGuestRecord({
+      fullName: params.guestName,
+      phone: params.guestPhone,
+      email: params.guestEmail,
+      idProofType: params.idProofType,
+      idProofNumber: params.idProofNumber,
+      nationality: params.nationality || 'Indian',
+      cityOfOrigin: params.cityOfOrigin,
+      purposeOfVisit: resolvedPurpose,
+      incrementStays: true,
     });
-
-    if (guest) {
-      guest.total_stays = (guest.total_stays || 1) + 1;
-      guest.full_name = params.guestName.trim() || guest.full_name;
-      guest.id_type = params.idProofType;
-      guest.id_number = params.idProofNumber.trim();
-      guest.nationality = params.nationality || 'Indian';
-      if (params.cityOfOrigin) guest.city_of_origin = params.cityOfOrigin.trim();
-      if (params.purposeOfVisit) guest.purpose_of_visit = params.purposeOfVisit;
-    } else {
-      guest = {
-        id: `gst-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        full_name: params.guestName.trim(),
-        phone: params.guestPhone.trim(),
-        email: params.guestEmail?.trim() || `${params.guestPhone.replace(/\D/g, '')}@guest.sritayigrand.com`,
-        id_type: params.idProofType,
-        id_number: params.idProofNumber.trim(),
-        nationality: params.nationality || 'Indian',
-        city_of_origin: params.cityOfOrigin?.trim(),
-        purpose_of_visit: params.purposeOfVisit,
-        country: params.nationality === 'Foreigner' ? 'International' : 'India',
-        total_stays: 1,
-        created_at: new Date().toISOString(),
-      };
-      this.guests.push(guest);
-    }
-    savePersistedData('guests.json', this.guests);
-    syncGuestToSupabase(guest).catch(() => {});
 
     const booking: Booking = {
       id: `bk-fd-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1661,35 +1929,35 @@ export class HotelRepository {
       guest_name: params.guestName.trim(),
       guest_phone: params.guestPhone.trim(),
       guest_email: params.guestEmail?.trim() || `${params.guestPhone.replace(/\D/g, '')}@guest.sritayigrand.com`,
-      id_proof_type: params.idProofType,
-      id_proof_number: params.idProofNumber.trim(),
+      id_proof_type: params.idProofType?.trim() || undefined,
+      id_proof_number: params.idProofNumber?.trim() || undefined,
       nationality: params.nationality || 'Indian',
       city_of_origin: params.cityOfOrigin?.trim(),
-      purpose_of_visit: params.purposeOfVisit,
+      purpose_of_visit: resolvedPurpose,
       category_id: primaryCat.id,
       category_name: primaryCat.name,
-      assigned_room_id: primaryRoom.id,
-      assigned_room_number: primaryRoom.room_number,
-      assigned_room_numbers: allocatedRooms.map((r) => r.room_number),
-      room_number: primaryRoom.room_number,
-      booking_rooms: allocatedRooms.map((r, idx) => ({
-        room_id: r.id,
-        room_number: r.room_number,
+      assigned_room_id: primaryRoom?.id,
+      assigned_room_number: primaryRoom?.room_number,
+      assigned_room_numbers: allocatedRooms.length > 0 ? allocatedRooms.map((r) => r.room_number) : undefined,
+      room_number: primaryRoom?.room_number,
+      booking_rooms: allocatedRoomSlots.map((r, idx) => ({
+        room_id: r?.id,
+        room_number: r?.room_number,
         category_id: allocatedCategories[idx].id,
         category_name: allocatedCategories[idx].name,
         price_per_night: allocatedNightlyRates[idx],
-        status: 'checked_in',
-        checked_in_at: new Date().toISOString(),
+        status: shouldCheckInNow ? 'checked_in' : 'confirmed',
+        checked_in_at: shouldCheckInNow ? new Date().toISOString() : undefined,
         assigned_guest_name: params.guestName.trim(),
       })),
-      adults_count: params.adultsCount || (allocatedRooms.length * 2),
+      adults_count: params.adultsCount || (allocatedRoomSlots.length * 2),
       children_count: params.childrenCount || 0,
-      rooms_count: allocatedRooms.length,
+      rooms_count: allocatedRoomSlots.length,
       check_in_date: params.checkInDate,
       check_out_date: params.checkOutDate,
-      status: 'checked_in',
+      status: shouldCheckInNow ? 'checked_in' : 'confirmed',
       payment_status: paymentStatus,
-      payment_method: params.paymentMethod,
+      payment_method: paidAmount === 0 && !shouldCheckInNow ? 'pay_at_hotel' : params.paymentMethod,
       pricing_mode: pricingMode,
       subtotal_amount: subtotal,
       room_charges_amount: subtotal,
@@ -1699,11 +1967,11 @@ export class HotelRepository {
       paid_amount: 0,
       tariff_override_amount: params.isTariffOverridden ? params.baseTariff : undefined,
       tariff_override_reason: params.isTariffOverridden ? params.tariffOverrideReason : undefined,
-      checked_in_at: new Date().toISOString(),
-      room_assigned_by: staffName,
+      checked_in_at: shouldCheckInNow ? new Date().toISOString() : undefined,
+      room_assigned_by: allocatedRooms.length > 0 ? staffName : undefined,
       booking_source: 'front_desk_manual',
       special_requests: params.specialRequests,
-      early_check_in_requested: true,
+      early_check_in_requested: shouldCheckInNow,
       late_check_out_requested: false,
       created_at: new Date().toISOString(),
     };
@@ -1711,20 +1979,22 @@ export class HotelRepository {
     this.bookings.unshift(booking);
     savePersistedData('bookings.json', this.bookings);
 
-    // Allocate & occupy all physical rooms
-    for (const rm of allocatedRooms) {
-      rm.operational_status = 'occupied';
-      rm.housekeeping_status = 'clean';
-      rm.current_booking_ref = booking.booking_reference;
-      rm.current_guest_name = booking.guest_name;
-      await syncRoomStatusToSupabase({
-        roomNumber: rm.room_number,
-        operationalStatus: rm.operational_status,
-        housekeepingStatus: rm.housekeeping_status,
-      });
+    // Allocate & occupy physical rooms ONLY when checking in immediately for today's stay
+    if (shouldCheckInNow) {
+      for (const rm of allocatedRooms) {
+        rm.operational_status = 'occupied';
+        rm.housekeeping_status = 'clean';
+        rm.current_booking_ref = booking.booking_reference;
+        rm.current_guest_name = booking.guest_name;
+        await syncRoomStatusToSupabase({
+          roomNumber: rm.room_number,
+          operationalStatus: rm.operational_status,
+          housekeepingStatus: rm.housekeeping_status,
+        });
+      }
     }
 
-    // Record payment if collected
+    // Record payment if collected (supports full, partial advance ₹1,000/₹1,800, or ₹0 future pay-at-hotel)
     let payment: PaymentRecord | undefined;
     if (paidAmount > 0) {
       payment = await this.recordPayment(
@@ -1742,9 +2012,9 @@ export class HotelRepository {
       );
     }
 
-    // Issue RFID card if requested (primary room)
+    // Issue RFID card if requested AND guest is checking in immediately with an assigned room
     let card: RFIDCard | undefined;
-    if (params.issueKeycard !== false) {
+    if (shouldCheckInNow && params.issueKeycard !== false && primaryRoom) {
       const expiryIso = new Date(`${params.checkOutDate}T11:00:00+05:30`).toISOString();
       card = this.issueRFIDCard(
         primaryRoom.room_number,
@@ -1760,14 +2030,25 @@ export class HotelRepository {
       booking.keycard_uid = card.card_uid;
     }
 
-    this.broadcastEvent('walk_in_created', booking, staffName);
-    this.broadcastEvent('check_in', { booking, roomNumber: primaryRoom.room_number, cardUid: card?.card_uid }, staffName);
+    if (shouldCheckInNow && primaryRoom) {
+      this.broadcastEvent('walk_in_created', booking, staffName);
+      this.broadcastEvent('check_in', { booking, roomNumber: primaryRoom.room_number, cardUid: card?.card_uid }, staffName);
+    } else {
+      this.broadcastEvent('booking_created', booking, staffName);
+    }
+
+    const roomDesc =
+      allocatedRooms.length > 0
+        ? `Rooms ${allocatedRooms.map((r) => r.room_number).join(', ')}`
+        : `Unassigned (${allocatedRoomSlots.length} category slot(s))`;
 
     this.recordAuditLog({
-      action: 'STATUTORY_WALKIN_CHECKIN',
+      action: shouldCheckInNow ? 'STATUTORY_WALKIN_CHECKIN' : 'ADVANCE_WALKIN_RESERVATION',
       entityType: 'booking',
       entityId: booking.booking_reference,
-      details: `Statutory walk-in check-in for ${booking.guest_name} into Rooms ${allocatedRooms.map((r) => r.room_number).join(', ')} (${allocatedRooms.length} room(s), Govt ID: ${params.idProofType} ${params.idProofNumber})`,
+      details: shouldCheckInNow
+        ? `Statutory walk-in check-in for ${booking.guest_name} into ${roomDesc} (${allocatedRoomSlots.length} room(s), Govt ID: ${params.idProofType || 'N/A'} ${params.idProofNumber || 'N/A'})`
+        : `Advance walk-in reservation (${params.checkInDate} to ${params.checkOutDate}) for ${booking.guest_name} — ${roomDesc} (Paid ₹${paidAmount} / ₹${total})`,
       newValue: booking,
       userId: 'stf-reception',
       userName: staffName,
@@ -1794,7 +2075,7 @@ export class HotelRepository {
     const normalizedCatId = normalizeCategoryId(bookingData.category_id);
     const checkIn = bookingData.check_in_date;
     const checkOut = bookingData.check_out_date;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getISTTodayKey();
     const isTodayStay = checkIn ? checkIn <= today && checkOut > today : true;
     const requestedCount = bookingData.rooms_count || 1;
 
@@ -1846,8 +2127,8 @@ export class HotelRepository {
       );
     }
 
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const randCode = Math.floor(1000 + Math.random() * 9000);
+    const dateStr = today.replace(/-/g, '');
+    const randCode = crypto.randomBytes(4).toString('hex').toUpperCase();
     const bookingReference = `STG-${dateStr}-${randCode}`;
 
     const newBooking: Booking = {
@@ -1987,13 +2268,14 @@ export class HotelRepository {
       for (const rmIdOrNum of candidateRoomIdentifiers) {
         const room = this.getRoomById(rmIdOrNum);
         if (room) {
-          room.operational_status = 'cleaning';
+          const stillBlocked = this.hasBlockingMaintenance(room.room_number);
+          room.operational_status = stillBlocked ? 'maintenance' : 'cleaning';
           room.housekeeping_status = 'dirty';
           room.current_booking_ref = undefined;
           room.current_guest_name = undefined;
           await syncRoomStatusToSupabase({
             roomNumber: room.room_number,
-            operationalStatus: 'cleaning',
+            operationalStatus: room.operational_status,
             housekeepingStatus: 'dirty',
           });
           const roomCards = this.rfidCards.filter(
@@ -2211,9 +2493,14 @@ export class HotelRepository {
         }
 
         // Bridge hardware checkout call
+        const bridgeSecret = (process.env.RFID_BRIDGE_SECRET || '').trim();
         fetch('http://127.0.0.1:8989/api/checkout-card', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Staff-User': actor || 'Front Desk' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Staff-User': actor || 'Front Desk',
+            ...(bridgeSecret ? { 'X-Bridge-Auth': bridgeSecret } : {}),
+          },
           body: JSON.stringify({ roomNumber: room.room_number, staffUser: actor || 'Front Desk' }),
           signal: AbortSignal.timeout(3000),
         }).catch(() => {});
@@ -2433,10 +2720,9 @@ export class HotelRepository {
     }
 
     const nights = Math.max(1, params.numberOfNights || 1);
-    const today = new Date();
-    const checkInDate = today.toISOString().split('T')[0];
-    const checkOut = new Date(today);
-    checkOut.setDate(checkOut.getDate() + nights);
+    const checkInDate = getISTTodayKey();
+    const checkOut = new Date(`${checkInDate}T00:00:00Z`);
+    checkOut.setUTCDate(checkOut.getUTCDate() + nights);
     const checkOutDate = checkOut.toISOString().split('T')[0];
 
     const pricingMode: PricingMode = params.pricingMode || 'gst_exclusive';
@@ -2456,8 +2742,8 @@ export class HotelRepository {
     const tax = tariffCalc.taxAmountRupees;
     const total = tariffCalc.totalRupees;
 
-    const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
-    const randCode = Math.floor(1000 + Math.random() * 9000);
+    const dateStr = checkInDate.replace(/-/g, '');
+    const randCode = crypto.randomBytes(4).toString('hex').toUpperCase();
     const bookingReference = `TG-W-${dateStr}-${randCode}`;
     const pickupCode = `TG-${randCode}`;
 
@@ -2708,13 +2994,39 @@ export class HotelRepository {
   }
 
   verifyKioskToken(token: string): boolean {
-    if (!token) return false;
-    return token === 'STG_RECEPT_DESK_SEC_7749' || token.startsWith('STG_RECEPT_');
+    if (!token || typeof token !== 'string') return false;
+    const expected = (process.env.WALK_IN_KIOSK_TOKEN || 'STG_RECEPT_DESK_SEC_7749').trim();
+    const key = crypto.randomBytes(32);
+    const inputHmac = crypto.createHmac('sha256', key).update(token.trim(), 'utf8').digest();
+    const expectedHmac = crypto.createHmac('sha256', key).update(expected, 'utf8').digest();
+    return crypto.timingSafeEqual(inputHmac, expectedHmac);
   }
 
   // --- GUESTS ---
   getGuests(): Guest[] {
-    return [...this.guests];
+    if (this.bookings.length === 0) return [...this.guests];
+    return this.guests.map((g) => {
+      const cleanPhone = (g.phone || '').replace(/\D/g, '').slice(-10);
+      const matched = this.bookings.filter((b) => {
+        if (b.status === 'cancelled') return false;
+        if (b.guest_id && g.id && b.guest_id === g.id) return true;
+        const bPhone = (b.guest_phone || '').replace(/\D/g, '').slice(-10);
+        return Boolean(cleanPhone && bPhone && bPhone === cleanPhone);
+      });
+      if (matched.length === 0) return g;
+      const computedSpend = Math.round(
+        matched.reduce((sum, b) => sum + Number(b.paid_amount ?? b.total_amount ?? 0), 0) * 100
+      ) / 100;
+      const finalSpend = Math.max(Number(g.total_spend || 0), computedSpend);
+      const vipTier =
+        finalSpend >= 15000 ? 'vip_platinum' : finalSpend >= 8000 ? 'gold' : finalSpend >= 3500 ? 'silver' : (g.vip_tier || 'regular');
+      return {
+        ...g,
+        total_stays: matched.length,
+        total_spend: finalSpend,
+        vip_tier: vipTier,
+      };
+    });
   }
 
   // --- PAYMENTS ---
@@ -2733,8 +3045,15 @@ export class HotelRepository {
         p.booking_reference.trim().toLowerCase() === cleanRef &&
         (p.status === 'successful' || !p.status)
     );
-    const sum = relevantPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-    return Math.round(sum * 100) / 100;
+    const counterSum = relevantPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+    const booking = this.bookings.find(
+      (b) => b.booking_reference && b.booking_reference.trim().toLowerCase() === cleanRef
+    );
+    const prepaidOtaCredit =
+      booking && booking.ota_payment_responsibility === 'prepaid_by_ota'
+        ? Math.max(0, Number(booking.total_amount || 0) - Number(booking.additional_charges_amount || 0))
+        : 0;
+    return Math.round((counterSum + prepaidOtaCredit) * 100) / 100;
   }
 
   deriveMasterBookingStatus(booking: Booking): BookingStatus {
@@ -2797,6 +3116,8 @@ export class HotelRepository {
         booking.payment_status = 'successful';
       } else if (booking.paid_amount > 0) {
         booking.payment_status = 'partial';
+      } else if (booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_method === 'pay_at_hotel') {
+        booking.payment_status = 'pay_at_hotel';
       } else {
         booking.payment_status = 'pending';
       }
@@ -2867,6 +3188,8 @@ export class HotelRepository {
       updated_at: now,
     };
     this.paymentOrders.unshift(newOrder);
+    savePersistedData('payment_orders.json', this.paymentOrders);
+    syncPaymentOrderToSupabase(newOrder).catch(() => {});
     return newOrder;
   }
 
@@ -2876,6 +3199,18 @@ export class HotelRepository {
 
   getPaymentOrderByRazorpayId(rzpOrderId: string): PaymentOrder | undefined {
     return this.paymentOrders.find((o) => o.razorpay_order_id === rzpOrderId);
+  }
+
+  async getPaymentOrderByRazorpayIdOrLoad(rzpOrderId: string): Promise<PaymentOrder | undefined> {
+    const local = this.getPaymentOrderByRazorpayId(rzpOrderId);
+    if (local) return local;
+    const remote = await loadPaymentOrderByRazorpayIdFromSupabase(rzpOrderId);
+    if (remote) {
+      this.paymentOrders.unshift(remote);
+      savePersistedData('payment_orders.json', this.paymentOrders);
+      return remote;
+    }
+    return undefined;
   }
 
   getPaymentOrderByReceipt(receipt: string): PaymentOrder | undefined {
@@ -2890,6 +3225,8 @@ export class HotelRepository {
     if (order) {
       order.status = status;
       order.updated_at = new Date().toISOString();
+      savePersistedData('payment_orders.json', this.paymentOrders);
+      syncPaymentOrderToSupabase(order).catch(() => {});
     }
     return order;
   }
@@ -2941,7 +3278,8 @@ export class HotelRepository {
 
   async createExpense(
     data: Omit<Expense, 'id' | 'created_at' | 'status'> & { status?: 'approved' | 'pending' | 'rejected' },
-    actor?: string
+    actor?: string,
+    options?: { syncCashTransaction?: boolean }
   ): Promise<Expense> {
     if (!data.amount || isNaN(data.amount) || data.amount <= 0) {
       throw new Error(`Expense amount must be a positive number. Received: ${data.amount}`);
@@ -2954,13 +3292,15 @@ export class HotelRepository {
       created_at: new Date().toISOString(),
     };
     this.expenses.unshift(newExpense);
+    savePersistedData('expenses.json', this.expenses);
     await syncExpenseToSupabase(newExpense);
     this.broadcastEvent('expense_created', newExpense, actor);
 
-    // Auto-record cash out transaction in cashbook if paid in cash
-    if (newExpense.payment_method === 'cash') {
+    // Auto-record cash out transaction in cashbook if paid in cash (unless skipped or back-dated)
+    if (newExpense.payment_method === 'cash' && options?.syncCashTransaction !== false) {
       try {
-        await this.recordCashTransactionAndSync(
+        await this.ensureCashbookLoaded();
+        const cashTx = await this.recordCashTransactionAndSync(
           {
             type: 'cash_out',
             category: 'expense_payout',
@@ -2969,15 +3309,37 @@ export class HotelRepository {
             receipt_ref: newExpense.receipt_ref,
             performed_by: newExpense.recorded_by,
             idempotency_key: `exp-${newExpense.id}`,
+            linked_expense_id: newExpense.id,
+            expense_category: newExpense.category,
           },
           actor
         );
+        newExpense.linked_cash_tx_id = cashTx.id;
+        newExpense.idempotency_key = newExpense.idempotency_key || `exp-${newExpense.id}`;
+        savePersistedData('expenses.json', this.expenses);
+        await syncExpenseToSupabase(newExpense);
       } catch {
         // non-blocking if shift not open
       }
     }
 
     return newExpense;
+  }
+
+  async linkCashTransactionToExpense(
+    cashTxId: string,
+    expenseId: string,
+    expenseCategory?: ExpenseCategory
+  ): Promise<CashTransaction | undefined> {
+    const tx = this.cashTransactions.find((t) => t.id === cashTxId);
+    if (!tx) return undefined;
+    tx.linked_expense_id = expenseId;
+    if (expenseCategory) {
+      tx.expense_category = expenseCategory;
+    }
+    savePersistedData('cash_transactions.json', this.cashTransactions);
+    await syncCashTransactionToSupabase(tx);
+    return tx;
   }
 
   deleteExpense(id: string, actor?: string): boolean {
@@ -2987,6 +3349,38 @@ export class HotelRepository {
     savePersistedData('expenses.json', this.expenses);
     deleteExpenseFromSupabase(id);
     this.broadcastEvent('expense_deleted', { id: removed.id, title: removed.title }, actor);
+
+    const linkedIndices: number[] = [];
+    this.cashTransactions.forEach((tx, idx) => {
+      if (
+        tx.id === removed.linked_cash_tx_id ||
+        tx.linked_expense_id === removed.id ||
+        tx.idempotency_key === `exp-${removed.id}`
+      ) {
+        const shift = tx.shift_id
+          ? this.cashShifts.find((s) => s.id === tx.shift_id || s.shift_number === tx.shift_id)
+          : undefined;
+        if (!shift || shift.status !== 'closed') {
+          linkedIndices.push(idx);
+        }
+      }
+    });
+
+    if (linkedIndices.length > 0) {
+      for (let i = linkedIndices.length - 1; i >= 0; i--) {
+        const [removedTx] = this.cashTransactions.splice(linkedIndices[i], 1);
+        if (removedTx) {
+          deleteCashTransactionFromSupabase(removedTx.id);
+          this.broadcastEvent(
+            'cash_transaction_deleted',
+            { id: removedTx.id, shift_id: removedTx.shift_id, linked_expense_id: removed.id },
+            actor
+          );
+        }
+      }
+      savePersistedData('cash_transactions.json', this.cashTransactions);
+    }
+
     return true;
   }
 
@@ -3050,17 +3444,67 @@ export class HotelRepository {
     const todayExpenses = this.expenses.filter(
       (e) => getISTDateKey(e.expense_date || e.created_at) === targetDate && e.status !== 'rejected'
     );
-    const totalExpenses = todayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-    const cashExpenses = todayExpenses
+    const expenseById = new Set(this.expenses.map((e) => e.id));
+    const expenseLinkedTxIds = new Set(
+      this.expenses.map((e) => e.linked_cash_tx_id).filter(Boolean) as string[]
+    );
+    const cashTxIds = new Set(this.cashTransactions.map((t) => t.id));
+    const cashTxLinkedExpIds = new Set(
+      this.cashTransactions.map((t) => t.linked_expense_id).filter(Boolean) as string[]
+    );
+    const cashTxIdemKeys = new Set(
+      this.cashTransactions.map((t) => t.idempotency_key).filter(Boolean) as string[]
+    );
+
+    const dateCashOuts = this.cashTransactions.filter(
+      (t) =>
+        t.type === 'cash_out' &&
+        getISTDateKey(t.performed_at || t.created_at || '') === targetDate
+    );
+    const unlinkedOperatingCashbookOut = dateCashOuts
+      .filter((t) => {
+        if (!isExpenseLinkedCashCategory(t.category) && !t.expense_category) return false;
+        const linkedExp =
+          t.linked_expense_id ||
+          (t.idempotency_key?.startsWith('exp-') ? t.idempotency_key.slice(4) : undefined);
+        return !(
+          (linkedExp && expenseById.has(linkedExp)) ||
+          expenseLinkedTxIds.has(t.id)
+        );
+      })
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const unlinkedCashExpenses = todayExpenses
+      .filter((e) => {
+        if (e.payment_method !== 'cash') return false;
+        const linked =
+          (e.linked_cash_tx_id && cashTxIds.has(e.linked_cash_tx_id)) ||
+          cashTxLinkedExpIds.has(e.id) ||
+          cashTxIdemKeys.has(`exp-${e.id}`);
+        return !linked;
+      })
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+
+    const dailyCashbookOut = dateCashOuts.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const baseTotalExpenses = todayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
+    const baseCashExpenses = todayExpenses
       .filter((e) => e.payment_method === 'cash')
       .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+
+    const totalExpenses = baseTotalExpenses + unlinkedOperatingCashbookOut;
+    const cashExpenses = baseCashExpenses + unlinkedOperatingCashbookOut;
 
     // Reconcile drawer balance with active CashShift when open for today
     const cashBalanceInfo = this.getCashBalance();
     const expectedCashInDrawer =
       cashBalanceInfo.activeShift && targetDate === todayIST
         ? cashBalanceInfo.currentBalance
-        : Math.max(0, (cashBalanceInfo.activeShift?.opening_float || 0) + cashCollected - cashExpenses);
+        : Math.max(
+            0,
+            (cashBalanceInfo.activeShift?.opening_float || 0) +
+              cashCollected -
+              (dailyCashbookOut > 0 ? dailyCashbookOut + unlinkedCashExpenses : cashExpenses)
+          );
 
     const isAlreadyClosed = this.dailyClosings.some(
       (c) => c.closing_date === targetDate && c.status === 'closed'
@@ -3337,13 +3781,21 @@ export class HotelRepository {
         params.actor || staffName
       );
 
-      this.recordAuditLog({
+      // PostgreSQL start_manager_shift RPC already writes UNIFIED_SHIFT_START audit_log;
+      // update local memory & SSE only to avoid duplicate rows.
+      const shiftAuditEntry: AuditLogEntry = {
+        id: `log-shift-start-${result.shift.id}`,
+        timestamp: result.shift.opened_at || new Date().toISOString(),
+        userId: params.staffId || 'stf-sys',
+        userName: params.actor || staffName,
+        userRole: params.role || 'Hotel Manager',
         action: 'UNIFIED_SHIFT_START',
         entityType: 'shift',
         entityId: result.shift.id,
         details: `${staffName} started unified shift #${result.shift.shift_number} with opening float ₹${result.shift.opening_float}`,
-        userName: params.actor || staffName,
-      });
+      };
+      this.auditLogs.unshift(shiftAuditEntry);
+      this.broadcastEvent('audit_log_created', shiftAuditEntry, shiftAuditEntry.userName);
     }
 
     return result;
@@ -3418,13 +3870,21 @@ export class HotelRepository {
         params.actor
       );
 
-      this.recordAuditLog({
+      // PostgreSQL end_manager_shift RPC already writes UNIFIED_SHIFT_END audit_log;
+      // update local memory & SSE only to avoid duplicate rows.
+      const endAuditEntry: AuditLogEntry = {
+        id: `log-shift-end-${result.shift.id}`,
+        timestamp: result.shift.closed_at || new Date().toISOString(),
+        userId: 'stf-sys',
+        userName: params.actor || result.shift.closed_by_name || 'Duty Manager',
+        userRole: 'Hotel Manager',
         action: 'UNIFIED_SHIFT_END',
         entityType: 'shift',
         entityId: result.shift.id,
         details: `Unified shift #${result.shift.shift_number} closed with counted cash ₹${params.closingCashCounted} (Discrepancy: ₹${result.financials.discrepancy})`,
-        userName: params.actor || result.shift.closed_by_name || 'Duty Manager',
-      });
+      };
+      this.auditLogs.unshift(endAuditEntry);
+      this.broadcastEvent('audit_log_created', endAuditEntry, endAuditEntry.userName);
     }
 
     return result;
@@ -3569,7 +4029,11 @@ export class HotelRepository {
     const removed = this.cashTransactions.splice(idx, 1)[0];
     savePersistedData('cash_transactions.json', this.cashTransactions);
     await deleteCashTransactionFromSupabase(removed.id);
-    this.broadcastEvent('cash_transaction_deleted', { id: removed.id }, actor);
+    this.broadcastEvent(
+      'cash_transaction_deleted',
+      { id: removed.id, shift_id: removed.shift_id, linked_expense_id: removed.linked_expense_id },
+      actor
+    );
     return true;
   }
 
@@ -3713,6 +4177,16 @@ export class HotelRepository {
   // MAINTENANCE WORK ORDERS & OUT-OF-ORDER (OOO) BLOCKS
   // ==============================================================================
 
+  hasBlockingMaintenance(roomNumber?: string | null): boolean {
+    if (!roomNumber) return false;
+    return this.maintenanceTickets.some(
+      (t) =>
+        t.room_number === roomNumber &&
+        t.room_blocked === true &&
+        t.status !== 'resolved'
+    );
+  }
+
   getMaintenanceTickets(): MaintenanceTicket[] {
     return [...this.maintenanceTickets].sort(
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -3739,7 +4213,7 @@ export class HotelRepository {
 
     if (newTicket.room_blocked) {
       const room = this.rooms.find((r) => r.room_number === newTicket.room_number);
-      if (room) {
+      if (room && room.operational_status !== 'occupied') {
         room.operational_status = 'maintenance';
         syncRoomStatusToSupabase({ roomNumber: room.room_number, operationalStatus: room.operational_status, housekeepingStatus: room.housekeeping_status, notes: room.notes });
         this.broadcastEvent(
@@ -4068,13 +4542,56 @@ export class HotelRepository {
       addBal('1010', floatAmt);
       addBal('3010', floatAmt);
     }
-    if (activeShift) {
-      for (const tx of this.cashTransactions) {
-        if (tx.shift_id !== activeShift.id && tx.shift_id !== activeShift.shift_number) continue;
-        if (tx.category === 'guest_payment' || tx.category === 'expense_payout' || tx.category === 'guest_refund') {
-          continue;
-        }
-        const delta = tx.type === 'cash_in' ? Number(tx.amount || 0) : -Number(tx.amount || 0);
+    const pairedExpenseIds = new Set(
+      this.expenses.filter((e) => e.status !== 'rejected').map((e) => e.id)
+    );
+    const rejectedExpenseIds = new Set(
+      this.expenses.filter((e) => e.status === 'rejected').map((e) => e.id)
+    );
+    const pairedCashTxIds = new Set(
+      this.expenses
+        .filter((e) => e.status !== 'rejected' && e.linked_cash_tx_id)
+        .map((e) => e.linked_cash_tx_id as string)
+    );
+    const rejectedCashTxIds = new Set(
+      this.expenses
+        .filter((e) => e.status === 'rejected' && e.linked_cash_tx_id)
+        .map((e) => e.linked_cash_tx_id as string)
+    );
+
+    for (const tx of this.cashTransactions) {
+      if (tx.category === 'guest_payment' || tx.category === 'guest_refund') {
+        continue;
+      }
+
+      const txExpId =
+        tx.linked_expense_id ||
+        (tx.idempotency_key?.startsWith('exp-') ? tx.idempotency_key.slice(4) : undefined);
+
+      if (
+        (txExpId && (pairedExpenseIds.has(txExpId) || rejectedExpenseIds.has(txExpId))) ||
+        pairedCashTxIds.has(tx.id) ||
+        rejectedCashTxIds.has(tx.id)
+      ) {
+        continue;
+      }
+
+      if (tx.category === 'front_desk_advance' && tx.idempotency_key?.startsWith('pay-')) {
+        continue;
+      }
+
+      const amt = Number(tx.amount || 0);
+      if (amt <= 0) continue;
+
+      if (
+        tx.type === 'cash_out' &&
+        (isExpenseLinkedCashCategory(tx.category) || Boolean(tx.expense_category))
+      ) {
+        const expCat = tx.expense_category || inferExpenseCategory(undefined, tx.reason);
+        addBal(mapExpenseCategoryToGLCode(expCat), amt);
+        addBal('1010', -amt);
+      } else {
+        const delta = tx.type === 'cash_in' ? amt : -amt;
         addBal('1010', delta);
         addBal('3010', delta);
       }
@@ -5455,6 +5972,14 @@ export class HotelRepository {
     if (booking) {
       booking.additional_charges_amount = (booking.additional_charges_amount || 0) + total_amount;
       booking.total_amount = (booking.total_amount || 0) + total_amount;
+      booking.paid_amount = this.calculateBookingPaidAmount(booking.booking_reference);
+      if (booking.paid_amount >= booking.total_amount && booking.total_amount > 0) {
+        booking.payment_status = 'successful';
+      } else if (booking.paid_amount > 0) {
+        booking.payment_status = 'partial';
+      }
+      savePersistedData('bookings.json', this.bookings);
+      await syncBookingToSupabase(booking);
     }
 
     this.broadcastEvent('folio_charge_added', { charge: newCharge, booking });
@@ -5489,6 +6014,18 @@ export class HotelRepository {
     if (booking) {
       booking.additional_charges_amount = Math.max(0, (booking.additional_charges_amount || 0) - deleted.total_amount);
       booking.total_amount = Math.max(0, (booking.total_amount || 0) - deleted.total_amount);
+      booking.paid_amount = this.calculateBookingPaidAmount(booking.booking_reference);
+      if (booking.paid_amount >= booking.total_amount && booking.total_amount > 0) {
+        booking.payment_status = 'successful';
+      } else if (booking.paid_amount > 0) {
+        booking.payment_status = 'partial';
+      } else if (booking.ota_payment_responsibility === 'pay_at_hotel' || booking.payment_method === 'pay_at_hotel') {
+        booking.payment_status = 'pay_at_hotel';
+      } else {
+        booking.payment_status = 'pending';
+      }
+      savePersistedData('bookings.json', this.bookings);
+      await syncBookingToSupabase(booking);
     }
 
     this.broadcastEvent('folio_charge_deleted', { id, booking });
@@ -6865,6 +7402,23 @@ export class HotelRepository {
       }
     } catch (err) {
       console.warn('[ENSURE SETTINGS LOAD WARN]', err);
+    }
+  }
+
+  async ensurePaymentOrdersLoaded(): Promise<void> {
+    try {
+      const pgOrders = await loadPaymentOrdersFromSupabase();
+      if (pgOrders && Array.isArray(pgOrders)) {
+        const merged = new Map<string, PaymentOrder>();
+        for (const o of this.paymentOrders) merged.set(o.razorpay_order_id, o);
+        for (const o of pgOrders) {
+          if (!merged.has(o.razorpay_order_id)) merged.set(o.razorpay_order_id, o);
+        }
+        this.paymentOrders = Array.from(merged.values());
+        savePersistedData('payment_orders.json', this.paymentOrders);
+      }
+    } catch (err) {
+      console.warn('[ENSURE PAYMENT ORDERS LOAD WARN]', err);
     }
   }
 

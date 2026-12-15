@@ -311,14 +311,16 @@ export const ROUTE_ACCESS_RULES: { path: string; exact?: boolean; minRole: RoleE
   { path: '/admin/front-desk', minRole: 'STAFF' },
   { path: '/admin/walk-in', minRole: 'STAFF' },
   { path: '/admin/bookings', minRole: 'STAFF' },
+  { path: '/admin/reservations', minRole: 'STAFF' },
   { path: '/admin/guests', minRole: 'STAFF' },
-  { path: '/admin/rooms/board', minRole: 'STAFF' },
-  { path: '/admin/rooms/inventory', minRole: 'STAFF' },
+  { path: '/admin/rooms', minRole: 'STAFF' },
   { path: '/admin/housekeeping', minRole: 'STAFF' },
   { path: '/admin/maintenance', minRole: 'STAFF' },
   { path: '/admin/rfid', minRole: 'STAFF' },
   { path: '/admin/reviews', minRole: 'STAFF' },
   { path: '/admin/dashboard', minRole: 'STAFF' },
+  { path: '/admin/403', minRole: 'STAFF' },
+  { path: '/admin/login', minRole: 'STAFF' },
 ];
 
 /**
@@ -358,6 +360,6 @@ export function canAccessRoute(role: string | RoleEnum | StaffRole, pathname: st
     return pathname === rule.path || pathname.startsWith(rule.path + '/');
   });
 
-  if (!matchedRule) return true; // Default allow for unspecified sub-pages
+  if (!matchedRule) return false; // Fail closed for unmapped admin sub-pages
   return isRoleAtLeast(normRole, matchedRule.minRole);
 }

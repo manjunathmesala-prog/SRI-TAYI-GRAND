@@ -26,13 +26,17 @@ const securityHeaders = [
     key: "Content-Security-Policy",
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com https://cdn.razorpay.com",
+      `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''} https://checkout.razorpay.com https://*.razorpay.com https://cdn.razorpay.com`,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.razorpay.com",
       "font-src 'self' https://fonts.gstatic.com data: https://*.razorpay.com",
       "img-src 'self' data: https: blob: https://*.razorpay.com",
       "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com",
       "child-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com blob:",
-      "connect-src 'self' https://rfid.sritayigrand.com https://*.sritayigrand.com https://sritayigrand.com https://api.razorpay.com https://*.razorpay.com https://lumberjack.razorpay.com https://lumberjack-cx.razorpay.com https://razorpay.com https://*.supabase.co wss://*.supabase.co https://*.trycloudflare.com https://trycloudflare.com http://127.0.0.1:* http://localhost:*",
+      "connect-src 'self' https://sritayigrand.com https://*.sritayigrand.com https://api.razorpay.com https://*.razorpay.com https://lumberjack.razorpay.com https://lumberjack-cx.razorpay.com https://razorpay.com https://*.supabase.co wss://*.supabase.co",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self' https://api.razorpay.com https://*.razorpay.com",
+      "frame-ancestors 'self'",
     ].join("; "),
   },
 ];
@@ -40,17 +44,6 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: process.env.STANDALONE === 'true' ? 'standalone' : undefined,
   serverExternalPackages: ['pg'],
-  env: {
-    DATABASE_URL: process.env.DATABASE_URL || 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
-    SUPABASE_DATABASE_URL: process.env.SUPABASE_DATABASE_URL || 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
-    SUPABASE_DB_NAME: process.env.SUPABASE_DB_NAME || 'postgres',
-    SUPABASE_DB_HOST: process.env.SUPABASE_DB_HOST || 'aws-0-ap-northeast-1.pooler.supabase.com',
-    SUPABASE_DB_PORT: process.env.SUPABASE_DB_PORT || '6543',
-    SUPABASE_DB_USER: process.env.SUPABASE_DB_USER || 'postgres.wercvaimozbbkbwmuoct',
-    SUPABASE_DB_PASSWORD: process.env.SUPABASE_DB_PASSWORD || 'Vaynex@2026',
-    ADMIN_DEFAULT_EMAIL: process.env.ADMIN_DEFAULT_EMAIL || 'admin@sritayigrand.com',
-    ADMIN_DEFAULT_PASSWORD: process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
-  },
   reactStrictMode: true,
   poweredByHeader: false,
   compress: true,
@@ -79,7 +72,8 @@ const nextConfig: NextConfig = {
     ];
   },
   async headers() {
-    return [
+    const isDev = process.env.NODE_ENV === 'development';
+    const headersList = [
       {
         source: "/:path*",
         headers: securityHeaders,
@@ -89,7 +83,7 @@ const nextConfig: NextConfig = {
         headers: [
           {
             key: "Cache-Control",
-            value: "public, max-age=31536000, immutable",
+            value: isDev ? "no-store, must-revalidate" : "public, max-age=31536000, immutable",
           },
         ],
       },
@@ -98,11 +92,23 @@ const nextConfig: NextConfig = {
         headers: [
           {
             key: "Cache-Control",
-            value: "public, max-age=31536000, immutable",
+            value: isDev ? "no-store, must-revalidate" : "public, max-age=31536000, immutable",
           },
         ],
       },
     ];
+    if (isDev) {
+      headersList.push({
+        source: "/admin/:path*",
+        headers: [
+          {
+            key: "Clear-Site-Data",
+            value: '"cache"',
+          },
+        ],
+      });
+    }
+    return headersList;
   },
   webpack: (config, { isServer }) => {
     if (!isServer) {

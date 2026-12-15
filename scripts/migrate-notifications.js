@@ -3,8 +3,7 @@ const { Client } = require('pg');
 async function migrate() {
   const connectionString =
     process.env.DATABASE_URL ||
-    process.env.SUPABASE_DATABASE_URL ||
-    'postgresql://postgres.goxgiohyshxzqzesernz:Vaynex%402026@aws-1-ap-northeast-2.pooler.supabase.com:5432/postgres';
+    process.env.SUPABASE_DATABASE_URL || '';
 
   const client = new Client({
     connectionString,

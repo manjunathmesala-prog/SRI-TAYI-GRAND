@@ -54,7 +54,7 @@ function getDbPool() {
 }
 
 function getStaffHeaders(role = 'Super Admin') {
-  const secret = process.env.ADMIN_JWT_SECRET || 'sri_tayi_grand_secure_default_hmac_jwt_secret_kadiri_2026_enterprise';
+  const secret = process.env.ADMIN_JWT_SECRET || '';
   const payload = {
     userId: role === 'Super Admin' ? 'stf-super-admin' : 'stf-custom',
     name: role === 'Super Admin' ? 'Super Admin Hari' : `${role} User`,

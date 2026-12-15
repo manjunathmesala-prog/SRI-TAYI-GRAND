@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
+import { getBookingFromSupabase } from '@/lib/db/supabase-sync';
 import { verifyWebhookSignature, paiseToInr } from '@/lib/razorpay';
-import { sendNotification } from '@/lib/notifications';
+import {
+  commitVerifiedGatewayPayment,
+  validateVerifiedPaymentAmount,
+} from '@/lib/services/razorpay-verification-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,41 +53,49 @@ export async function POST(request: Request) {
         const orderEntity = eventPayload.payload?.order?.entity;
         if (orderEntity && orderEntity.id) {
           const rzpOrderId = orderEntity.id;
-          const receipt = orderEntity.receipt;
-          
-          // Transition order status to PAID
-          repo.updatePaymentOrderStatus(rzpOrderId, 'PAID');
+          const existingOrder = await repo.getPaymentOrderByRazorpayIdOrLoad(rzpOrderId);
+          const receipt = existingOrder?.booking_reference || orderEntity.receipt;
+          const paidPaise = Number(orderEntity.amount_paid ?? orderEntity.amount ?? 0);
 
-          // Backup fulfillment if browser was closed prematurely
           if (receipt) {
-            const booking = repo.getBookingByReference(receipt);
-            if (booking && booking.payment_status !== 'successful') {
-              booking.status = 'confirmed';
-              booking.payment_status = 'successful';
-              booking.payment_method = 'online';
-
-              await repo.recordPayment({
-                booking_reference: booking.booking_reference,
-                guest_name: booking.guest_name,
-                amount: booking.total_amount,
-                currency: 'INR',
-                payment_method: 'online',
-                gateway_order_id: rzpOrderId,
-                status: 'successful',
-                paid_at: new Date().toISOString(),
-              });
-
-              await sendNotification({
-                recipient: booking.guest_email,
-                type: 'email',
-                template: 'payment_successful_booking_confirmed',
-                data: {
-                  reference: booking.booking_reference,
-                  amount: booking.total_amount,
-                  notes: 'Confirmed via asynchronous Razorpay webhook (order.paid)',
-                },
-              }).catch((e) => console.warn('Non-blocking notification error:', e));
+            await repo.ensureBookingsLoaded();
+            let booking = repo.getBookingByReference(receipt);
+            if (!booking) {
+              booking = (await getBookingFromSupabase(undefined, receipt)) || undefined;
+              if (booking) repo.upsertBookingCache(booking);
             }
+            if (booking && booking.payment_status !== 'successful') {
+              const amountCheck = validateVerifiedPaymentAmount({
+                booking,
+                orderRecord: existingOrder,
+                capturedPaise: paidPaise,
+              });
+              if (!amountCheck.valid) {
+                repo.recordAuditLog({
+                  action: 'WEBHOOK_UNDERPAYMENT_FLAGGED',
+                  entityType: 'payment',
+                  entityId: rzpOrderId,
+                  details: `Blocked order.paid confirmation for ${receipt}: paid ${paidPaise} paise < required ${amountCheck.requiredPaise} paise.`,
+                  userId: 'webhook',
+                  userName: 'Razorpay Webhook',
+                  userRole: 'System',
+                });
+                break;
+              }
+
+              await commitVerifiedGatewayPayment({
+                booking,
+                bookingReference: receipt,
+                orderRecord: existingOrder,
+                razorpayOrderId: rzpOrderId,
+                capturedPaise: paidPaise,
+                method: 'online',
+                actor: 'Razorpay Webhook',
+                notificationNotes: 'Confirmed via asynchronous Razorpay webhook (order.paid)',
+              });
+            }
+          } else {
+            repo.updatePaymentOrderStatus(rzpOrderId, 'PAID');
           }
         }
         break;
@@ -102,14 +114,23 @@ export async function POST(request: Request) {
           const bank = paymentEntity.bank || undefined;
           const wallet = paymentEntity.wallet || undefined;
           const vpa = paymentEntity.vpa || undefined;
-          const bookingRef = paymentEntity.notes?.booking_reference || '';
-
-          // Transition order status to PAID
-          if (rzpOrderId) {
-            repo.updatePaymentOrderStatus(rzpOrderId, 'PAID');
+          const existingOrder = rzpOrderId ? await repo.getPaymentOrderByRazorpayIdOrLoad(rzpOrderId) : undefined;
+          const notesRef = typeof paymentEntity.notes?.booking_reference === 'string'
+            ? paymentEntity.notes.booking_reference
+            : '';
+          if (existingOrder && notesRef && existingOrder.booking_reference !== notesRef) {
+            repo.recordAuditLog({
+              action: 'WEBHOOK_BOOKING_MISMATCH_BLOCKED',
+              entityType: 'payment',
+              entityId: rzpPaymentId,
+              details: `Ignored mismatched webhook notes.booking_reference=${notesRef} for order ${rzpOrderId} bound to ${existingOrder.booking_reference}.`,
+              userId: 'webhook',
+              userName: 'Razorpay Webhook',
+              userRole: 'System',
+            });
           }
+          const bookingRef = existingOrder?.booking_reference || notesRef || '';
 
-          // Record or idempotently update transaction ledger
           repo.recordPaymentTransaction({
             booking_reference: bookingRef || rzpOrderId,
             razorpay_order_id: rzpOrderId,
@@ -127,23 +148,48 @@ export async function POST(request: Request) {
             raw_webhook_payload: rawBody,
           });
 
-          // If booking exists, ensure it is confirmed
           if (bookingRef) {
-            const booking = repo.getBookingByReference(bookingRef);
+            await repo.ensureBookingsLoaded();
+            let booking = repo.getBookingByReference(bookingRef);
+            if (!booking) {
+              booking = (await getBookingFromSupabase(undefined, bookingRef)) || undefined;
+              if (booking) repo.upsertBookingCache(booking);
+            }
             if (booking && booking.payment_status !== 'successful') {
-              booking.status = 'confirmed';
-              booking.payment_status = 'successful';
+              const amountCheck = validateVerifiedPaymentAmount({
+                booking,
+                orderRecord: existingOrder,
+                capturedPaise: amountPaise,
+              });
+              if (!amountCheck.valid) {
+                repo.recordAuditLog({
+                  action: 'WEBHOOK_UNDERPAYMENT_FLAGGED',
+                  entityType: 'payment',
+                  entityId: rzpPaymentId,
+                  details: `Captured amount ${amountPaise} paise < required ${amountCheck.requiredPaise} paise for booking ${booking.booking_reference}. Booking status unchanged.`,
+                  userId: 'webhook',
+                  userName: 'Razorpay Webhook',
+                  userRole: 'System',
+                });
+                break;
+              }
 
-              await repo.recordPayment({
-                booking_reference: booking.booking_reference,
-                guest_name: booking.guest_name,
-                amount: amountRupees,
-                currency: 'INR',
-                payment_method: 'online',
-                gateway_order_id: rzpOrderId,
-                gateway_payment_id: rzpPaymentId,
-                status: 'successful',
-                paid_at: new Date().toISOString(),
+              await commitVerifiedGatewayPayment({
+                booking,
+                bookingReference: bookingRef,
+                orderRecord: existingOrder,
+                razorpayOrderId: rzpOrderId,
+                razorpayPaymentId: rzpPaymentId,
+                capturedPaise: amountPaise,
+                method,
+                bank,
+                wallet,
+                vpa,
+                feePaise,
+                taxPaise,
+                rawWebhookPayload: rawBody,
+                actor: 'Razorpay Webhook',
+                notificationNotes: 'Confirmed via asynchronous Razorpay webhook (payment.captured)',
               });
             }
           }

@@ -51,7 +51,7 @@ function loadEnv() {
 
 const env = loadEnv();
 const dbPool = new Pool({
-  connectionString: env.DATABASE_URL || 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
+  connectionString: env.DATABASE_URL || '',
   ssl: { rejectUnauthorized: false },
   connectionTimeoutMillis: 10000,
   idleTimeoutMillis: 10000,
@@ -189,7 +189,7 @@ async function runSagarOperationsAudit() {
       await sagarPresetBtn.click();
     } else {
       await page.fill('input[type="email"], #staff-email-input', 'sagar@sritayigrand.com');
-      await page.fill('input[type="password"], #staff-password-input', 'GrandHotel@Kadiri2026!');
+      await page.fill('input[type="password"], #staff-password-input', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
     }
     await settle(page, 500);
 
@@ -198,7 +198,7 @@ async function runSagarOperationsAudit() {
       logStep('Authentication', 'Sagar preset chip loaded credentials correctly', 'PASSED', { email: emailVal });
     } else {
       await page.fill('input[type="email"], #staff-email-input', 'sagar@sritayigrand.com');
-      await page.fill('input[type="password"], #staff-password-input', 'GrandHotel@Kadiri2026!');
+      await page.fill('input[type="password"], #staff-password-input', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
       logStep('Authentication', 'Manually injected Sagar manager credentials', 'PASSED');
     }
 

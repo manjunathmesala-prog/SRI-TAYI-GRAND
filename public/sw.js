@@ -1,5 +1,5 @@
 /* Sri Tayi Grand - Production Service Worker */
-const CACHE_VERSION = 'sri-tayi-grand-v1';
+const CACHE_VERSION = 'sri-tayi-grand-v2';
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const DYNAMIC_CACHE = `dynamic-${CACHE_VERSION}`;
 
@@ -57,6 +57,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
+
+  // 0. Never intercept or cache local dev bundles (prevents Next.js dev HMR/chunk hydration mismatches)
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
+    return;
+  }
 
   // 1. Skip non-GET requests
   if (request.method !== 'GET') {

@@ -24,7 +24,38 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await Promise.all([repo.ensureBookingsLoaded(), repo.ensurePaymentsLoaded()]);
     const booking = repo.getBookingByReference(bookingReference);
+    if (booking) {
+      const remainingDue = Math.max(
+        0,
+        Math.round((Number(booking.total_amount || 0) - Number(booking.paid_amount || 0)) * 100) / 100
+      );
+      if (remainingDue <= 0 && Number(booking.total_amount || 0) > 0) {
+        return NextResponse.json(
+          { success: false, error: `Booking ${bookingReference} is already fully settled.` },
+          { status: 409 }
+        );
+      }
+      if (remainingDue > 0 && amount - 0.01 > remainingDue) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Payment link amount (₹${amount.toLocaleString('en-IN')}) exceeds remaining balance due (₹${remainingDue.toLocaleString('en-IN')}).`,
+          },
+          { status: 400 }
+        );
+      }
+    }
+    const remainingForNotes = booking
+      ? Math.max(0, Number(booking.total_amount || 0) - Number(booking.paid_amount || 0))
+      : amount;
+    const linkPurpose =
+      booking && Number(booking.paid_amount || 0) > 0 && Math.abs(amount - remainingForNotes) <= 0.01
+        ? 'balance'
+        : booking && amount < remainingForNotes
+        ? 'advance'
+        : 'full';
     let realLinkUrl = '';
     let rzpLinkId = '';
 
@@ -47,6 +78,7 @@ export async function POST(req: NextRequest) {
         reminder_enable: true,
         notes: {
           booking_reference: bookingReference,
+          payment_purpose: linkPurpose,
           hotel: 'SRI TAYI GRAND',
         },
       });
@@ -67,7 +99,10 @@ export async function POST(req: NextRequest) {
       rzpLinkId || undefined
     );
 
-    return NextResponse.json(result);
+    return NextResponse.json({
+      ...result,
+      paymentLinkUrl: result.link_url,
+    });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
   }

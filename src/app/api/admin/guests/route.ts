@@ -19,7 +19,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
     }
 
-    await repo.ensureGuestsLoaded();
+    await Promise.all([
+      repo.ensureGuestsLoaded(),
+      repo.ensureBookingsLoaded(),
+    ]);
     const guests = repo.getGuests();
     const isCsvExport = req.nextUrl.searchParams.get('export') === 'csv';
 
@@ -82,7 +85,28 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'update_profile' || updates) {
-      const guest = await repo.updateGuestProfile(id, updates || body);
+      const sourceObj = (updates && typeof updates === 'object' ? updates : body) as Record<string, any>;
+      const allowedFields = [
+        'full_name',
+        'phone',
+        'email',
+        'city',
+        'state',
+        'nationality',
+        'address',
+        'id_proof_type',
+        'id_proof_number',
+        'vip_tier',
+        'preferences',
+        'notes',
+      ];
+      const sanitizedUpdates: Record<string, any> = {};
+      for (const field of allowedFields) {
+        if (sourceObj[field] !== undefined) {
+          sanitizedUpdates[field] = sourceObj[field];
+        }
+      }
+      const guest = await repo.updateGuestProfile(id, sanitizedUpdates);
       if (!guest) {
         return NextResponse.json({ success: false, error: 'Guest not found' }, { status: 404 });
       }

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 interface LuxuryDateRangePickerProps {
   checkInDate: string; // YYYY-MM-DD
@@ -45,8 +46,7 @@ function formatDisplayDate(dateStr: string): { day: string; monthShort: string; 
 }
 
 function getTodayYMD(): string {
-  const now = new Date();
-  return formatYMD(now);
+  return getISTTodayKey();
 }
 
 export default function LuxuryDateRangePicker({
@@ -159,10 +159,12 @@ export default function LuxuryDateRangePicker({
   };
 
   const applyPreset = (nights: number) => {
-    const today = parseYMD(effectiveMinDate);
-    const end = new Date(today);
+    const baseStr =
+      checkInDate && checkInDate >= effectiveMinDate ? checkInDate : effectiveMinDate;
+    const baseDate = parseYMD(baseStr);
+    const end = new Date(baseDate);
     end.setDate(end.getDate() + nights);
-    onChange(formatYMD(today), formatYMD(end));
+    onChange(formatYMD(baseDate), formatYMD(end));
     setIsOpen(false);
   };
 

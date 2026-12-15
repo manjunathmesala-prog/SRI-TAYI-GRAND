@@ -83,9 +83,14 @@ export async function POST(request: NextRequest) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3000); // Quick 3s check
 
+      const bridgeSecret = (process.env.RFID_BRIDGE_SECRET || '').trim();
       const bridgeRes = await fetch(`${bridgeHost}/api/issue-card`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Staff-User': staff },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Staff-User': staff,
+          ...(bridgeSecret ? { 'X-Bridge-Auth': bridgeSecret } : {}),
+        },
         body: JSON.stringify({
           roomNumber: room,
           guestName: result.booking.guest_name,

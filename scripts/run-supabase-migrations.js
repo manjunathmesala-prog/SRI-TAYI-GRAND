@@ -8,7 +8,7 @@ async function main() {
     port: Number(process.env.PGPORT) || 5432,
     database: process.env.PGDATABASE || 'postgres',
     user: process.env.PGUSER || 'postgres.wercvaimozbbkbwmuoct',
-    password: process.env.PGPASSWORD || 'Vaynex@2026',
+    password: process.env.PGPASSWORD || '',
     ssl: { rejectUnauthorized: false },
   });
 

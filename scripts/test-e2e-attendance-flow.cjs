@@ -5,8 +5,7 @@ const path = require('path');
 const connectionString =
   process.env.POSTGRES_URL_NON_POOLING ||
   process.env.POSTGRES_URL ||
-  process.env.DATABASE_URL ||
-  'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
+  process.env.DATABASE_URL || '';
 
 async function runTest() {
   console.log('=== SRI TAYI GRAND: STRICT STAFF & MANAGER DUTY HANDOVER E2E TEST ===\n');

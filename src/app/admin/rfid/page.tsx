@@ -53,7 +53,7 @@ export default function RFIDAdminPage() {
   const [loadingData, setLoadingData] = useState(true);
 
   // Live Hardware Bridge State
-  const [bridgeStatus, setBridgeStatus] = useState<BridgeHealthStatus>({ isOnline: true });
+  const [bridgeStatus, setBridgeStatus] = useState<BridgeHealthStatus>({ isOnline: false });
   const [hardwareBusy, setHardwareBusy] = useState(false);
   const [isRecheckingHardware, setIsRecheckingHardware] = useState(false);
 
@@ -898,7 +898,7 @@ export default function RFIDAdminPage() {
   const onlineDevicesCount = devices.filter((d) => d.status === 'online').length;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Welcome & Actions Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]/80">
         <div>
@@ -1131,14 +1131,14 @@ export default function RFIDAdminPage() {
                   <Crown className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-serif text-lg font-bold text-[#241912]">Super Admin Cards</h3>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 uppercase tracking-wide">
                       Lifetime Activation · Universal Clearance
                     </span>
                   </div>
                   <p className="text-xs text-[#786B61] mt-0.5">
-                    Universal emergency master cards that unlock all 18 guest rooms, suites, and facilities permanently.
+                    Universal emergency master cards that unlock all {rooms.length || 25} guest rooms, suites, and facilities permanently.
                   </p>
                 </div>
               </div>
@@ -1259,7 +1259,7 @@ export default function RFIDAdminPage() {
                   <Sparkles className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-serif text-lg font-bold text-[#241912]">Housekeeping Cleaning Cards</h3>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 text-cyan-800 uppercase tracking-wide">
                       Dual-Tap In &amp; Out · Turnover Sanitization
@@ -1397,9 +1397,9 @@ export default function RFIDAdminPage() {
 
           {/* Section 3: Interactive Live Door Tap Tester */}
           <div className="bg-[#FAF7F2] rounded-2xl border border-[#D8AD56]/40 p-6 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[#382216] text-[#D8AD56] flex items-center justify-center">
+                <div className="w-8 h-8 rounded-lg bg-[#382216] text-[#D8AD56] flex items-center justify-center shrink-0">
                   <KeyRound className="w-4 h-4" />
                 </div>
                 <div>
@@ -1411,8 +1411,12 @@ export default function RFIDAdminPage() {
                   </p>
                 </div>
               </div>
-              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                Live Mesh Connected
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                bridgeStatus.isOnline
+                  ? 'text-emerald-700 bg-emerald-100'
+                  : 'text-amber-800 bg-amber-100'
+              }`}>
+                {bridgeStatus.isOnline ? 'Hardware Bridge Online' : 'USB Bridge Offline'}
               </span>
             </div>
 
@@ -1717,7 +1721,7 @@ export default function RFIDAdminPage() {
                 </div>
                 <div className="flex justify-between py-1 border-b border-[#EFE3D6]">
                   <span>Hotel System Pwd:</span>
-                  <span className="font-mono text-[#D8AD56] font-bold">TAYIGR</span>
+                  <span className="font-mono text-[#D8AD56] font-bold">Configured Locally (Bridge)</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-[#EFE3D6]">
                   <span>Total Hotel Locks:</span>
@@ -2491,8 +2495,8 @@ export default function RFIDAdminPage() {
       {/* MODAL 1: ISSUE SUPER ADMIN CARD                                           */}
       {/* ========================================================================= */}
       {showSuperAdminModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-amber-300 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-amber-300 p-5 sm:p-7 max-w-md w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <Crown className="w-5 h-5 text-amber-600" />
@@ -2515,7 +2519,7 @@ export default function RFIDAdminPage() {
                 <span>Permanent Master Clearance Protocol</span>
               </div>
               <p className="text-[11px] text-amber-800/90 leading-relaxed">
-                This card possesses perpetual lifetime activation (no expiration date). It bypasses all room restrictions and can unlock any of the 18 guest rooms, suites, and service areas at any time.
+                This card possesses perpetual lifetime activation (no expiration date). It bypasses all room restrictions and can unlock any of the {rooms.length || 25} guest rooms, suites, and service areas at any time.
               </p>
             </div>
 
@@ -2579,8 +2583,8 @@ export default function RFIDAdminPage() {
       {/* MODAL 2: ISSUE CLEANER CARD                                               */}
       {/* ========================================================================= */}
       {showCleanerModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-cyan-300 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-cyan-300 p-5 sm:p-7 max-w-md w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-cyan-600" />
@@ -2669,8 +2673,8 @@ export default function RFIDAdminPage() {
       {/* MODAL 3: ISSUE CUSTOMER CARD                                              */}
       {/* ========================================================================= */}
       {isIssuingCard && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-7 max-w-md w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase font-semibold text-[#D8AD56]">
@@ -2775,8 +2779,8 @@ export default function RFIDAdminPage() {
       {/* MODAL 4: EXTEND CARD VALIDITY / GIVE EXTRA TIME                           */}
       {/* ========================================================================= */}
       {extendingCard && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-7 max-w-md w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <Clock className="w-5 h-5 text-[#D8AD56]" />
@@ -2874,8 +2878,8 @@ export default function RFIDAdminPage() {
       {/* MODAL 5: BRIDGE HOST CONFIG                                               */}
       {/* ========================================================================= */}
       {showHostModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-7 max-w-md w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase font-semibold text-[#D8AD56]">MULTI-DEVICE NETWORKING</span>
@@ -2902,7 +2906,7 @@ export default function RFIDAdminPage() {
                   className="w-full text-xs font-mono font-medium p-2.5 rounded-lg border border-[#EFE3D6] text-[#241912]"
                   placeholder="https://rfid.sritayigrand.com"
                 />
-                <div className="flex items-center gap-2 mt-2">
+                <div className="flex flex-wrap items-center gap-2 mt-2">
                   <button
                     type="button"
                     onClick={() => setCustomHost('https://rfid.sritayigrand.com')}
@@ -2946,8 +2950,8 @@ export default function RFIDAdminPage() {
       {/* MODAL 6: REPLACE LOST / DAMAGED KEYCARD                                   */}
       {/* ========================================================================= */}
       {replacingCard && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-amber-300 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-amber-300 p-5 sm:p-7 max-w-md w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <RefreshCw className="w-5 h-5 text-amber-700" />

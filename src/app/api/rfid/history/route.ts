@@ -1,15 +1,22 @@
 import { NextResponse } from 'next/server';
 import { getGlobalRfidHistory } from '@/lib/rfid/tap-logger';
 import { RfidHistoryCardType, RfidHistoryAccessResult } from '@/types/rfid-history';
+import { verifyStaffRole } from '@/lib/auth';
 
 /**
- * GLOBAL RFID TAP AUDIT LOG API (SUPER ADMIN)
+ * GLOBAL RFID TAP AUDIT LOG API
  * Endpoint: GET /api/rfid/history
- *
- * Query all physical room taps with pagination and granular multi-dimensional filters.
  */
 export async function GET(request: Request) {
   try {
+    const auth = verifyStaffRole(request, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
 
     const roomNumber = searchParams.get('roomNumber') || searchParams.get('room') || undefined;

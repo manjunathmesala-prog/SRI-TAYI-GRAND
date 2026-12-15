@@ -131,7 +131,11 @@ export function GuestFolioModal({
   const totalIncidentalsGross = nonExtensionCharges.reduce((acc, c) => acc + (c.total_amount || 0), 0);
 
   const totalFolioBill = Math.round((roomTotal + totalIncidentalsGross) * 100) / 100;
-  const totalPaidAmount = booking.paid_amount || 0;
+  const rawPaid = booking.paid_amount || 0;
+  const totalPaidAmount =
+    booking.ota_payment_responsibility === 'prepaid_by_ota' && rawPaid < roomTotal
+      ? Math.max(roomTotal, rawPaid)
+      : rawPaid;
   const balanceDue = Math.max(0, Math.round((totalFolioBill - totalPaidAmount) * 100) / 100);
 
   // Line item tax preview for the Add form (5% GST = 2.5% CGST + 2.5% SGST)
@@ -224,6 +228,8 @@ export function GuestFolioModal({
           booking.paid_amount = (booking.paid_amount || 0) + Number(paymentAmount);
           if (booking.paid_amount >= totalFolioBill) {
             booking.payment_status = 'successful';
+          } else if (booking.paid_amount > 0) {
+            booking.payment_status = 'partial';
           }
         }
         setSuccessMsg(`Payment of ₹${paymentAmount.toLocaleString('en-IN')} recorded via ${paymentMethod.toUpperCase()}.`);
@@ -286,16 +292,16 @@ export function GuestFolioModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 max-w-4xl w-full shadow-2xl max-h-[92vh] overflow-y-auto flex flex-col justify-between">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 max-w-4xl w-full shadow-2xl max-h-[90dvh] overflow-y-auto flex flex-col justify-between my-auto">
         {/* Modal Top Header */}
-        <div className="p-5 sm:p-6 border-b border-[#EFE3D6] bg-[#FAF7F2] flex items-center justify-between sticky top-0 z-10">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#382216] text-[#D8AD56] flex items-center justify-center font-bold shadow-md">
+        <div className="p-4 sm:p-6 border-b border-[#EFE3D6] bg-[#FAF7F2] flex flex-col sm:flex-row sm:items-center justify-between gap-3 sticky top-0 z-10">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#382216] text-[#D8AD56] flex items-center justify-center font-bold shadow-md shrink-0">
               <Receipt className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-[#D8AD56]">
                   PMS GUEST FOLIO & RUNNING LEDGER
                 </span>
@@ -309,18 +315,21 @@ export function GuestFolioModal({
               <p className="text-xs text-[#786B61]">
                 {booking.assigned_room_numbers && booking.assigned_room_numbers.length > 1
                   ? `Rooms #${booking.assigned_room_numbers.join(', #')} (${booking.assigned_room_numbers.length} Rooms)`
-                  : `Room #${booking.assigned_room_number || booking.room_number || 'Unassigned'}`}{' '}
+                  : booking.assigned_room_number || booking.room_number
+                  ? `Room #${booking.assigned_room_number || booking.room_number}`
+                  : 'Room To Assign at Check-In'}{' '}
                 &bull; {booking.category_name} ({booking.check_in_date} to {booking.check_out_date})
+                {booking.ota_platform_name ? ` • ${booking.ota_platform_name}` : ''}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {booking.status === 'checked_in' && (
               <button
                 type="button"
                 onClick={() => setShowExtendStayModal(true)}
-                className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#382216] text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
+                className="px-3.5 py-2 min-h-[40px] rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#382216] text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
                 title="Extend Guest Stay"
               >
                 <CalendarPlus className="w-3.5 h-3.5 text-amber-700" />
@@ -330,7 +339,7 @@ export function GuestFolioModal({
             <button
               type="button"
               onClick={() => onOpenPrintInvoice(booking, folioCharges)}
-              className="px-3.5 py-2 rounded-xl bg-[#382216] hover:bg-[#25150F] text-[#D8AD56] text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+              className="px-3.5 py-2 min-h-[40px] rounded-xl bg-[#382216] hover:bg-[#25150F] text-[#D8AD56] text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print Tax Invoice</span>
@@ -338,7 +347,8 @@ export function GuestFolioModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors"
+              aria-label="Close Folio"
+              className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -380,7 +390,19 @@ export function GuestFolioModal({
                 {booking.ota_voucher_id ? ` (Voucher: ${booking.ota_voucher_id})` : ''}
               </div>
               <div className="text-[11px] font-medium">
-                Collect full room + incidental folio amount directly from guest via Cash / Card / UPI.
+                {balanceDue > 0
+                  ? `Collect remaining ₹${balanceDue.toLocaleString('en-IN')} directly from guest via Cash / Card / UPI.`
+                  : 'Stay & incidental charges settled at desk.'}
+              </div>
+            </div>
+          )}
+          {booking.ota_payment_responsibility !== 'prepaid_by_ota' && totalPaidAmount > 0 && balanceDue > 0 && (
+            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold uppercase tracking-wide">
+                PARTIAL ADVANCE PAID (₹{totalPaidAmount.toLocaleString('en-IN')})
+              </div>
+              <div className="text-[11px] font-semibold">
+                Remaining Balance Due: ₹{balanceDue.toLocaleString('en-IN')} (collectible at Check-In / Checkout)
               </div>
             </div>
           )}
@@ -613,7 +635,7 @@ export function GuestFolioModal({
 
                 {/* Live Tax Preview Bar */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-white border border-[#EFE3D6] text-xs">
-                  <div className="flex items-center gap-3 font-mono text-[11px]">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px]">
                     <span>Base: <strong>₹{chargeAmount}</strong></span>
                     <span>+</span>
                     <span>CGST (2.5%): <strong>₹{previewCgst}</strong></span>
@@ -642,7 +664,7 @@ export function GuestFolioModal({
             )}
 
             {/* Ledger Table */}
-            <div className="bg-white rounded-xl border border-[#EFE3D6] overflow-hidden">
+            <div className="bg-white rounded-xl border border-[#EFE3D6] overflow-x-auto touch-scroll">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#FAF7F2] text-[#786B61] uppercase text-[10px] tracking-wider border-b border-[#EFE3D6]">
                   <tr>

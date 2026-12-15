@@ -1,18 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateStaffWithDb, verifySessionToken } from '@/lib/auth';
+import { authenticateStaffWithDb, revokeSessionToken, verifySessionToken, AuthSession } from '@/lib/auth';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
-import { recordStaffLoginInSupabase, syncAuditLogToSupabase } from '@/lib/db/supabase-sync';
+import { recordStaffLoginInSupabase } from '@/lib/db/supabase-sync';
 import { repo } from '@/lib/db/repository';
 
 export const dynamic = 'force-dynamic';
 
+function serializePublicSession(session: AuthSession) {
+  return {
+    userId: session.userId,
+    name: session.name,
+    email: session.email,
+    role: session.role,
+    expiresAt: session.expiresAt,
+  };
+}
+
 export async function POST(req: NextRequest) {
   try {
-    // Brute-force and credential-stuffing prevention: max 30 login attempts per 10 minutes per IP
+    // Brute-force and credential-stuffing prevention: per-IP + per-account sliding limits
     const clientIp = getClientIp(req);
     const isLocal = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === 'localhost';
-    const maxAttempts = isLocal || process.env.NODE_ENV !== 'production' ? 100 : 30;
-    const rateCheck = checkRateLimit(`auth:${clientIp}`, maxAttempts, 10 * 60 * 1000);
+    const maxAttempts = isLocal || process.env.NODE_ENV !== 'production' ? 100 : 20;
+    const rateCheck = checkRateLimit(`auth:ip:${clientIp}`, maxAttempts, 10 * 60 * 1000);
     if (!rateCheck.allowed) {
       return NextResponse.json(
         {
@@ -28,7 +38,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { email, password } = await req.json();
+    const body = await req.json();
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const rememberMe = body?.rememberMe !== false;
+
+    if (email) {
+      const accountLimit = process.env.NODE_ENV !== 'production' ? 100 : 10;
+      const acctRate = checkRateLimit(`auth:email:${email}`, accountLimit, 10 * 60 * 1000);
+      if (!acctRate.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Too many login attempts for this account. Please retry after ${acctRate.retryAfterSeconds} seconds.`,
+          },
+          {
+            status: 429,
+            headers: {
+              'Retry-After': String(acctRate.retryAfterSeconds || 60),
+            },
+          }
+        );
+      }
+    }
+
     const result = await authenticateStaffWithDb(email, password);
 
     if (!result.success || !result.session) {
@@ -38,7 +71,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const loginEntry = repo.recordAuditLog({
+    repo.recordAuditLog({
       action: 'STAFF_LOGIN',
       entityType: 'security',
       entityId: result.session.userId,
@@ -51,13 +84,12 @@ export async function POST(req: NextRequest) {
 
     await Promise.allSettled([
       recordStaffLoginInSupabase(result.session.userId),
-      syncAuditLogToSupabase(loginEntry),
     ]);
 
     const response = NextResponse.json({
       success: true,
       message: `Welcome back, ${result.session.name} (${result.session.role})`,
-      session: result.session,
+      session: serializePublicSession(result.session),
     });
 
     // Enforce strict HTTP-Only, SameSite, and Secure flags in production
@@ -67,7 +99,7 @@ export async function POST(req: NextRequest) {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       path: '/',
-      maxAge: 24 * 60 * 60,
+      ...(rememberMe ? { maxAge: 24 * 60 * 60 } : {}),
       sameSite: 'lax',
     });
 
@@ -87,7 +119,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ success: false, session: null }, { status: 401 });
   }
 
-  return NextResponse.json({ success: true, session });
+  return NextResponse.json({ success: true, session: serializePublicSession(session) });
 }
 
 export async function DELETE(req: NextRequest) {
@@ -97,8 +129,9 @@ export async function DELETE(req: NextRequest) {
   const session = verifySessionToken(token);
 
   if (session) {
+    revokeSessionToken(token);
     const clientIp = getClientIp(req);
-    const logoutEntry = repo.recordAuditLog({
+    repo.recordAuditLog({
       action: 'STAFF_LOGOUT',
       entityType: 'security',
       entityId: session.userId,
@@ -108,7 +141,6 @@ export async function DELETE(req: NextRequest) {
       details: `Staff logout for ${session.email} (${session.role})`,
       ipAddress: clientIp,
     });
-    await Promise.allSettled([syncAuditLogToSupabase(logoutEntry)]);
   }
 
   const response = NextResponse.json({ success: true, message: 'Signed out successfully' });

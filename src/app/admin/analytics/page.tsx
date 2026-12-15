@@ -134,7 +134,7 @@ export default function AnalyticsAdminPage() {
     : 1;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Top Header Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E6D9C5]/60 pb-4">
         <div>
@@ -146,7 +146,7 @@ export default function AnalyticsAdminPage() {
         {/* Actions & Filters */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {/* Timeframe Tabs */}
-          <div className="inline-flex p-1 bg-white rounded-xl border border-[#E6D9C5] shadow-xs">
+          <div className="inline-flex flex-wrap max-w-full p-1 bg-white rounded-xl border border-[#E6D9C5] shadow-xs gap-0.5">
             {rangeLabels.map(({ key, label }) => {
               const isActive = selectedRange === key;
               return (
@@ -362,7 +362,7 @@ export default function AnalyticsAdminPage() {
 
           {/* Bar Chart Visualization */}
           <div className="mt-4 pt-2 pb-2">
-            <div className="grid grid-cols-6 gap-2 sm:gap-4 items-end h-48 border-b border-[#E6D9C5]/60 pb-2">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-4 items-end min-h-[12rem] border-b border-[#E6D9C5]/60 pb-2">
               {analytics?.monthlyTrajectory.map((item) => {
                 const heightPercent =
                   maxMonthlyRevenue > 0 && item.revenue > 0

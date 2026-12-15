@@ -1,6 +1,6 @@
 const { Client } = require('pg');
 
-const connectionString = 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
+const connectionString = (process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || '');
 
 async function runScenarioTests() {
   console.log('--- RUNNING FULL SYSTEM SCENARIO INTEGRITY TESTS ---');

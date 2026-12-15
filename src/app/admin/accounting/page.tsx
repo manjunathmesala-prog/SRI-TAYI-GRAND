@@ -5,6 +5,7 @@ import { GLAccount, JournalEntry, JournalLine, AccountCategory } from '@/types';
 import { useRealtimeSync } from '@/lib/realtime-client';
 import { getAdminHeaders } from '@/lib/auth-storage';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import { getISTTodayKey } from '@/lib/date-ist';
 import {
   Calculator,
   Scale,
@@ -69,7 +70,7 @@ export default function AdminAccountingPage() {
   // New Journal Entry Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [entryDate, setEntryDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [entryDate, setEntryDate] = useState(() => getISTTodayKey());
   const [entryReference, setEntryReference] = useState('');
   const [entryDescription, setEntryDescription] = useState('');
   const [formLines, setFormLines] = useState<
@@ -123,6 +124,10 @@ export default function AdminAccountingPage() {
         event.eventType === 'journal_entry_created' ||
         event.eventType === 'daily_closing' ||
         event.eventType === 'expense_created' ||
+        event.eventType === 'expense_deleted' ||
+        event.eventType === 'cash_transaction_created' ||
+        event.eventType === 'cash_transaction_deleted' ||
+        event.eventType === 'cash_shift_opened' ||
         event.eventType === 'payment_recorded' ||
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'full_sync'
@@ -347,7 +352,7 @@ export default function AdminAccountingPage() {
   };
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-12">
       {/* Feedback Banner */}
       {feedback && (
         <div
@@ -494,72 +499,72 @@ export default function AdminAccountingPage() {
           {/* Top 5 Category Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {/* Assets */}
-            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
+            <div className="min-w-0 bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-semibold text-[#786A5B] tracking-wider uppercase">
                   Assets
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
+                <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
                   <Wallet className="w-3.5 h-3.5" />
                 </div>
               </div>
-              <p className="text-xl sm:text-2xl font-serif font-bold text-[#2A1D13]">
+              <p className="text-lg xl:text-2xl font-serif font-bold text-[#2A1D13] tabular-nums truncate">
                 ₹{accountCategoryTotals.asset.sum.toLocaleString('en-IN')}
               </p>
             </div>
 
             {/* Liabilities */}
-            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
+            <div className="min-w-0 bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-semibold text-[#786A5B] tracking-wider uppercase">
                   Liabilities
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
+                <div className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 shrink-0">
                   <Landmark className="w-3.5 h-3.5" />
                 </div>
               </div>
-              <p className="text-xl sm:text-2xl font-serif font-bold text-[#2A1D13]">
+              <p className="text-lg xl:text-2xl font-serif font-bold text-[#2A1D13] tabular-nums truncate">
                 ₹{accountCategoryTotals.liability.sum.toLocaleString('en-IN')}
               </p>
             </div>
 
-            {/* Equity */}
-            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
+            {/* Equity (Incl. Current Period Retained Earnings) */}
+            <div className="min-w-0 bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-semibold text-[#786A5B] tracking-wider uppercase">
                   Equity
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-700">
+                <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-700 shrink-0">
                   <Shield className="w-3.5 h-3.5" />
                 </div>
               </div>
-              <p className="text-xl sm:text-2xl font-serif font-bold text-[#2A1D13]">
-                ₹{accountCategoryTotals.equity.sum.toLocaleString('en-IN')}
+              <p className="text-lg xl:text-2xl font-serif font-bold text-[#2A1D13] tabular-nums truncate">
+                ₹{((accountCategoryTotals.equity.sum || 0) + (pnl?.netProfit || 0)).toLocaleString('en-IN')}
               </p>
             </div>
 
             {/* Revenue */}
-            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
+            <div className="min-w-0 bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-semibold text-[#786A5B] tracking-wider uppercase">
                   Revenue
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-700">
+                <div className="w-7 h-7 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-700 shrink-0">
                   <TrendingUp className="w-3.5 h-3.5" />
                 </div>
               </div>
-              <p className="text-xl sm:text-2xl font-serif font-bold text-[#2A1D13]">
+              <p className="text-lg xl:text-2xl font-serif font-bold text-[#2A1D13] tabular-nums truncate">
                 ₹{accountCategoryTotals.revenue.sum.toLocaleString('en-IN')}
               </p>
             </div>
 
             {/* Expenses */}
-            <div className="bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
+            <div className="min-w-0 bg-white rounded-2xl p-5 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-semibold text-[#786A5B] tracking-wider uppercase">
                   Expenses
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-700">
+                <div className="w-7 h-7 rounded-lg bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
                   <TrendingDown className="w-3.5 h-3.5" />
                 </div>
               </div>
@@ -813,7 +818,7 @@ export default function AdminAccountingPage() {
                         <BookOpen className="w-3.5 h-3.5 text-[#D8AD56]" />
                         Double-Entry Ledger Lines Breakdown
                       </h4>
-                      <div className="bg-white rounded-xl border border-stone-200 overflow-hidden shadow-xs">
+                      <div className="bg-white rounded-xl border border-stone-200 overflow-x-auto touch-scroll shadow-xs">
                         <table className="w-full text-left text-xs">
                           <thead className="bg-stone-50 border-b border-stone-200 text-stone-600 font-semibold uppercase text-[10px]">
                             <tr>
@@ -1194,8 +1199,8 @@ export default function AdminAccountingPage() {
       {/* MODAL: POST DOUBLE-ENTRY JOURNAL TRANSACTION */}
       {/* ========================================================================= */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-6 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-3xl w-full p-5 sm:p-8 shadow-2xl border border-stone-200 space-y-6 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-stone-100 pb-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-[#241912] text-[#D8AD56] flex items-center justify-center shadow-md">

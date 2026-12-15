@@ -318,16 +318,16 @@ export function ExtendStayModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 max-w-2xl w-full shadow-2xl max-h-[92vh] overflow-y-auto flex flex-col justify-between">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl border border-[#D8AD56]/40 max-w-2xl w-full shadow-2xl max-h-[90dvh] overflow-y-auto flex flex-col justify-between my-auto">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-[#EFE3D6] bg-[#FAF7F2] flex items-center justify-between sticky top-0 z-10">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#382216] text-[#D8AD56] flex items-center justify-center font-bold shadow-md">
+        <div className="p-4 sm:p-5 border-b border-[#EFE3D6] bg-[#FAF7F2] flex items-start sm:items-center justify-between gap-2 sticky top-0 z-10">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#382216] text-[#D8AD56] flex items-center justify-center font-bold shadow-md shrink-0">
               <CalendarPlus className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-[#D8AD56]">
                   {isTelugu ? 'శ్రీ తాయి గ్రాండ్ బస పొడిగింపు' : 'SRI TAYI GRAND &bull; PMS STAY EXTENSION'}
                 </span>
@@ -751,7 +751,7 @@ export function ExtendStayModal({
           </div>
 
           {/* Modal Actions */}
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EFE3D6]">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 pt-3 border-t border-[#EFE3D6]">
             <button
               type="button"
               onClick={onClose}

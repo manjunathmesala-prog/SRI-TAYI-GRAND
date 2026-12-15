@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'crypto';
 import { NightAuditService, getISTDateString, getScheduledBusinessDateIST } from '@/lib/services/night-audit-service';
 import { verifyStaffRole } from '@/lib/auth';
 
@@ -7,33 +8,43 @@ export const maxDuration = 60;
 
 const auditService = new NightAuditService();
 
-function isAuthorized(req: Request): boolean {
+function timingSafeSecretEqual(candidate: string | null | undefined, expected: string | undefined): boolean {
+  if (!candidate || !expected) return false;
+  const key = crypto.randomBytes(32);
+  const a = crypto.createHmac('sha256', key).update(candidate, 'utf8').digest();
+  const b = crypto.createHmac('sha256', key).update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getAuthorization(req: Request): { authorized: boolean; isSuperAdminOrCron: boolean } {
   const cronSecret = process.env.CRON_SECRET;
   const auditSecret = process.env.NIGHT_AUDIT_SECRET;
 
   const authHeader = req.headers.get('authorization');
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   const xAuditSecret = req.headers.get('x-audit-secret');
 
-  // 1. Secret match
-  if (xAuditSecret && auditSecret && xAuditSecret === auditSecret) {
-    return true;
-  }
-  if (authHeader) {
-    if (cronSecret && authHeader === `Bearer ${cronSecret}`) return true;
-    if (auditSecret && authHeader === `Bearer ${auditSecret}`) return true;
+  if (
+    timingSafeSecretEqual(xAuditSecret, auditSecret) ||
+    timingSafeSecretEqual(bearer, cronSecret) ||
+    timingSafeSecretEqual(bearer, auditSecret)
+  ) {
+    return { authorized: true, isSuperAdminOrCron: true };
   }
 
-  // 2. Staff Session match
   const staffAuth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts']);
   if (staffAuth.authorized) {
-    return true;
+    return {
+      authorized: true,
+      isSuperAdminOrCron: staffAuth.session?.role === 'Super Admin',
+    };
   }
 
-  return false;
+  return { authorized: false, isSuperAdminOrCron: false };
 }
 
 export async function GET(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!getAuthorization(req).authorized) {
     return NextResponse.json({ success: false, error: 'Unauthorized: Valid CRON_SECRET, NIGHT_AUDIT_SECRET, or staff session required' }, { status: 401 });
   }
 
@@ -78,7 +89,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  const authResult = getAuthorization(req);
+  if (!authResult.authorized) {
     return NextResponse.json({ success: false, error: 'Unauthorized: Valid CRON_SECRET, NIGHT_AUDIT_SECRET, or staff session required' }, { status: 401 });
   }
 
@@ -105,6 +117,12 @@ export async function POST(req: NextRequest) {
       forceReaudit = Boolean(body.forceReaudit);
     }
     if (Array.isArray(body?.overrideRecipients)) {
+      if (!authResult.isSuperAdminOrCron) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Only Super Admin can override financial audit recipients.' },
+          { status: 403 }
+        );
+      }
       overrideRecipients = body.overrideRecipients;
     }
   } catch {

@@ -7,9 +7,12 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Accounts']);
+    const auth = verifyStaffRole(req, ['Super Admin']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     const channels = repo.getChannels();
@@ -44,9 +47,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk']);
+    const auth = verifyStaffRole(req, ['Super Admin']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     const body = await req.json();

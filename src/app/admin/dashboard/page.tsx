@@ -39,33 +39,17 @@ import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
 import { normalizeRole, RoleEnum } from '@/lib/rbac/types';
 import { playChimeSound } from '@/lib/rfid/bridge-client';
-import { StatutoryWalkInModal } from '@/components/admin/StatutoryWalkInModal';
 import { UnifiedShiftControl } from '@/components/admin/UnifiedShiftControl';
 
 export default function AdminDashboardPage() {
   const router = useRouter();
   const { t, translateStatus, formatCurrency, formatDate, isTelugu } = useAdminLanguage();
 
-  // Role and Identity State
-  const [userRole, setUserRole] = useState<RoleEnum>(() => {
-    if (typeof window !== 'undefined') {
-      const activeRole = authStorage.getRole();
-      if (activeRole) return normalizeRole(activeRole);
-    }
-    return 'STAFF';
-  });
-  const [userName, setUserName] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getUserName() || 'Staff';
-    }
-    return 'Staff';
-  });
-  const [userRoleString, setUserRoleString] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getRole() || 'Front Desk';
-    }
-    return 'Front Desk';
-  });
+  // Role and Identity State (initialized SSR-safely; hydrated from authStorage in useEffect)
+  const [userRole, setUserRole] = useState<RoleEnum>('STAFF');
+  const [userName, setUserName] = useState<string>('Staff');
+  const [userRoleString, setUserRoleString] = useState<string>('Front Desk');
+  const [mounted, setMounted] = useState(false);
 
   // Filter State
   const [filterPeriod, setFilterPeriod] = useState<'Today' | 'Last 7 Days' | 'This Month'>('Today');
@@ -83,9 +67,6 @@ export default function AdminDashboardPage() {
 
   // Modals & Interactive Overlays
   const [selectedRoom, setSelectedRoom] = useState<PhysicalRoom | null>(null);
-  const [walkInModalOpen, setWalkInModalOpen] = useState(false);
-  const [walkInPreselectedRoom, setWalkInPreselectedRoom] = useState<string | undefined>(undefined);
-  const [walkInPreselectedCategory, setWalkInPreselectedCategory] = useState<string | undefined>(undefined);
 
   // Live Toast Notification
   const [toastMessage, setToastMessage] = useState<{
@@ -102,6 +83,7 @@ export default function AdminDashboardPage() {
 
   // Sync role and claims
   useEffect(() => {
+    setMounted(true);
     if (typeof window !== 'undefined') {
       const activeRole = authStorage.getRole();
       const activeName = authStorage.getUserName();
@@ -169,9 +151,11 @@ export default function AdminDashboardPage() {
         event.eventType === 'room_status_changed' ||
         event.eventType === 'payment_recorded' ||
         event.eventType === 'cash_transaction_created' ||
+        event.eventType === 'cash_transaction_deleted' ||
         event.eventType === 'cash_shift_opened' ||
         event.eventType === 'cash_shift_closed' ||
         event.eventType === 'expense_created' ||
+        event.eventType === 'expense_deleted' ||
         event.eventType === 'manager_clocked_in' ||
         event.eventType === 'manager_clocked_out' ||
         event.eventType === 'attendance_recorded' ||
@@ -201,7 +185,7 @@ export default function AdminDashboardPage() {
     }
 
     if (filterPeriod === 'Last 7 Days') {
-      const minDateStr = getISTDaysAgoKey(7);
+      const minDateStr = getISTDaysAgoKey(6);
       return bookings.filter((b) => {
         const checkInStr = getISTDateKey(b.check_in_date);
         const createdStr = getISTDateKey(b.created_at);
@@ -231,7 +215,7 @@ export default function AdminDashboardPage() {
     }
 
     if (filterPeriod === 'Last 7 Days') {
-      const minDateStr = getISTDaysAgoKey(7);
+      const minDateStr = getISTDaysAgoKey(6);
       return payments.filter((p) => {
         const paidStr = getISTDateKey(p.paid_at || p.created_at);
         return paidStr >= minDateStr;
@@ -256,7 +240,7 @@ export default function AdminDashboardPage() {
       return active.filter((e) => getISTDateKey(e.expense_date || e.created_at) === todayStr);
     }
     if (filterPeriod === 'Last 7 Days') {
-      const minDateStr = getISTDaysAgoKey(7);
+      const minDateStr = getISTDaysAgoKey(6);
       return active.filter((e) => getISTDateKey(e.expense_date || e.created_at) >= minDateStr);
     }
     if (filterPeriod === 'This Month') {
@@ -355,12 +339,14 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // Launch Walk-In Check-In for selected room
+  // Launch unified Walk-In / Reservation console for selected room
   const handleOpenWalkInForRoom = (room: PhysicalRoom) => {
-    setWalkInPreselectedRoom(room.room_number);
-    setWalkInPreselectedCategory(room.category_id);
     setSelectedRoom(null);
-    setWalkInModalOpen(true);
+    const params = new URLSearchParams({
+      room: room.room_number,
+      categoryId: room.category_id,
+    });
+    router.push(`/admin/walk-in?${params.toString()}`);
   };
 
   // Filter Buttons Configuration
@@ -445,7 +431,7 @@ export default function AdminDashboardPage() {
         {
           title: isTelugu ? 'నైట్ ఆడిట్ & రోజువారీ క్లోజింగ్' : 'Night Audit & Daily Closing',
           subtitle: isTelugu ? 'షిఫ్ట్ ముగింపు & లెడ్జర్ లాక్' : 'Shift reconcile & lock financial day',
-          href: '/admin/night-audit',
+          href: '/admin/daily-closing?tab=automated-dispatch',
           icon: FileText,
           color: 'text-[#1565C0] bg-blue-50 group-hover:bg-[#1565C0] group-hover:text-white',
         },
@@ -509,11 +495,11 @@ export default function AdminDashboardPage() {
   };
 
   return (
-    <div className="space-y-7 max-w-7xl mx-auto pb-12">
+    <div className="space-y-7 max-w-7xl mx-auto w-full min-w-0 pb-12">
       {/* Toast Alert Banner */}
       {toastMessage && (
         <div
-          className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold animate-in fade-in slide-in-from-bottom-3 duration-200 ${
+          className={`fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold animate-in fade-in slide-in-from-bottom-3 duration-200 ${
             toastMessage.type === 'success'
               ? 'bg-[#2E7D32] text-white border-green-600'
               : toastMessage.type === 'error'
@@ -553,26 +539,26 @@ export default function AdminDashboardPage() {
               title={isConnected ? 'Live Telemetry Active' : 'Connecting to Telemetry'}
             />
           </div>
-          <p className="text-xs text-[#786A5B] mt-0.5 font-light">
+          <p className="text-xs text-[#786A5B] mt-0.5 font-light" suppressHydrationWarning>
             {isTelugu
-              ? `${userName} (${userRoleString}) • ${formatDate(new Date(), {
+              ? `${userName} (${userRoleString}) • ${mounted ? formatDate(new Date(), {
                   weekday: 'long',
                   day: 'numeric',
                   month: 'short',
                   year: 'numeric',
-                })}`
-              : `Welcome back, ${userName} • ${formatDate(new Date(), {
+                }) : todayStr}`
+              : `Welcome back, ${userName} • ${mounted ? formatDate(new Date(), {
                   weekday: 'long',
                   day: 'numeric',
                   month: 'short',
                   year: 'numeric',
-                })}`}
+                }) : todayStr}`}
           </p>
         </div>
 
         {/* Action Controls & Interactive Date Filter */}
         <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="inline-flex rounded-full p-1 bg-white border border-[#E6D9C5] shadow-[0_2px_8px_rgba(33,24,15,0.03)]">
+          <div className="inline-flex flex-wrap sm:flex-nowrap max-w-full rounded-2xl sm:rounded-full p-1 bg-white border border-[#E6D9C5] shadow-[0_2px_8px_rgba(33,24,15,0.03)] gap-0.5">
             {filterOptions.map((opt) => (
               <button
                 key={opt.id}
@@ -649,7 +635,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* Card 3: Financial Card */}
-        <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-4 sm:p-5 shadow-[0_4px_20px_rgba(33,24,15,0.03)] hover:shadow-[0_8px_30px_rgba(33,24,15,0.06)] hover:-translate-y-0.5 transition-all">
+        <div className="min-w-0 bg-white rounded-2xl border border-[#E6D9C5]/80 p-4 sm:p-5 shadow-[0_4px_20px_rgba(33,24,15,0.03)] hover:shadow-[0_8px_30px_rgba(33,24,15,0.06)] hover:-translate-y-0.5 transition-all">
           <div className="flex items-center justify-between">
             <span className="text-[11px] uppercase tracking-wider font-semibold text-[#8D7D71]">
               {canViewRevenue
@@ -721,9 +707,9 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Middle Grid: Operational Room Matrix & Front Desk Shortcuts */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8 [&>*]:min-w-0">
         {/* Left: 25 Physical Rooms Interactive Status Grid */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-[#E6D9C5]/80 p-6 shadow-[0_4px_20px_rgba(33,24,15,0.03)]">
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-[#E6D9C5]/80 p-4 sm:p-6 shadow-[0_4px_20px_rgba(33,24,15,0.03)] min-w-0">
           <div className="flex items-center justify-between gap-2 mb-5 pb-3 border-b border-[#E6D9C5]/50">
             <div>
               <h3 className="font-serif text-lg font-bold text-[#2A1D13] tracking-tight">
@@ -743,8 +729,8 @@ export default function AdminDashboardPage() {
             </NextLink>
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5 sm:gap-3">
-            {rooms.slice(0, 24).map((r) => {
+          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5 sm:gap-3">
+            {rooms.map((r) => {
               const status = r.operational_status || 'available';
               const isOccupied = status === 'occupied';
               const isAvailable = status === 'available';
@@ -893,7 +879,7 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Recent Bookings Activity Table */}
-      <div className="bg-white rounded-2xl border border-[#E6D9C5] p-6 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-[#E6D9C5] p-4 sm:p-6 shadow-xs overflow-hidden min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
           <div>
             <div className="flex items-center gap-2">
@@ -962,18 +948,33 @@ export default function AdminDashboardPage() {
                       {formatDate(b.check_out_date)}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      {b.assigned_room_number ? (
+                      {b.assigned_room_numbers && b.assigned_room_numbers.length > 1 ? (
+                        <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E6D9C5] font-bold text-[#33271D]">
+                          {isTelugu
+                            ? `గదులు #${b.assigned_room_numbers.join(', #')}`
+                            : `Rooms #${b.assigned_room_numbers.join(', #')}`}
+                        </span>
+                      ) : b.assigned_room_number ? (
                         <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E6D9C5] font-bold text-[#33271D]">
                           {isTelugu ? `గది ${b.assigned_room_number}` : `Room ${b.assigned_room_number}`}
                         </span>
                       ) : (
                         <span className="text-[11px] text-[#E65100] italic">
-                          {isTelugu ? 'కేటాయించబడలేదు' : 'Unassigned'}
+                          {isTelugu
+                            ? 'చెక్-ఇన్ వద్ద కేటాయించబడుతుంది'
+                            : `Assign at Check-In${Number(b.rooms_count || 1) > 1 ? ` (${b.rooms_count}R)` : ''}`}
                         </span>
                       )}
                     </td>
                     <td className="py-3.5 px-4 font-semibold whitespace-nowrap">
-                      {formatCurrency(b.total_amount)}
+                      <div>{formatCurrency(b.total_amount)}</div>
+                      {Math.max(0, (b.total_amount || 0) - (b.paid_amount || 0)) > 0 && b.ota_payment_responsibility !== 'prepaid_by_ota' && (
+                        <div className="text-[10px] text-amber-700 font-mono">
+                          {(b.paid_amount || 0) > 0
+                            ? `Adv ${formatCurrency(b.paid_amount)} · Due ${formatCurrency(Math.max(0, b.total_amount - (b.paid_amount || 0)))}`
+                            : `Due ${formatCurrency(Math.max(0, b.total_amount - (b.paid_amount || 0)))}`}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <span
@@ -1007,11 +1008,11 @@ export default function AdminDashboardPage() {
       {/* Interactive Room Quick Action Modal */}
       {selectedRoom && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150"
           onClick={() => setSelectedRoom(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#E6D9C5] shadow-2xl max-w-lg w-full p-6 relative overflow-hidden"
+            className="bg-white rounded-2xl border border-[#E6D9C5] shadow-2xl max-w-lg w-full p-5 sm:p-6 relative max-h-[90dvh] overflow-y-auto my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -1253,31 +1254,6 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       )}
-
-      {/* Embedded Statutory Walk-In Modal */}
-      <StatutoryWalkInModal
-        isOpen={walkInModalOpen}
-        onClose={() => setWalkInModalOpen(false)}
-        availableRooms={rooms.filter((r) => r.operational_status === 'available')}
-        categories={categories}
-        allRooms={rooms}
-        allBookings={bookings}
-        initialData={{
-          roomNumber: walkInPreselectedRoom,
-          categoryId: walkInPreselectedCategory,
-        }}
-        onSuccess={(booking, roomNum) => {
-          setWalkInModalOpen(false);
-          playChimeSound(true);
-          showToast(
-            isTelugu
-              ? `అతిథి ${booking.guest_name} గది ${roomNum} కి విజయవంతంగా చెక్-ఇన్ అయ్యారు!`
-              : `Guest ${booking.guest_name} successfully checked into Room ${roomNum}!`,
-            'success'
-          );
-          fetchDashboardData(true);
-        }}
-      />
     </div>
   );
 }

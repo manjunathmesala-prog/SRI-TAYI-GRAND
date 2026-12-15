@@ -2,7 +2,7 @@ const { Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
-const connectionString = 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
+const connectionString = (process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || '');
 
 async function testAuthoritativeAudit() {
   console.log('================================================================');

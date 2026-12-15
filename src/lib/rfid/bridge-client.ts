@@ -42,7 +42,7 @@ export function formatRfidErrorMessage(code?: number, rawError?: string): string
     return 'Be-Tech Encoder is connected, but no RFID keycard was detected. Please place a Mifare 1K keycard flat on the encoder surface.';
   }
   if (code === 4 || (rawError && (rawError.includes('code: 4') || rawError.includes('password mismatch')))) {
-    return 'Hotel system password mismatch or sector auth failure (Configured System Password: TAYIGR).';
+    return 'Hotel system password mismatch or sector auth failure (verify bridge configuration).';
   }
   if (code === 5 || (rawError && (rawError.includes('code: 5') || rawError.includes('write-protected')))) {
     return 'Card write failed. The Mifare card may be damaged, write-protected, or was lifted too quickly.';
@@ -112,43 +112,15 @@ export function getSavedBridgeHost(): string {
 }
 
 /**
- * Ping the hardware bridge service across all devices (direct on localhost, universal proxy on cloud/production)
+ * Ping the hardware bridge service via authenticated same-origin proxy /api/rfid/bridge.
  */
 export async function checkBridgeHealth(): Promise<BridgeHealthStatus> {
   const host = getSavedBridgeHost();
-  const isLocal = isLocalBrowser();
 
-  // 1. If running locally on localhost, attempt direct connection first
-  if (isLocal) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
-
-      const res = await fetch(`${host}/api/status`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          isOnline: data.status === 'ok' || data.isOnline === true,
-          mode: 'hardware',
-          service: data.service || 'Be-Tech BIS 5.7 Encoder Bridge (Hardware Port 1)',
-          port: data.port || 1,
-          readerType: data.readerType || 4,
-          host,
-        };
-      }
-    } catch {
-      // Direct connection failed, fall through to universal proxy
-    }
-  }
-
-  // 2. Query universal proxy /api/rfid/bridge (Same-Origin, 100% immune to CSP, Mixed Content, or PNA blocks)
   try {
-    const proxyRes = await fetch(`/api/rfid/bridge?host=${encodeURIComponent(host)}`);
+    const proxyRes = await fetch(`/api/rfid/bridge?host=${encodeURIComponent(host)}`, {
+      credentials: 'same-origin',
+    });
     if (proxyRes.ok) {
       const data = await proxyRes.json();
       if (data.isOnline && data.host && typeof window !== 'undefined' && data.host !== host) {
@@ -178,38 +150,12 @@ export async function checkBridgeHealth(): Promise<BridgeHealthStatus> {
  */
 export async function readPhysicalCard(staffUser: string = 'Front Desk'): Promise<RfidCardResult> {
   const host = getSavedBridgeHost();
-  const isLocal = isLocalBrowser();
-
-  if (isLocal) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-      const res = await fetch(`${host}/api/read-card`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Staff-User': staffUser,
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const data = await res.json();
-      return {
-        ...data,
-        error: !data.success ? formatRfidErrorMessage(data.code, data.error) : undefined,
-        source: 'hardware',
-      };
-    } catch {
-      // Fall back to multi-device proxy
-    }
-  }
 
   try {
     const res = await fetch('/api/rfid/bridge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
       body: JSON.stringify({
         endpoint: '/api/read-card',
         staffUser,
@@ -245,7 +191,6 @@ export async function issuePhysicalKeycard(params: {
   bookingRef?: string;
 }): Promise<RfidCardResult> {
   const host = getSavedBridgeHost();
-  const isLocal = isLocalBrowser();
 
   const payload = {
     roomNumber: params.roomNumber,
@@ -261,6 +206,7 @@ export async function issuePhysicalKeycard(params: {
       fetch('/api/rfid/cards', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({
           action: 'create_guest',
           roomNumber: params.roomNumber,
@@ -273,41 +219,11 @@ export async function issuePhysicalKeycard(params: {
     }
   };
 
-  if (isLocal) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-      const res = await fetch(`${host}/api/issue-card`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Staff-User': params.staffUser || 'Front Desk',
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const data = await res.json();
-      const result: RfidCardResult = {
-        ...data,
-        error: !data.success ? formatRfidErrorMessage(data.code, data.error) : undefined,
-        source: 'hardware',
-      };
-      if (result.success) {
-        autoPersistSuccess(result);
-      }
-      return result;
-    } catch {
-      // Fall back to multi-device proxy
-    }
-  }
-
   try {
     const res = await fetch('/api/rfid/bridge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
       body: JSON.stringify({
         endpoint: '/api/issue-card',
         payload,
@@ -342,13 +258,13 @@ export async function checkoutPhysicalCard(
   staffUser: string = 'Front Desk'
 ): Promise<RfidCardResult> {
   const host = getSavedBridgeHost();
-  const isLocal = isLocalBrowser();
 
   const autoDeactivateSuccess = () => {
     if (typeof window !== 'undefined') {
       fetch('/api/rfid/cards', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({
           action: 'toggle_status',
           roomNumber,
@@ -358,41 +274,11 @@ export async function checkoutPhysicalCard(
     }
   };
 
-  if (isLocal) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-      const res = await fetch(`${host}/api/checkout-card`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Staff-User': staffUser,
-        },
-        body: JSON.stringify({ roomNumber, staffUser }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const data = await res.json();
-      const result: RfidCardResult = {
-        ...data,
-        error: !data.success ? formatRfidErrorMessage(data.code, data.error) : undefined,
-        source: 'hardware',
-      };
-      if (result.success) {
-        autoDeactivateSuccess();
-      }
-      return result;
-    } catch {
-      // Fall back to multi-device proxy
-    }
-  }
-
   try {
     const res = await fetch('/api/rfid/bridge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
       body: JSON.stringify({
         endpoint: '/api/checkout-card',
         payload: { roomNumber, staffUser },

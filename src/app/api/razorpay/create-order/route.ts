@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
-import { repo } from '@/lib/db/repository';
-import { checkCategoryAvailability } from '@/lib/booking-engine';
-import { createRazorpayOrder, inrToPaise } from '@/lib/razorpay';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { createAuthoritativeRazorpayOrder } from '@/lib/services/razorpay-order-service';
 
 export async function POST(request: Request) {
   try {
@@ -17,124 +15,41 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const {
-      bookingReference,
-      categoryId,
-      checkIn,
-      checkOut,
-      roomsCount = 1,
-      adultsCount = 1,
-      childrenCount = 0,
-      guestName,
-      guestEmail,
-      guestPhone,
-    } = body;
-
-    let targetBookingReference = bookingReference;
-    let totalRupees = 0;
-    let customerName = guestName || '';
-    let customerEmail = guestEmail || '';
-    let customerPhone = guestPhone || '';
-    let roomCategoryName = '';
-
-    // ZERO FINANCIAL LEAKAGE: Calculate total amount exclusively on the server
-    if (bookingReference) {
-      const existingBooking = repo.getBookingByReference(bookingReference);
-      if (!existingBooking) {
-        return NextResponse.json(
-          { error: `Booking reference ${bookingReference} not found` },
-          { status: 404 }
-        );
-      }
-      totalRupees = existingBooking.total_amount;
-      customerName = existingBooking.guest_name;
-      customerEmail = existingBooking.guest_email;
-      customerPhone = existingBooking.guest_phone;
-      roomCategoryName = existingBooking.category_name;
-    } else if (body.amount || body.amountInPaise) {
-      const parsed = Number(body.amount ?? body.amountInPaise);
-      totalRupees = (body.amountInPaise || parsed >= 100) ? parsed / 100 : parsed;
-      targetBookingReference = body.receipt || `STG-PAY-${Date.now().toString().slice(-6)}`;
-      roomCategoryName = 'Hotel Payment';
-    } else {
-      if (!categoryId || !checkIn || !checkOut) {
-        return NextResponse.json(
-          { error: 'Missing required parameters: categoryId, checkIn, and checkOut are required.' },
-          { status: 400 }
-        );
-      }
-
-      const avail = checkCategoryAvailability(
-        categoryId,
-        checkIn,
-        checkOut,
-        Number(roomsCount),
-        Number(adultsCount),
-        Number(childrenCount)
-      );
-
-      if (!avail.isAvailable) {
-        return NextResponse.json(
-          { error: 'Selected room category is not available for requested dates.' },
-          { status: 409 }
-        );
-      }
-
-      totalRupees = avail.totalAmount;
-      roomCategoryName = avail.category.name;
-      targetBookingReference = `STG-TMP-${Date.now().toString().slice(-6)}`;
-    }
-
-    if (totalRupees <= 0) {
-      return NextResponse.json(
-        { error: 'Invalid order amount calculated on server.' },
-        { status: 400 }
-      );
-    }
-
-    // 2. Create authoritative order with Razorpay
-    const razorpayOrder = await createRazorpayOrder({
-      amount: totalRupees,
-      currency: 'INR',
-      receipt: targetBookingReference,
-      notes: {
-        booking_reference: targetBookingReference,
-        customer_name: customerName,
-        category: roomCategoryName,
-        hotel: 'SRI TAYI GRAND',
-      },
+    const result = await createAuthoritativeRazorpayOrder({
+      request,
+      bookingReference: body.bookingReference || body.booking_reference,
+      categoryId: body.categoryId,
+      checkIn: body.checkIn,
+      checkOut: body.checkOut,
+      roomsCount: body.roomsCount,
+      adultsCount: body.adultsCount,
+      childrenCount: body.childrenCount,
+      guestName: body.guestName,
+      guestEmail: body.guestEmail,
+      guestPhone: body.guestPhone,
+      paymentPlan: body.paymentPlan,
+      advanceAmount: body.advanceAmount,
+      currency: body.currency,
+      allowStaffRawAmount: false,
     });
 
-    // 3. Persist Order in Database Ledger with PENDING status
-    const orderRecord = repo.createPaymentOrder({
-      booking_reference: targetBookingReference,
-      guest_name: customerName,
-      guest_email: customerEmail,
-      guest_phone: customerPhone,
-      amount_paise: razorpayOrder.amount,
-      amount_rupees: totalRupees,
-      currency: razorpayOrder.currency,
-      status: 'PENDING',
-      razorpay_order_id: razorpayOrder.id,
-      receipt: razorpayOrder.receipt,
-      notes: {
-        booking_reference: targetBookingReference,
-        category: roomCategoryName,
-      },
-    });
-
-    const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID || '';
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
 
     return NextResponse.json({
       success: true,
-      order_id: razorpayOrder.id,
-      orderId: razorpayOrder.id,
-      currency: razorpayOrder.currency,
-      amount: razorpayOrder.amount, // in paise
-      amountRupees: totalRupees,
-      keyId,
-      receipt: razorpayOrder.receipt,
-      ledgerOrderId: orderRecord.id,
+      order_id: result.orderId,
+      orderId: result.orderId,
+      currency: result.currency,
+      amount: result.amount, // in paise
+      amountRupees: result.amountRupees,
+      bookingTotalRupees: result.bookingTotalRupees,
+      remainingAfterThisRupees: result.remainingAfterThisRupees,
+      paymentPurpose: result.paymentPurpose,
+      keyId: result.keyId,
+      receipt: result.receipt,
+      ledgerOrderId: result.orderRecord.id,
     });
   } catch (err: unknown) {
     console.error('[API /api/razorpay/create-order] Error:', err);

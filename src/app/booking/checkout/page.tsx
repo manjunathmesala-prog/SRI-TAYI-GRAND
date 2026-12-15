@@ -6,6 +6,7 @@ import Image from 'next/image';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
 import TayiBrandIcon from '@/components/anantha/TayiBrandIcon';
+import { computeAdvancePolicyBounds } from '@/lib/pricing';
 import { 
   User, 
   CreditCard, 
@@ -15,6 +16,7 @@ import {
   Lock,
   ShieldCheck,
   CheckCircle2,
+  Wallet,
 } from 'lucide-react';
 
 declare global {
@@ -46,7 +48,14 @@ function CheckoutContent() {
   const [specialRequests, setSpecialRequests] = useState('');
   const [earlyCheckIn, setEarlyCheckIn] = useState(false);
   const [lateCheckOut, setLateCheckOut] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<'online' | 'pay_at_hotel'>('pay_at_hotel');
+  const [paymentPlan, setPaymentPlan] = useState<'pay_at_hotel' | 'advance' | 'full'>('pay_at_hotel');
+  const [advanceAmountInput, setAdvanceAmountInput] = useState<string>('');
+  const [hotelPolicy, setHotelPolicy] = useState({
+    allow_pay_at_hotel: true,
+    allow_partial_advance: true,
+    min_advance_percentage: 20,
+    min_advance_fixed_rupees: 500,
+  });
 
   // Loading & error
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -86,9 +95,32 @@ function CheckoutContent() {
           body: JSON.stringify({ checkIn, checkOut, adults, children, roomsCount }),
         });
         const data = await res.json();
+        const activePolicy = data.hotelPolicy || {
+          allow_pay_at_hotel: true,
+          allow_partial_advance: true,
+          min_advance_percentage: 20,
+          min_advance_fixed_rupees: 500,
+        };
+        setHotelPolicy(activePolicy);
+
         if (data.results) {
           const match = data.results.find((r: any) => r.category.id === categoryId) || data.results[0];
           if (match) {
+            const loadedTotal = Number(match.totalAmount || 0);
+            const bounds = computeAdvancePolicyBounds(loadedTotal, {
+              allowPayAtHotel: activePolicy.allow_pay_at_hotel,
+              allowPartialAdvance: activePolicy.allow_partial_advance,
+              minAdvancePercentage: activePolicy.min_advance_percentage,
+              minAdvanceFixedRupees: activePolicy.min_advance_fixed_rupees,
+            });
+            setAdvanceAmountInput((prev) => (prev ? prev : String(bounds.suggestedAdvanceRupees)));
+            if (activePolicy.allow_pay_at_hotel === false) {
+              setPaymentPlan((prev) =>
+                prev === 'pay_at_hotel'
+                  ? (activePolicy.allow_partial_advance !== false ? 'advance' : 'full')
+                  : prev
+              );
+            }
             setPricing({
               categoryName: match.category.name,
               coverImage: match.category.cover_image_url,
@@ -100,7 +132,7 @@ function CheckoutContent() {
               subtotal: match.subtotal,
               taxPercentage: typeof match.taxPercentage === 'number' ? match.taxPercentage : 5,
               tax: match.taxAmount,
-              total: match.totalAmount,
+              total: loadedTotal,
               tariffSourceDate: match.tariffSourceDate || '01-09-2023',
             });
           }
@@ -119,9 +151,43 @@ function CheckoutContent() {
     };
   }, [categoryId, checkIn, checkOut, adults, children, roomsCount]);
 
+  const totalAmount = pricing?.total || 0;
+  const advanceBounds = computeAdvancePolicyBounds(totalAmount, {
+    allowPayAtHotel: hotelPolicy.allow_pay_at_hotel,
+    allowPartialAdvance: hotelPolicy.allow_partial_advance,
+    minAdvancePercentage: hotelPolicy.min_advance_percentage,
+    minAdvanceFixedRupees: hotelPolicy.min_advance_fixed_rupees,
+  });
+  const parsedAdvanceAmount = Math.round((Number(advanceAmountInput) || 0) * 100) / 100;
+  const canOfferPartialAdvance = advanceBounds.allowPartialAdvance && totalAmount > advanceBounds.minAdvanceRupees;
+  const effectivePaymentMethod: 'online' | 'pay_at_hotel' = paymentPlan === 'pay_at_hotel' ? 'pay_at_hotel' : 'online';
+  const amountPayableNow =
+    paymentPlan === 'pay_at_hotel'
+      ? 0
+      : paymentPlan === 'full'
+      ? totalAmount
+      : Math.min(totalAmount, Math.max(0, parsedAdvanceAmount));
+  const balanceDueAtCheckIn = Math.max(0, Math.round((totalAmount - amountPayableNow) * 100) / 100);
+
   const handleSubmitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+
+    if (paymentPlan === 'advance') {
+      if (!Number.isFinite(parsedAdvanceAmount) || parsedAdvanceAmount < advanceBounds.minAdvanceRupees) {
+        setErrorMessage(
+          `Minimum online advance deposit is ₹${advanceBounds.minAdvanceRupees.toLocaleString('en-IN')}.`
+        );
+        return;
+      }
+      if (parsedAdvanceAmount > totalAmount) {
+        setErrorMessage(
+          `Advance amount cannot exceed total booking amount of ₹${totalAmount.toLocaleString('en-IN')}.`
+        );
+        return;
+      }
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -143,7 +209,9 @@ function CheckoutContent() {
           specialRequests,
           earlyCheckIn,
           lateCheckOut,
-          paymentMethod,
+          paymentMethod: effectivePaymentMethod,
+          paymentPlan,
+          ...(paymentPlan === 'advance' ? { advanceAmount: parsedAdvanceAmount } : {}),
         }),
       });
 
@@ -154,7 +222,7 @@ function CheckoutContent() {
 
       const { bookingReference, razorpayOrder } = data;
 
-      if (paymentMethod === 'pay_at_hotel') {
+      if (effectivePaymentMethod === 'pay_at_hotel') {
         router.push(`/booking/confirmation/${bookingReference}`);
         return;
       }
@@ -172,7 +240,10 @@ function CheckoutContent() {
           amount: razorpayOrder.amount,
           currency: razorpayOrder.currency || 'INR',
           name: 'SRI TAYI GRAND',
-          description: `Reservation: ${pricing?.categoryName || 'Room Stay'}`,
+          description:
+            paymentPlan === 'advance' && balanceDueAtCheckIn > 0
+              ? `Advance Deposit (₹${amountPayableNow.toLocaleString('en-IN')}) • ${pricing?.categoryName || 'Room Stay'}`
+              : `Reservation: ${pricing?.categoryName || 'Room Stay'}`,
           order_id: razorpayOrder.id,
           image: '/images/hotel/tayi-grand-logo.png',
           prefill: {
@@ -382,60 +453,163 @@ function CheckoutContent() {
             </div>
           </div>
 
-          {/* Payment Method */}
-          <div className="bg-white rounded-3xl border border-[#E6D9C5] p-7 sm:p-8 shadow-luxury">
-            <h2 className="font-serif text-xl font-bold text-[#33271D] mb-4 flex items-center gap-2.5">
+          {/* Payment Method & Advance Deposit */}
+          <div className="bg-white rounded-3xl border border-[#E6D9C5] p-7 sm:p-8 shadow-luxury space-y-4">
+            <h2 className="font-serif text-xl font-bold text-[#33271D] flex items-center gap-2.5">
               <CreditCard className="w-4 h-4 text-[#43001F]" />
-              <span>Payment Option</span>
+              <span>Payment &amp; Advance Deposit Option</span>
             </h2>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <label
-                className={`flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all ${
-                  paymentMethod === 'pay_at_hotel'
-                    ? 'border-[#43001F] bg-[#FAF6EE] shadow-sm ring-1 ring-[#43001F]/30'
-                    : 'border-[#E6D9C5] hover:border-[#43001F]/50 bg-white'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="paymentMethod"
-                  value="pay_at_hotel"
-                  checked={paymentMethod === 'pay_at_hotel'}
-                  onChange={() => setPaymentMethod('pay_at_hotel')}
-                  className="mt-1 text-[#43001F] focus:ring-[#43001F]"
-                />
-                <div>
-                  <div className="font-bold text-xs text-[#33271D]">Pay upon Arrival</div>
-                  <div className="text-[11px] text-[#786A5B] mt-0.5 font-light">
-                    Settle bill via Cash or UPI at front desk.
+            <div className={`grid grid-cols-1 gap-3.5 ${advanceBounds.allowPayAtHotel && canOfferPartialAdvance ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+              {advanceBounds.allowPayAtHotel && (
+                <label
+                  className={`flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all ${
+                    paymentPlan === 'pay_at_hotel'
+                      ? 'border-[#43001F] bg-[#FAF6EE] shadow-sm ring-1 ring-[#43001F]/30'
+                      : 'border-[#E6D9C5] hover:border-[#43001F]/50 bg-white'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="paymentPlan"
+                    value="pay_at_hotel"
+                    checked={paymentPlan === 'pay_at_hotel'}
+                    onChange={() => setPaymentPlan('pay_at_hotel')}
+                    className="mt-1 text-[#43001F] focus:ring-[#43001F]"
+                  />
+                  <div>
+                    <div className="font-bold text-xs text-[#33271D]">Pay upon Arrival</div>
+                    <div className="text-[11px] text-[#786A5B] mt-0.5 font-light">
+                      ₹0 now. Settle full ₹{totalAmount.toLocaleString('en-IN')} at front desk.
+                    </div>
                   </div>
-                </div>
-              </label>
+                </label>
+              )}
+
+              {canOfferPartialAdvance && (
+                <label
+                  className={`flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all ${
+                    paymentPlan === 'advance'
+                      ? 'border-[#43001F] bg-[#FAF6EE] shadow-sm ring-1 ring-[#43001F]/30'
+                      : 'border-[#E6D9C5] hover:border-[#43001F]/50 bg-white'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="paymentPlan"
+                    value="advance"
+                    checked={paymentPlan === 'advance'}
+                    onChange={() => {
+                      setPaymentPlan('advance');
+                      if (!advanceAmountInput || Number(advanceAmountInput) < advanceBounds.minAdvanceRupees) {
+                        setAdvanceAmountInput(String(advanceBounds.suggestedAdvanceRupees));
+                      }
+                    }}
+                    className="mt-1 text-[#43001F] focus:ring-[#43001F]"
+                  />
+                  <div>
+                    <div className="font-bold text-xs text-[#33271D]">Pay Partial Advance</div>
+                    <div className="text-[11px] text-[#786A5B] mt-0.5 font-light">
+                      Pay ₹{advanceBounds.minAdvanceRupees.toLocaleString('en-IN')}+ now &amp; balance at check-in.
+                    </div>
+                  </div>
+                </label>
+              )}
 
               <label
                 className={`flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all ${
-                  paymentMethod === 'online'
+                  paymentPlan === 'full'
                     ? 'border-[#43001F] bg-[#FAF6EE] shadow-sm ring-1 ring-[#43001F]/30'
                     : 'border-[#E6D9C5] hover:border-[#43001F]/50 bg-white'
                 }`}
               >
                 <input
                   type="radio"
-                  name="paymentMethod"
-                  value="online"
-                  checked={paymentMethod === 'online'}
-                  onChange={() => setPaymentMethod('online')}
+                  name="paymentPlan"
+                  value="full"
+                  checked={paymentPlan === 'full'}
+                  onChange={() => setPaymentPlan('full')}
                   className="mt-1 text-[#43001F] focus:ring-[#43001F]"
                 />
                 <div>
-                  <div className="font-bold text-xs text-[#33271D]">Pay Online Now</div>
+                  <div className="font-bold text-xs text-[#33271D]">Pay Full Amount Now</div>
                   <div className="text-[11px] text-[#786A5B] mt-0.5 font-light">
-                    Instant UPI, Cards & NetBanking via Razorpay.
+                    100% online via UPI, Cards &amp; NetBanking. ₹0 due at check-in.
                   </div>
                 </div>
               </label>
             </div>
+
+            {paymentPlan === 'advance' && pricing && (
+              <div className="p-4 sm:p-5 rounded-2xl bg-[#FAF6EE] border border-[#D8AD56]/60 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#33271D]">
+                    <Wallet className="w-4 h-4 text-[#43001F]" />
+                    <span>Enter Advance Deposit Amount (₹)</span>
+                  </div>
+                  <span className="text-[11px] font-medium text-[#786A5B]">
+                    Min: ₹{advanceBounds.minAdvanceRupees.toLocaleString('en-IN')} • Max: ₹{totalAmount.toLocaleString('en-IN')}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { label: `Min ₹${advanceBounds.minAdvanceRupees.toLocaleString('en-IN')}`, val: advanceBounds.minAdvanceRupees },
+                    { label: `50% (₹${Math.min(totalAmount, Math.max(advanceBounds.minAdvanceRupees, Math.round(totalAmount * 0.5))).toLocaleString('en-IN')})`, val: Math.min(totalAmount, Math.max(advanceBounds.minAdvanceRupees, Math.round(totalAmount * 0.5))) },
+                    ...(pricing.nights > 1 && pricing.baseRate >= advanceBounds.minAdvanceRupees && pricing.baseRate < totalAmount
+                      ? [{ label: `1 Night (₹${Math.round(pricing.baseRate).toLocaleString('en-IN')})`, val: Math.round(pricing.baseRate) }]
+                      : []),
+                  ].filter((p, idx, arr) => arr.findIndex((x) => x.val === p.val) === idx).map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setAdvanceAmountInput(String(preset.val))}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        Number(advanceAmountInput) === preset.val
+                          ? 'bg-[#43001F] text-white border-[#43001F]'
+                          : 'bg-white text-[#33271D] border-[#E6D9C5] hover:border-[#43001F]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="block text-[10px] uppercase tracking-wider font-semibold text-[#786A5B] mb-1">
+                      Advance Amount Paying Now (₹) *
+                    </label>
+                    <input
+                      type="number"
+                      min={advanceBounds.minAdvanceRupees}
+                      max={totalAmount}
+                      step="1"
+                      required
+                      value={advanceAmountInput}
+                      onChange={(e) => setAdvanceAmountInput(e.target.value)}
+                      placeholder={`Min ₹${advanceBounds.minAdvanceRupees}`}
+                      className="w-full text-sm font-bold p-3 rounded-xl border border-[#D8AD56] bg-white text-[#33271D] focus:outline-none focus:border-[#43001F]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-white border border-[#E6D9C5] text-xs">
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wider text-[#786A5B] block">Paying Online</span>
+                      <span className="font-serif text-base font-bold text-emerald-700">
+                        ₹{amountPayableNow.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wider text-[#786A5B] block">At Check-In</span>
+                      <span className="font-serif text-base font-bold text-amber-800">
+                        ₹{balanceDueAtCheckIn.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -492,8 +666,18 @@ function CheckoutContent() {
                   </div>
                 )}
                 <div className="pt-3 border-t border-[#E6D9C5]/80 flex justify-between text-base font-bold text-[#33271D]">
-                  <span>Total Payable</span>
+                  <span>Total Stay Tariff</span>
                   <span className="font-serif text-xl text-[#43001F]">₹{pricing.total.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="p-3 rounded-2xl bg-[#FAF6EE] border border-[#E6D9C5] space-y-1.5 text-xs">
+                  <div className="flex justify-between font-semibold text-[#33271D]">
+                    <span>Due Now Online</span>
+                    <span className="text-emerald-700 font-bold">₹{amountPayableNow.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between font-medium text-[#786A5B]">
+                    <span>Balance Due at Check-In</span>
+                    <span className="text-amber-800 font-bold">₹{balanceDueAtCheckIn.toLocaleString('en-IN')}</span>
+                  </div>
                 </div>
               </div>
             )}
@@ -512,7 +696,13 @@ function CheckoutContent() {
                 <span>Confirming...</span>
               ) : (
                 <>
-                  <span>{paymentMethod === 'online' ? 'Proceed to Payment' : 'Confirm Reservation'}</span>
+                  <span>
+                    {paymentPlan === 'pay_at_hotel'
+                      ? 'Confirm Reservation'
+                      : paymentPlan === 'advance'
+                      ? `Pay ₹${amountPayableNow.toLocaleString('en-IN')} Advance Now`
+                      : `Pay ₹${totalAmount.toLocaleString('en-IN')} Online`}
+                  </span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </>
               )}

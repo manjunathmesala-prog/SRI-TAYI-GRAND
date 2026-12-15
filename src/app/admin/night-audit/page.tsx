@@ -1,7 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import AdminDailyClosingPage from '@/app/admin/daily-closing/page';
-
-export default function NightAuditPage() {
-  return <AdminDailyClosingPage initialTab="automated-dispatch" />;
+export default function AdminNightAuditAliasPage() {
+  redirect('/admin/daily-closing?tab=automated-dispatch');
 }

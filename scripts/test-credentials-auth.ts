@@ -100,9 +100,9 @@ console.log('\n📌 [TIER 4] Security Boundaries & Invalid Credential Rejection'
   assert(badEmail.success === false, '4.3 Non-existent user correctly rejected');
 
   // Master password fallback works across accounts
-  const masterAdmin = authenticateStaff('admin@sritayigrand.com', 'GrandHotel@Kadiri2026!');
-  const masterManager = authenticateStaff('manager@sritayigrand.com', 'GrandHotel@Kadiri2026!');
-  const masterStaff = authenticateStaff('staff@sritayigrand.com', 'GrandHotel@Kadiri2026!');
+  const masterAdmin = authenticateStaff('admin@sritayigrand.com', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
+  const masterManager = authenticateStaff('manager@sritayigrand.com', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
+  const masterStaff = authenticateStaff('staff@sritayigrand.com', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
   assert(masterAdmin.success && masterManager.success && masterStaff.success, '4.4 Universal master password fallback verified');
 }
 

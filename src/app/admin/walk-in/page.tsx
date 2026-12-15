@@ -1,7 +1,7 @@
 'use client';
 import QRCode from 'qrcode';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import {
@@ -36,11 +36,28 @@ import {
   Lock,
   Unlock,
   Ban,
+  Globe,
 } from 'lucide-react';
 import { ReceptionStandeeModal } from '@/components/admin/ReceptionStandeeModal';
+import { OtaBookingFields } from '@/components/admin/OtaBookingFields';
 import LuxuryDateRangePicker from '@/components/anantha/LuxuryDateRangePicker';
-import LuxurySelect from '@/components/anantha/LuxurySelect';
-import { Booking, PhysicalRoom, RoomCategory, RFIDCard, PricingMode } from '@/types';
+import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import {
+  Booking,
+  OtaPaymentResponsibility,
+  OtaPlatformConfig,
+  PhysicalRoom,
+  RoomCategory,
+  RFIDCard,
+  PricingMode,
+} from '@/types';
+import {
+  DEFAULT_WALKIN_OTA_PLATFORMS,
+  computeGstBreakdown,
+  buildCounterPaymentReference,
+  fetchConfiguredOtaPlatforms,
+  validateOtaVoucherDuplicate,
+} from '@/lib/walk-in-ota-helpers';
 import {
   issuePhysicalKeycard,
   checkBridgeHealth,
@@ -51,6 +68,7 @@ import {
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { normalizeCategoryId } from '@/lib/pricing';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 const isCategoryMatch = (roomCatId?: string | null, targetCatId?: string | null) => {
   if (!roomCatId || !targetCatId) return false;
@@ -80,16 +98,17 @@ const DEFAULT_ADDITIONAL_SERVICES: AdditionalServiceItem[] = [
   { id: 'srv-extra-linen', name: 'Extra Mineral Water & Fresh Linen Set', priceInr: 150 },
 ];
 
-export default function AnanthaWalkInPage() {
+export default function SriTayiWalkInPage() {
   const { t, formatCurrency, formatDate, translateStatus, isTelugu } = useAdminLanguage();
-  const todayStr = new Date().toISOString().split('T')[0];
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  const todayStr = getISTTodayKey();
+  const tomorrow = new Date(`${todayStr}T00:00:00Z`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
   const tomorrowStr = tomorrow.toISOString().split('T')[0];
 
   // Data sources
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [physicalRooms, setPhysicalRooms] = useState<PhysicalRoom[]>([]);
+  const [allBookings, setAllBookings] = useState<Booking[]>([]);
   const [services] = useState<AdditionalServiceItem[]>(DEFAULT_ADDITIONAL_SERVICES);
   const [loadingInitial, setLoadingInitial] = useState(true);
 
@@ -120,6 +139,27 @@ export default function AnanthaWalkInPage() {
   const [discountReason, setDiscountReason] = useState<string>('');
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
   const [pricingMode, setPricingMode] = useState<PricingMode>('gst_exclusive');
+
+  // Channel & OTA Mode State
+  const [channelMode, setChannelMode] = useState<'direct' | 'ota'>('direct');
+  const [otaPlatforms, setOtaPlatforms] = useState<OtaPlatformConfig[]>(DEFAULT_WALKIN_OTA_PLATFORMS);
+  const [selectedOtaPlatform, setSelectedOtaPlatform] = useState<string>('booking_com');
+  const [customOtaPlatformName, setCustomOtaPlatformName] = useState<string>('');
+  const [otaVoucherId, setOtaVoucherId] = useState<string>('');
+  const [checkingOtaVoucher, setCheckingOtaVoucher] = useState<boolean>(false);
+  const [duplicateOtaBooking, setDuplicateOtaBooking] = useState<Booking | null>(null);
+  const [otaTotalAmount, setOtaTotalAmount] = useState<string>('');
+  const [otaPaymentResponsibility, setOtaPaymentResponsibility] =
+    useState<OtaPaymentResponsibility>('prepaid_by_ota');
+  const [otaPaymentReference, setOtaPaymentReference] = useState<string>('');
+
+  // Future advance unassigned category-hold option
+  const [assignRoomLater, setAssignRoomLater] = useState<boolean>(false);
+  const [unassignedRoomsCount, setUnassignedRoomsCount] = useState<number>(1);
+  const [activeCashShiftOpen, setActiveCashShiftOpen] = useState<boolean | null>(null);
+  const prevIsFutureRef = useRef<boolean>(false);
+  const prefillAppliedRef = useRef<boolean>(false);
+  const keepPreselectedRoomRef = useRef<boolean>(false);
 
   // Payment & check-in
   const [instantCheckIn, setInstantCheckIn] = useState(true);
@@ -160,7 +200,7 @@ export default function AnanthaWalkInPage() {
   const [rfidSelectedRoom, setRfidSelectedRoom] = useState('');
   const [rfidCardUid, setRfidCardUid] = useState('');
   const [rfidIsEncoding, setRfidIsEncoding] = useState(false);
-  const [rfidBridgeOnline, setRfidBridgeOnline] = useState(true);
+  const [rfidBridgeOnline, setRfidBridgeOnline] = useState(false);
   const [rfidBridgeDetails, setRfidBridgeDetails] = useState<{ port?: number; readerType?: number; service?: string }>({});
   const [isRecheckingBridge, setIsRecheckingBridge] = useState(false);
   const [isReadingPhysicalCard, setIsReadingPhysicalCard] = useState(false);
@@ -254,6 +294,12 @@ export default function AnanthaWalkInPage() {
         const rms: PhysicalRoom[] = data.rooms || [];
         setCategories(cats);
         setPhysicalRooms(rms);
+        if (Array.isArray(data.bookings)) {
+          setAllBookings(data.bookings);
+        }
+        if (data.cashBalance !== undefined) {
+          setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
+        }
 
         if (cats.length > 0) {
           setSelectedCategoryId((prev) => {
@@ -289,9 +335,138 @@ export default function AnanthaWalkInPage() {
   useEffect(() => {
     fetchData();
     loadWalkInQueue();
+    fetchConfiguredOtaPlatforms().then(setOtaPlatforms);
     const interval = setInterval(loadWalkInQueue, 8000);
     return () => clearInterval(interval);
   }, [fetchData, loadWalkInQueue]);
+
+  // Apply deep-link query params (?channel=ota, ?room=, ?categoryId=, ?checkIn=, guest fields)
+  useEffect(() => {
+    if (prefillAppliedRef.current || categories.length === 0 || physicalRooms.length === 0) return;
+    if (typeof window === 'undefined') return;
+    prefillAppliedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const channelParam = params.get('channel');
+    const checkInParam = params.get('checkIn');
+    const checkOutParam = params.get('checkOut');
+    const roomParam = params.get('room') || params.get('roomNumber');
+    const catParam = params.get('categoryId');
+    const guestNameParam = params.get('guestName');
+    const guestPhoneParam = params.get('guestPhone');
+    const guestEmailParam = params.get('guestEmail');
+
+    if (channelParam === 'ota') setChannelMode('ota');
+    if (guestNameParam) setGuestName(guestNameParam);
+    if (guestPhoneParam) setGuestPhone(guestPhoneParam);
+    if (guestEmailParam) setGuestEmail(guestEmailParam);
+
+    const targetRoom = roomParam
+      ? physicalRooms.find((pr) => pr.room_number === roomParam || pr.id === roomParam)
+      : undefined;
+    if (targetRoom) {
+      keepPreselectedRoomRef.current = true;
+      const matchedCat = categories.find((c) => isCategoryMatch(c.id, targetRoom.category_id));
+      if (matchedCat) setSelectedCategoryId(matchedCat.id);
+      setSelectedRoomNumber(targetRoom.room_number);
+      setAssignRoomLater(false);
+      setSelectedRooms([
+        {
+          roomId: targetRoom.id,
+          roomNumber: targetRoom.room_number,
+          categoryId: matchedCat?.id || targetRoom.category_id,
+          categoryName: matchedCat?.name || targetRoom.category_name || 'Standard Room',
+          basePrice: matchedCat?.base_price_per_night || 2100,
+          floorNumber: targetRoom.floor_number,
+        },
+      ]);
+    } else if (catParam) {
+      const matchedCat = categories.find((c) => isCategoryMatch(c.id, catParam) || c.id === catParam);
+      if (matchedCat) setSelectedCategoryId(matchedCat.id);
+    }
+
+    if (checkInParam && /^\d{4}-\d{2}-\d{2}$/.test(checkInParam)) {
+      setCheckInDate(checkInParam);
+      if (checkOutParam && /^\d{4}-\d{2}-\d{2}$/.test(checkOutParam) && checkOutParam > checkInParam) {
+        setCheckOutDate(checkOutParam);
+      } else {
+        const nextD = new Date(`${checkInParam}T00:00:00Z`);
+        nextD.setUTCDate(nextD.getUTCDate() + 1);
+        setCheckOutDate(nextD.toISOString().split('T')[0]);
+      }
+      if (checkInParam > todayStr) {
+        setInstantCheckIn(false);
+        setAssignRoomLater(!targetRoom);
+      }
+    }
+  }, [categories, physicalRooms, todayStr]);
+
+  // Real-time OTA duplicate voucher check
+  useEffect(() => {
+    if (channelMode !== 'ota') {
+      setDuplicateOtaBooking(null);
+      setCheckingOtaVoucher(false);
+      return;
+    }
+    const trimmed = otaVoucherId.trim();
+    if (!trimmed || trimmed.length < 3) {
+      setDuplicateOtaBooking(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setCheckingOtaVoucher(true);
+      const res = await validateOtaVoucherDuplicate(selectedOtaPlatform, trimmed);
+      setDuplicateOtaBooking(res.isDuplicate ? res.existingReservation : null);
+      setCheckingOtaVoucher(false);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [channelMode, selectedOtaPlatform, otaVoucherId]);
+
+  const isFutureStay = Boolean(checkInDate && checkInDate > todayStr);
+
+  // Auto-toggle check-in & optional room hold when moving between today & future stay dates
+  useEffect(() => {
+    if (isFutureStay && instantCheckIn) {
+      setInstantCheckIn(false);
+    }
+    if (isFutureStay && !prevIsFutureRef.current) {
+      if (keepPreselectedRoomRef.current) {
+        keepPreselectedRoomRef.current = false;
+      } else {
+        setAssignRoomLater(true);
+      }
+    } else if (!isFutureStay && prevIsFutureRef.current) {
+      setAssignRoomLater(false);
+    }
+    prevIsFutureRef.current = isFutureStay;
+  }, [isFutureStay, instantCheckIn]);
+
+  const effectiveAssignRoomLater = isFutureStay && assignRoomLater;
+  const requiresCounterPayment = !(channelMode === 'ota' && otaPaymentResponsibility === 'prepaid_by_ota');
+
+  // Helper: check if room is free for currently selected [checkInDate, checkOutDate]
+  const isRoomBlockedForDates = useCallback(
+    (room: PhysicalRoom) => {
+      if (!room.is_active || room.operational_status === 'maintenance' || room.operational_status === 'out_of_service') {
+        return true;
+      }
+      if (!isFutureStay && room.operational_status === 'occupied') {
+        return true;
+      }
+      if (checkInDate && checkOutDate && allBookings.length > 0) {
+        return allBookings.some((b) => {
+          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
+          const matches =
+            b.assigned_room_id === room.id ||
+            b.assigned_room_number === room.room_number ||
+            (b.assigned_room_numbers && b.assigned_room_numbers.includes(room.room_number));
+          if (!matches) return false;
+          return b.check_in_date < checkOutDate && b.check_out_date > checkInDate;
+        });
+      }
+      return false;
+    },
+    [allBookings, checkInDate, checkOutDate, isFutureStay]
+  );
 
   // When room category changes, pick first available physical room (or retain multi-selection)
   const handleRoomTypeChange = (catId: string) => {
@@ -301,7 +476,10 @@ export default function AnanthaWalkInPage() {
     if (!multiRoomMode || selectedRooms.length <= 1) {
       const cat = categories.find((c) => c.id === catId);
       const matchingPhys = physicalRooms.filter(
-        (pr) => isCategoryMatch(pr.category_id, catId) && pr.operational_status === 'available' && pr.housekeeping_status === 'clean'
+        (pr) =>
+          isCategoryMatch(pr.category_id, catId) &&
+          !isRoomBlockedForDates(pr) &&
+          (isFutureStay || pr.housekeeping_status === 'clean')
       );
       if (matchingPhys.length > 0) {
         setSelectedRoomNumber(matchingPhys[0].room_number);
@@ -324,7 +502,7 @@ export default function AnanthaWalkInPage() {
 
   // Toggle selection of a physical room in single or multi-room mode
   const handleToggleRoomSelection = (room: PhysicalRoom) => {
-    if (room.operational_status !== 'available' || room.housekeeping_status !== 'clean') {
+    if (isRoomBlockedForDates(room) || (!isFutureStay && room.housekeeping_status !== 'clean')) {
       return;
     }
 
@@ -391,6 +569,10 @@ export default function AnanthaWalkInPage() {
 
   // Multi-room subtotal calculation across all selected rooms
   const roomSubtotal = useMemo(() => {
+    if (effectiveAssignRoomLater) {
+      const rate = customRate && Number(customRate) > 0 ? Number(customRate) : (selectedCategory?.base_price_per_night || 2100);
+      return rate * numNights * Math.max(1, unassignedRoomsCount);
+    }
     if (selectedRooms.length === 0) {
       const fallbackRate = customRate && Number(customRate) > 0 ? Number(customRate) : (selectedCategory?.base_price_per_night || 2100);
       return fallbackRate * numNights;
@@ -404,10 +586,14 @@ export default function AnanthaWalkInPage() {
           : r.basePrice;
       return acc + nightly * numNights;
     }, 0);
-  }, [selectedRooms, numNights, customRate, selectedCategory]);
+  }, [effectiveAssignRoomLater, unassignedRoomsCount, selectedRooms, numNights, customRate, selectedCategory]);
 
   const effectiveNightlyRate =
-    selectedRooms.length > 0 ? Math.round(roomSubtotal / numNights) : (selectedCategory?.base_price_per_night || 2100);
+    effectiveAssignRoomLater
+      ? Math.round(roomSubtotal / (numNights * Math.max(1, unassignedRoomsCount)))
+      : selectedRooms.length > 0
+      ? Math.round(roomSubtotal / numNights)
+      : (selectedCategory?.base_price_per_night || 2100);
 
   const servicesSubtotal = selectedServices.reduce((acc, sId) => {
     const s = services.find((srv) => srv.id === sId);
@@ -416,38 +602,102 @@ export default function AnanthaWalkInPage() {
 
   const discountAmount = Math.max(0, Number(discountInr) || 0);
   const rawSubtotal = Math.max(0, roomSubtotal + servicesSubtotal - discountAmount);
+  const otaPriceNum = Math.max(0, Number(otaTotalAmount) || 0);
   // 5% standard GST per luxury room guidelines
   const taxPercentage = 5;
   let taxableSubtotal = rawSubtotal;
   let taxesInr = Math.round(taxableSubtotal * (taxPercentage / 100));
   let totalAmountInr = taxableSubtotal + taxesInr;
 
-  if (pricingMode === 'gst_inclusive') {
+  if (channelMode === 'ota') {
+    const otaBreakdown = computeGstBreakdown(otaPriceNum + servicesSubtotal, pricingMode, taxPercentage);
+    taxableSubtotal = otaBreakdown.taxable;
+    taxesInr = otaBreakdown.tax;
+    totalAmountInr = otaBreakdown.total;
+  } else if (pricingMode === 'gst_inclusive') {
     totalAmountInr = rawSubtotal;
     taxableSubtotal = Math.round((totalAmountInr * 100) / (100 + taxPercentage));
     taxesInr = totalAmountInr - taxableSubtotal;
   }
 
-  // Auto-sync paid amount when total changes if not manually edited by user
+  // Auto-sync paid amount when total or payment mode changes if not manually edited
   useEffect(() => {
+    if (!requiresCounterPayment) {
+      setAmountPaid('0');
+      setCashTendered(0);
+      return;
+    }
     if (!hasManualAmountPaid) {
       setAmountPaid(totalAmountInr.toString());
     }
-  }, [totalAmountInr, hasManualAmountPaid]);
+  }, [totalAmountInr, hasManualAmountPaid, requiresCounterPayment]);
 
   // Auto-sync cash tendered to paid amount if not manually edited by user
   useEffect(() => {
-    if (!hasManualCashTendered && paymentMethod === 'cash') {
-      const pNum = Number(amountPaid) || totalAmountInr;
-      setCashTendered(pNum);
+    if (!requiresCounterPayment) {
+      setCashTendered(0);
+      return;
     }
-  }, [amountPaid, totalAmountInr, hasManualCashTendered, paymentMethod]);
+    if (!hasManualCashTendered && paymentMethod === 'cash') {
+      const pNum = amountPaid !== '' ? Number(amountPaid) : totalAmountInr;
+      setCashTendered(Number.isFinite(pNum) ? pNum : 0);
+    }
+  }, [amountPaid, totalAmountInr, hasManualCashTendered, paymentMethod, requiresCounterPayment]);
 
-  const rawAmountPaid = Number(amountPaid);
-  const paidAmountNum = isNaN(rawAmountPaid) ? 0 : Math.max(0, rawAmountPaid);
-  const excessDeposit = Math.max(0, paidAmountNum - totalAmountInr);
-  const balanceDue = Math.max(0, totalAmountInr - paidAmountNum);
-  const changeToReturn = paymentMethod === 'cash' ? Math.max(0, cashTendered - paidAmountNum) : 0;
+  const rawAmountPaid = requiresCounterPayment ? Number(amountPaid) : 0;
+  const paidAmountNum = !requiresCounterPayment
+    ? 0
+    : isNaN(rawAmountPaid)
+    ? 0
+    : Math.max(0, rawAmountPaid);
+  const displayedPaidCredit =
+    channelMode === 'ota' && otaPaymentResponsibility === 'prepaid_by_ota'
+      ? totalAmountInr
+      : paidAmountNum;
+  const excessDeposit = requiresCounterPayment ? Math.max(0, paidAmountNum - totalAmountInr) : 0;
+  const balanceDue = Math.max(0, totalAmountInr - displayedPaidCredit);
+  const changeToReturn =
+    requiresCounterPayment && paymentMethod === 'cash' ? Math.max(0, cashTendered - paidAmountNum) : 0;
+
+  const getCategoryAvailableCount = useCallback(
+    (catId: string) => {
+      const freePhys = physicalRooms.filter(
+        (pr) =>
+          isCategoryMatch(pr.category_id, catId) &&
+          !isRoomBlockedForDates(pr) &&
+          (isFutureStay || pr.housekeeping_status === 'clean')
+      ).length;
+      const unassignedHeld = allBookings
+        .filter((b) => {
+          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
+          if (!isCategoryMatch(b.category_id, catId)) return false;
+          const hasAssigned =
+            Boolean(b.assigned_room_number) ||
+            (Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0);
+          if (hasAssigned) return false;
+          return Boolean(checkInDate && checkOutDate && b.check_in_date < checkOutDate && b.check_out_date > checkInDate);
+        })
+        .reduce((acc, b) => acc + Math.max(1, Number(b.rooms_count || 1)), 0);
+      return Math.max(0, freePhys - unassignedHeld);
+    },
+    [physicalRooms, isRoomBlockedForDates, isFutureStay, allBookings, checkInDate, checkOutDate]
+  );
+
+  const handleChannelModeChange = (mode: 'direct' | 'ota') => {
+    setChannelMode(mode);
+    setError(null);
+    setHasManualAmountPaid(false);
+    setHasManualCashTendered(false);
+    if (mode === 'ota') {
+      setPricingMode('gst_inclusive');
+      if (!otaTotalAmount && rawSubtotal > 0) {
+        setOtaTotalAmount(rawSubtotal.toString());
+      }
+    } else {
+      setPricingMode('gst_exclusive');
+      setDuplicateOtaBooking(null);
+    }
+  };
 
   const handleResetToFullAmount = () => {
     setHasManualAmountPaid(false);
@@ -474,8 +724,8 @@ export default function AnanthaWalkInPage() {
     e.preventDefault();
     setError(null);
 
-    if (selectedRooms.length === 0 && !selectedRoomNumber) {
-      setError('Please select at least one available physical room number.');
+    if (!effectiveAssignRoomLater && selectedRooms.length === 0 && !selectedRoomNumber) {
+      setError('Please select at least one available physical room number (or enable "Assign Room Later" for future dates).');
       return;
     }
     if (!guestName.trim()) {
@@ -486,90 +736,162 @@ export default function AnanthaWalkInPage() {
       setError('Guest mobile number is required.');
       return;
     }
+
+    if (channelMode === 'ota') {
+      if (!selectedOtaPlatform) {
+        setError('Please select an OTA platform.');
+        return;
+      }
+      if (selectedOtaPlatform === 'other_ota' && !customOtaPlatformName.trim()) {
+        setError('Please enter the custom OTA / travel agent name.');
+        return;
+      }
+      if (selectedOtaPlatform !== 'other_ota' && !otaVoucherId.trim()) {
+        setError('Please enter the OTA Booking / Voucher ID.');
+        return;
+      }
+      if (duplicateOtaBooking) {
+        setError(
+          `Voucher '${otaVoucherId.trim()}' already exists on Booking ${duplicateOtaBooking.booking_reference} (${duplicateOtaBooking.guest_name}).`
+        );
+        return;
+      }
+      if (otaPriceNum <= 0) {
+        setError('Please enter the OTA booking amount (₹).');
+        return;
+      }
+    }
+
     const cleanManualId = guestIdProofNumber.trim().replace(/\s+/g, '').toUpperCase();
-    if (!cleanManualId) {
-      setError('Government ID Proof Number is mandatory for Indian statutory hotel compliance.');
+    const idIsMandatoryNow = !isFutureStay;
+    if (idIsMandatoryNow && !cleanManualId) {
+      setError('Government ID Proof Number is mandatory for same-day check-in compliance.');
       return;
     }
-    if (guestIdProofType.toLowerCase().includes('aadhaar')) {
-      const numericAadhaar = cleanManualId.replace(/\D/g, '');
-      if (numericAadhaar.length !== 12) {
-        setError('Please enter the full 12-digit Aadhaar Card number.');
+    if (cleanManualId) {
+      if (guestIdProofType.toLowerCase().includes('aadhaar')) {
+        const numericAadhaar = cleanManualId.replace(/\D/g, '');
+        if (numericAadhaar.length !== 12) {
+          setError('Please enter the full 12-digit Aadhaar Card number.');
+          return;
+        }
+      } else if (guestIdProofType.toLowerCase().includes('pan')) {
+        if (cleanManualId.length !== 10) {
+          setError('PAN Card number must be exactly 10 alphanumeric characters.');
+          return;
+        }
+      } else if (cleanManualId.length < 6) {
+        setError('Please enter the complete full Government ID number.');
         return;
       }
-    } else if (guestIdProofType.toLowerCase().includes('pan')) {
-      if (cleanManualId.length !== 10) {
-        setError('PAN Card number must be exactly 10 alphanumeric characters.');
-        return;
-      }
-    } else if (cleanManualId.length < 6) {
-      setError('Please enter the complete full Government ID number.');
-      return;
     }
 
     try {
       setSubmitting(true);
 
-      const uniquePayRefSuffix = `${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
-      let pMethod: 'cash' | 'upi' | 'card' = paymentMethod;
-      let finalPayRef = transactionRef.trim();
-      if (!finalPayRef) {
-        if (pMethod === 'cash') finalPayRef = `FD-CASH-${uniquePayRefSuffix}-₹${paidAmountNum}`;
-        else if (pMethod === 'upi') finalPayRef = upiUtr.trim() ? `UPI-UTR-${upiUtr.trim().toUpperCase()}-${uniquePayRefSuffix}` : `UPI-VERIFIED-${uniquePayRefSuffix}`;
-        else if (pMethod === 'card') finalPayRef = `POS-${cardNetwork.toUpperCase()}-${cardLast4.trim() ? `****${cardLast4.trim()}` : 'CARD'}-${cardAuthCode.trim() ? cardAuthCode.trim().toUpperCase() : 'AUTH'}-${uniquePayRefSuffix}`;
-      }
+      const pMethod: 'cash' | 'upi' | 'card' = paymentMethod;
+      const finalPayRef =
+        requiresCounterPayment && paidAmountNum > 0
+          ? buildCounterPaymentReference(pMethod, paidAmountNum, {
+              upiUtr,
+              cardNetwork,
+              cardLast4,
+              cardAuthCode,
+              manualRef: transactionRef,
+            })
+          : undefined;
+
+      const selectedOtaMeta = otaPlatforms.find((p) => p.id === selectedOtaPlatform);
+      const resolvedOtaName =
+        selectedOtaPlatform === 'other_ota' && customOtaPlatformName.trim()
+          ? customOtaPlatformName.trim()
+          : selectedOtaMeta?.name || selectedOtaPlatform;
 
       const notesArr = [
         frontDeskNotes.trim() || null,
-        discountAmount > 0 ? `Discount ₹${discountAmount}: ${discountReason || 'Front Desk Discount'}` : null,
+        channelMode === 'ota' ? `OTA Channel: ${resolvedOtaName} (${otaPaymentResponsibility === 'prepaid_by_ota' ? 'Prepaid via OTA' : 'Pay at Hotel'})` : null,
+        channelMode === 'direct' && discountAmount > 0 ? `Discount ₹${discountAmount}: ${discountReason || 'Front Desk Discount'}` : null,
         selectedServices.length > 0 ? `Add-ons: ${selectedServices.join(', ')}` : null,
-        pMethod === 'cash' ? `Cash Collected: ₹${paidAmountNum}${cashTendered > paidAmountNum ? ` (Tendered ₹${cashTendered}, Change ₹${cashTendered - paidAmountNum})` : ''}` : null,
-        pMethod === 'upi' ? `UPI Verified${upiUtr.trim() ? ` | UTR: ${upiUtr.trim()}` : ''}` : null,
-        pMethod === 'card' ? `POS Slip: ${cardNetwork} ${cardLast4.trim() ? `****${cardLast4.trim()}` : ''} ${cardAuthCode.trim() ? `Auth: ${cardAuthCode.trim()}` : ''}`.trim() : null,
+        requiresCounterPayment && paidAmountNum > 0 && pMethod === 'cash'
+          ? `Cash Collected: ₹${paidAmountNum}${cashTendered > paidAmountNum ? ` (Tendered ₹${cashTendered}, Change ₹${cashTendered - paidAmountNum})` : ''}`
+          : null,
+        requiresCounterPayment && paidAmountNum > 0 && pMethod === 'upi' ? `UPI Verified${upiUtr.trim() ? ` | UTR: ${upiUtr.trim()}` : ''}` : null,
+        requiresCounterPayment && paidAmountNum > 0 && pMethod === 'card'
+          ? `POS Slip: ${cardNetwork} ${cardLast4.trim() ? `****${cardLast4.trim()}` : ''} ${cardAuthCode.trim() ? `Auth: ${cardAuthCode.trim()}` : ''}`.trim()
+          : null,
+        balanceDue > 0 ? `Advance Paid: ₹${displayedPaidCredit} | Check-In Balance Due: ₹${balanceDue}` : null,
       ].filter(Boolean).join(' | ');
 
-      const effectiveRooms = selectedRooms.length > 0 ? selectedRooms : [
-        {
-          roomId: selectedRoomNumber,
-          roomNumber: selectedRoomNumber,
-          categoryId: selectedCategoryId,
-          categoryName: selectedCategory?.name || 'Standard Room',
-          basePrice: effectiveNightlyRate,
-          customRate: customRate && Number(customRate) > 0 ? Number(customRate) : undefined,
-        }
-      ];
-
-      const roomsPayload = effectiveRooms.map((r) => ({
-        categoryId: r.categoryId,
-        roomNumber: r.roomNumber,
-        roomId: r.roomId,
-        customRate: r.customRate || r.basePrice,
-      }));
+      const roomsPayload: Array<{
+        categoryId: string;
+        roomNumber?: string;
+        roomId?: string;
+        customRate: number;
+      }> = effectiveAssignRoomLater
+        ? Array.from({ length: Math.max(1, unassignedRoomsCount) }, () => ({
+            categoryId: selectedCategoryId,
+            customRate:
+              channelMode === 'ota'
+                ? Math.round((otaPriceNum / (numNights * Math.max(1, unassignedRoomsCount))) * 100) / 100
+                : customRate && Number(customRate) > 0
+                ? Number(customRate)
+                : selectedCategory?.base_price_per_night || 2100,
+          }))
+        : (selectedRooms.length > 0
+            ? selectedRooms
+            : [
+                {
+                  roomId: selectedRoomNumber,
+                  roomNumber: selectedRoomNumber,
+                  categoryId: selectedCategoryId,
+                  categoryName: selectedCategory?.name || 'Standard Room',
+                  basePrice: effectiveNightlyRate,
+                  customRate: customRate && Number(customRate) > 0 ? Number(customRate) : undefined,
+                },
+              ]
+          ).map((r) => ({
+            categoryId: r.categoryId,
+            roomNumber: r.roomNumber,
+            roomId: r.roomId,
+            customRate: r.customRate || r.basePrice,
+          }));
 
       const res = await adminOperations.statutoryWalkIn({
+        channelMode,
+        ...(channelMode === 'ota'
+          ? {
+              otaPlatform: selectedOtaPlatform,
+              otaPlatformName: resolvedOtaName,
+              otaVoucherId: otaVoucherId.trim(),
+              otaPaymentResponsibility,
+              otaPaymentReference: otaPaymentReference.trim() || undefined,
+              otaTotalAmount: otaPriceNum + servicesSubtotal,
+            }
+          : {}),
         guestName: guestName.trim(),
         guestPhone: guestPhone.trim(),
         guestEmail: guestEmail.trim() || undefined,
         nationality,
         cityOfOrigin: guestCity.trim() || undefined,
-        idProofType: guestIdProofType,
-        idProofNumber: guestIdProofNumber.trim(),
+        idProofType: cleanManualId ? guestIdProofType : undefined,
+        idProofNumber: cleanManualId ? guestIdProofNumber.trim() : undefined,
         purposeOfVisit,
-        categoryId: effectiveRooms[0].categoryId,
-        roomNumber: effectiveRooms[0].roomNumber,
+        categoryId: roomsPayload[0]?.categoryId || selectedCategoryId,
+        roomNumber: effectiveAssignRoomLater ? undefined : roomsPayload[0]?.roomNumber,
         rooms: roomsPayload,
         checkInDate,
         checkOutDate,
         adultsCount: numAdults,
         childrenCount: numChildren,
-        baseTariff: effectiveRooms[0].customRate || effectiveRooms[0].basePrice || effectiveNightlyRate,
-        isTariffOverridden: Boolean(customRate && Number(customRate) > 0),
-        tariffOverrideReason: customRate ? 'Front desk custom rate' : undefined,
-        paymentMethod: pMethod,
+        baseTariff: roomsPayload[0]?.customRate || effectiveNightlyRate,
+        isTariffOverridden: channelMode === 'direct' && Boolean(customRate && Number(customRate) > 0),
+        tariffOverrideReason: channelMode === 'direct' && customRate ? 'Front desk custom rate' : undefined,
+        paymentMethod: requiresCounterPayment ? pMethod : 'online',
         pricingMode,
-        amountCollected: paidAmountNum,
+        amountCollected: requiresCounterPayment ? paidAmountNum : 0,
         paymentReference: finalPayRef,
         issueKeycard: false, // We activate keycard explicitly in post-booking step per user requirement!
+        instantCheckIn: isFutureStay ? false : instantCheckIn,
         specialRequests: notesArr || undefined,
         staffName: 'Front Desk Lead',
       });
@@ -581,7 +903,7 @@ export default function AnanthaWalkInPage() {
       setCreatedReservation(res.booking);
       const initialRoom = res.booking.assigned_room_numbers?.[0] || res.booking.assigned_room_number || selectedRoomNumber;
       setRfidSelectedRoom(initialRoom);
-      setRfidCardUid(`BT-57-${Math.floor(100000 + Math.random() * 900000)}`);
+      setRfidCardUid('');
       setRfidSuccessMessage(null);
       setRfidErrorMessage(null);
       setRfidActivatedCount(0);
@@ -613,7 +935,7 @@ export default function AnanthaWalkInPage() {
       const targetGuestName = createdReservation?.guest_name || guestName.trim() || 'Valued Guest';
       const targetBookingRef = createdReservation?.booking_reference || `TG-W-${Date.now().toString().slice(-6)}`;
       const targetExpiryDate = new Date(
-        `${checkOutDate || createdReservation?.check_out_date || new Date().toISOString().split('T')[0]}T11:00:00+05:30`
+        `${checkOutDate || createdReservation?.check_out_date || getISTTodayKey()}T11:00:00+05:30`
       );
 
       // 1. Issue physical keycard through Be-Tech hardware bridge (strictly perpetual lifetime)
@@ -626,7 +948,11 @@ export default function AnanthaWalkInPage() {
 
       const effectiveCardUid = cardResult.cardNo
         ? `BT-57-${cardResult.cardNo}`
-        : rfidCardUid || `BT-57-${Math.floor(100000 + Math.random() * 900000)}`;
+        : rfidCardUid.trim();
+
+      if (!effectiveCardUid) {
+        throw new Error('Be-Tech USB encoder did not detect a card UID. Place a Mifare keycard flat on the reader or scan it first.');
+      }
 
       // 2. Persist the issued card to database via /api/rfid/cards
       let savedCard: RFIDCard | null = null;
@@ -691,8 +1017,8 @@ export default function AnanthaWalkInPage() {
         `Physical Keycard (SN: ${cardResult.cardNo || effectiveCardUid}) successfully encoded & activated for Room #${rfidSelectedRoom}! Door lock access is live.`
       );
 
-      // Pre-generate fresh sequence for optional next companion card
-      setRfidCardUid(`BT-57-${Math.floor(100000 + Math.random() * 900000)}`);
+      // Clear sequence ready for optional companion card scan
+      setRfidCardUid('');
     } catch (err: any) {
       playChimeSound(false);
       setRfidErrorMessage(err.message || 'Keycard bridge communication failed. Please check USB reader connection.');
@@ -833,6 +1159,13 @@ export default function AnanthaWalkInPage() {
     setTapTestStatus(null);
     setSelectedRooms([]);
     setMultiRoomMode(false);
+    setOtaVoucherId('');
+    setOtaTotalAmount('');
+    setOtaPaymentReference('');
+    setCustomOtaPlatformName('');
+    setDuplicateOtaBooking(null);
+    setAssignRoomLater(false);
+    setUnassignedRoomsCount(1);
     fetchData();
     loadWalkInQueue();
   };
@@ -872,7 +1205,7 @@ export default function AnanthaWalkInPage() {
   };
 
   return (
-    <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto w-full p-4 sm:p-6 lg:p-8">
+    <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto w-full min-w-0 pb-24 md:pb-6">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6D9C5]">
         <div>
@@ -1037,12 +1370,21 @@ export default function AnanthaWalkInPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                    {createdReservation.status === 'checked_in' ? 'Guest Checked In' : 'Walk-In Confirmed'}
+                    {createdReservation.status === 'checked_in' ? 'Guest Checked In' : 'Reservation Confirmed'}
                   </span>
+                  {createdReservation.ota_platform_name && (
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[#8D672F] bg-[#FAF6EE] px-2.5 py-0.5 rounded-full border border-[#D8AD56]/50">
+                      {createdReservation.ota_platform_name}
+                      {createdReservation.ota_voucher_id ? ` • ${createdReservation.ota_voucher_id}` : ''}
+                    </span>
+                  )}
                   <span className="text-xs text-[#786A5B]">Ref: <b>{createdReservation.booking_reference}</b></span>
                 </div>
                 <h2 className="text-lg sm:text-xl font-serif font-bold text-[#33271D] mt-1">
-                  Room {createdReservation.assigned_room_number} &mdash; {createdReservation.guest_name}
+                  {createdReservation.assigned_room_number
+                    ? `Room ${createdReservation.assigned_room_number}`
+                    : `${Math.max(1, Number(createdReservation.rooms_count || 1))} Room${Number(createdReservation.rooms_count || 1) > 1 ? 's' : ''} (To Assign at Check-In)`}{' '}
+                  &mdash; {createdReservation.guest_name}
                 </h2>
               </div>
             </div>
@@ -1078,7 +1420,9 @@ export default function AnanthaWalkInPage() {
               <span className="text-base font-bold text-[#33271D]">
                 {createdReservation.assigned_room_numbers && createdReservation.assigned_room_numbers.length > 1
                   ? `Rooms #${createdReservation.assigned_room_numbers.join(', #')}`
-                  : `Room ${createdReservation.assigned_room_number || createdReservation.room_number}`}
+                  : createdReservation.assigned_room_number || createdReservation.room_number
+                  ? `Room ${createdReservation.assigned_room_number || createdReservation.room_number}`
+                  : 'To Assign at Check-In'}
               </span>
               <span className="text-[11px] text-[#786A5B] block">{createdReservation.category_name}</span>
             </div>
@@ -1089,16 +1433,25 @@ export default function AnanthaWalkInPage() {
             </div>
             <div className="p-4 rounded-2xl bg-[#F8F3E9]/50 border border-[#E6D9C5]/80">
               <span className="text-[#786A5B] block mb-1">Government ID</span>
-              <span className="text-base font-bold text-[#33271D] uppercase">{createdReservation.id_proof_type || guestIdProofType}</span>
-              <span className="text-[11px] text-[#786A5B] block font-mono">{createdReservation.id_proof_number || guestIdProofNumber}</span>
+              <span className="text-base font-bold text-[#33271D] uppercase">
+                {createdReservation.id_proof_number ? (createdReservation.id_proof_type || guestIdProofType) : 'Pending Check-In'}
+              </span>
+              <span className="text-[11px] text-[#786A5B] block font-mono">
+                {createdReservation.id_proof_number || guestIdProofNumber || 'Verify on arrival'}
+              </span>
             </div>
             <div className="p-4 rounded-2xl bg-[#F8F3E9]/50 border border-[#E6D9C5]/80">
               <span className="text-[#786A5B] block mb-1">Payment Status</span>
               <span className="text-base font-bold text-emerald-700 capitalize">
-                {createdReservation.payment_status} (₹{createdReservation.paid_amount?.toLocaleString('en-IN')})
+                {createdReservation.ota_payment_responsibility === 'prepaid_by_ota'
+                  ? `Prepaid via OTA (₹${(createdReservation.paid_amount ?? createdReservation.total_amount ?? 0).toLocaleString('en-IN')})`
+                  : `${createdReservation.payment_status} (₹${(createdReservation.paid_amount ?? 0).toLocaleString('en-IN')})`}
               </span>
               <span className="text-[11px] text-[#786A5B] block">
                 Total Folio: ₹{createdReservation.total_amount?.toLocaleString('en-IN')}
+                {(createdReservation.total_amount || 0) - (createdReservation.paid_amount || 0) > 0
+                  ? ` • Due at Check-In: ₹${((createdReservation.total_amount || 0) - (createdReservation.paid_amount || 0)).toLocaleString('en-IN')}`
+                  : ''}
               </span>
             </div>
           </div>
@@ -1128,7 +1481,9 @@ export default function AnanthaWalkInPage() {
                     </div>
                     <div className="text-right">
                       <div className="font-semibold text-[#8D672F]">₹{rm.price_per_night?.toLocaleString('en-IN')}<span className="text-[9px] text-[#786A5B]">/nt</span></div>
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 font-medium">Checked In</span>
+                      <span className={`text-[9px] px-1.5 py-0.2 rounded font-medium ${createdReservation.status === 'checked_in' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                        {createdReservation.status === 'checked_in' ? 'Checked In' : 'Reserved'}
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -1136,7 +1491,32 @@ export default function AnanthaWalkInPage() {
             </div>
           )}
 
-          {/* DEDICATED RFID KEYCARD ACTIVATION MODULE (POST CONFIRMATION) */}
+          {/* DEDICATED RFID KEYCARD ACTIVATION MODULE (ONLY FOR ACTIVE CHECKED-IN STAYS) */}
+          {createdReservation.status !== 'checked_in' ? (
+            <div className="p-5 sm:p-6 rounded-3xl bg-amber-50 border border-amber-200 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-800 shrink-0">
+                  <Calendar className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-serif text-base font-bold text-amber-950">
+                    Advance Reservation Confirmed for {createdReservation.check_in_date}
+                  </h3>
+                  <p className="text-xs text-amber-900/80 mt-0.5">
+                    {rfidSelectedRoom
+                      ? `Room #${rfidSelectedRoom} stays unaffected in today's inventory until check-in on arrival day. Physical RFID keycard encoding will be enabled when checking the guest in.`
+                      : `Category ${createdReservation.category_name || 'inventory'} is held for arrival on ${createdReservation.check_in_date}. You can assign a physical room and encode RFID keycards on check-in day.`}
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/admin/bookings"
+                className="px-4 py-2 rounded-xl bg-[#21180F] text-white text-xs font-semibold hover:bg-black transition-colors shrink-0 text-center"
+              >
+                View in Bookings
+              </Link>
+            </div>
+          ) : (
           <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-[#21180F] via-[#2D1F14] to-[#21180F] text-white border-2 border-[#D8AD56] shadow-2xl space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10">
               <div className="flex items-center gap-3">
@@ -1239,7 +1619,7 @@ export default function AnanthaWalkInPage() {
                             setRfidSelectedRoom(rNum);
                             setRfidSuccessMessage(null);
                             setRfidErrorMessage(null);
-                            setRfidCardUid(`BT-57-${Math.floor(100000 + Math.random() * 900000)}`);
+                            setRfidCardUid('');
                           }}
                           className={`px-2.5 py-1.5 rounded-lg font-mono font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
                             isSelected
@@ -1317,7 +1697,7 @@ export default function AnanthaWalkInPage() {
               </div>
             </div>
 
-            {/* Active Guest Cards List & Door Testing */}
+            {/* Active Guest Cards List */}
             {activeGuestCards.length > 0 && (
               <div className="p-4 rounded-2xl bg-black/40 border border-[#D8AD56]/30 space-y-3">
                 <div className="flex items-center justify-between">
@@ -1326,7 +1706,7 @@ export default function AnanthaWalkInPage() {
                     Active Keycards for Room #{rfidSelectedRoom} ({activeGuestCards.filter((c) => (c.assigned_room_number || c.room_number) === rfidSelectedRoom).length} of {activeGuestCards.length} Total)
                   </span>
                   <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-400/30">
-                    Door Locks Synchronized
+                    Encoded for Room #{rfidSelectedRoom}
                   </span>
                 </div>
 
@@ -1346,7 +1726,7 @@ export default function AnanthaWalkInPage() {
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-bold text-amber-300">{card.card_uid}</span>
                             <span className={`text-[9px] px-2 py-0.2 rounded-full font-semibold ${card.status === 'active' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-rose-500/20 text-rose-300 border border-rose-400/40'}`}>
-                              {card.status === 'active' ? 'ðŸŸ¢ Active & Authorized' : 'ðŸ”´ Inactive / Revoked'}
+                              {card.status === 'active' ? 'Active & Authorized' : 'Inactive / Revoked'}
                             </span>
                           </div>
                           <span className="text-[10px] text-[#E6D9C5]/70">
@@ -1356,16 +1736,6 @@ export default function AnanthaWalkInPage() {
                       </div>
 
                       <div className="flex items-center gap-2 self-end sm:self-auto">
-                        <button
-                          type="button"
-                          onClick={() => handleTestDoorTap(card.card_uid)}
-                          disabled={isTestingTap || card.status !== 'active'}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-400/50 text-emerald-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition-all"
-                          title="Simulate door tap to test door unlock"
-                        >
-                          <Unlock className="w-3 h-3 text-emerald-300" />
-                          <span>Test Door Tap</span>
-                        </button>
                         {card.status === 'active' && (
                           <button
                             type="button"
@@ -1404,20 +1774,94 @@ export default function AnanthaWalkInPage() {
                 ) : (
                   <>
                     <Zap className="w-4 h-4 text-[#21180F]" />
-                    <span>{rfidActivatedCount > 0 ? '+ Encode Additional Keycard' : 'âš¡ Activate Physical Keycard Now'}</span>
+                    <span>{rfidActivatedCount > 0 ? '+ Encode Additional Keycard' : 'Activate Physical Keycard Now'}</span>
                   </>
                 )}
               </button>
             </div>
           </div>
+          )}
         </div>
       )}
 
       {/* Main Terminal Grid (Shown when creating a new walk-in) */}
       {!createdReservation && (
         <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
-          {/* Left Column: Guest & Room Form (8 cols) */}
+          {/* Left Column: Channel Switcher, OTA & Guest/Room Form (8 cols) */}
           <div className="lg:col-span-8 space-y-6">
+            {/* Booking Channel Switcher: Direct Walk-In vs OTA Booking */}
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-[#E6D9C5] shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] uppercase font-bold tracking-widest text-[#8D672F] block">
+                    Booking Channel
+                  </span>
+                  <h2 className="font-serif font-bold text-base text-[#33271D]">
+                    Direct Counter Walk-In or OTA Platform Booking
+                  </h2>
+                </div>
+                <div className="inline-flex rounded-2xl bg-[#FAF6EE] p-1 border border-[#E6D9C5]">
+                  <button
+                    type="button"
+                    onClick={() => handleChannelModeChange('direct')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                      channelMode === 'direct'
+                        ? 'bg-[#21180F] text-[#D8AD56] shadow-xs'
+                        : 'text-[#786A5B] hover:text-[#33271D]'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Direct Walk-In</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChannelModeChange('ota')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                      channelMode === 'ota'
+                        ? 'bg-[#21180F] text-[#D8AD56] shadow-xs'
+                        : 'text-[#786A5B] hover:text-[#33271D]'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>OTA Booking</span>
+                  </button>
+                </div>
+              </div>
+
+              {channelMode === 'ota' && (
+                <OtaBookingFields
+                  platforms={otaPlatforms}
+                  selectedPlatform={selectedOtaPlatform}
+                  onPlatformChange={setSelectedOtaPlatform}
+                  customPlatformName={customOtaPlatformName}
+                  onCustomPlatformNameChange={setCustomOtaPlatformName}
+                  otaVoucherId={otaVoucherId}
+                  onVoucherIdChange={setOtaVoucherId}
+                  duplicateBooking={duplicateOtaBooking}
+                  checkingVoucher={checkingOtaVoucher}
+                  otaTotalAmount={otaTotalAmount}
+                  onOtaTotalAmountChange={(val) => {
+                    setOtaTotalAmount(val);
+                    setHasManualAmountPaid(false);
+                  }}
+                  pricingMode={pricingMode}
+                  onPricingModeChange={(mode) => {
+                    setPricingMode(mode);
+                    setHasManualAmountPaid(false);
+                  }}
+                  paymentResponsibility={otaPaymentResponsibility}
+                  onPaymentResponsibilityChange={(val) => {
+                    setOtaPaymentResponsibility(val);
+                    setHasManualAmountPaid(false);
+                  }}
+                  otaPaymentReference={otaPaymentReference}
+                  onOtaPaymentReferenceChange={setOtaPaymentReference}
+                  standardRackEstimate={rawSubtotal}
+                  variant="light"
+                />
+              )}
+            </div>
+
             {/* 1. Stay & Room Assignment */}
             <div className="bg-white rounded-3xl p-4 sm:p-7 border border-[#E6D9C5] shadow-xs space-y-4 sm:space-y-5">
               <div className="flex items-center space-x-2 pb-3 border-b border-[#E6D9C5]">
@@ -1425,7 +1869,7 @@ export default function AnanthaWalkInPage() {
                   1
                 </div>
                 <h3 className="font-serif font-bold text-base text-[#33271D]">
-                  Room Category & Physical Room Allocation
+                  Stay Dates, Category &amp; Room Allocation
                 </h3>
               </div>
 
@@ -1450,15 +1894,78 @@ export default function AnanthaWalkInPage() {
                 </div>
               </div>
 
+              {/* Future Advance Stay Mode Banner */}
+              {isFutureStay && (
+                <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="text-xs text-amber-950">
+                      <span className="font-bold flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Future Advance Booking ({checkInDate} to {checkOutDate})</span>
+                      </span>
+                      <p className="text-[11px] text-amber-900/80 mt-0.5">
+                        Physical room selection and Government ID are optional right now and can be completed on arrival at Check-In.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAssignRoomLater(true)}
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                        assignRoomLater
+                          ? 'bg-[#21180F] text-[#D8AD56] border-[#21180F] shadow-xs'
+                          : 'bg-white text-[#786A5B] border-[#E6D9C5] hover:bg-[#FAF6EE]'
+                      }`}
+                    >
+                      Assign Room Later at Check-In (Hold Category)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssignRoomLater(false)}
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                        !assignRoomLater
+                          ? 'bg-[#21180F] text-[#D8AD56] border-[#21180F] shadow-xs'
+                          : 'bg-white text-[#786A5B] border-[#E6D9C5] hover:bg-[#FAF6EE]'
+                      }`}
+                    >
+                      Assign Specific Room Number(s) Now
+                    </button>
+                  </div>
+                  {requiresCounterPayment && (
+                    <div className="pt-2 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="text-amber-950 font-medium">
+                        Advance Payment Now:{' '}
+                        <strong className="font-mono text-emerald-800">₹{paidAmountNum.toLocaleString('en-IN')}</strong>
+                        <span className="mx-1.5 text-amber-400">|</span>
+                        Check-In Balance:{' '}
+                        <strong className="font-mono text-amber-900">₹{balanceDue.toLocaleString('en-IN')}</strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById('walkin-amount-collected-input');
+                          if (el) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            setTimeout(() => (el as HTMLInputElement).focus(), 250);
+                          }
+                        }}
+                        className="px-3 py-1 rounded-lg bg-amber-900 text-amber-50 font-bold text-[11px] hover:bg-[#21180F] transition-colors cursor-pointer"
+                      >
+                        Enter / Edit Advance Amount →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Category Picker */}
               <div>
                 <label className="block text-xs font-medium text-[#786A5B] mb-2">Room Category</label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {categories.map((rt) => {
                     const isSelected = selectedCategoryId === rt.id;
-                    const countAvailable = physicalRooms.filter(
-                      (pr) => isCategoryMatch(pr.category_id, rt.id) && pr.operational_status === 'available' && pr.housekeeping_status === 'clean'
-                    ).length;
+                    const countAvailable = getCategoryAvailableCount(rt.id);
 
                     return (
                       <button
@@ -1477,7 +1984,7 @@ export default function AnanthaWalkInPage() {
                         </div>
                         <div className="mt-2 flex items-center justify-between text-[10px]">
                           <span className={countAvailable > 0 ? 'text-emerald-700 font-medium' : 'text-rose-600 font-medium'}>
-                            {countAvailable > 0 ? `${countAvailable} Clean` : 'None clean'}
+                            {countAvailable > 0 ? `${countAvailable} Available` : 'None available'}
                           </span>
                         </div>
                       </button>
@@ -1486,7 +1993,42 @@ export default function AnanthaWalkInPage() {
                 </div>
               </div>
 
-              {/* Physical Room Selection & Multi-Room Party Controls */}
+              {/* Physical Room Selection OR Category-Hold Mode */}
+              {effectiveAssignRoomLater ? (
+                <div className="p-4 rounded-2xl bg-[#FAF6EE] border border-[#D8AD56]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-[#33271D] flex items-center gap-1.5">
+                      <BedDouble className="w-4 h-4 text-[#8D672F]" />
+                      <span>Holding Category Inventory: {selectedCategory?.name || 'Room'}</span>
+                    </div>
+                    <p className="text-[11px] text-[#786A5B]">
+                      {getCategoryAvailableCount(selectedCategoryId)} room(s) available in this category for {checkInDate} to {checkOutDate}. Physical room number will be assigned at Check-In.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs font-semibold text-[#786A5B]">Rooms:</span>
+                    <div className="inline-flex rounded-xl bg-white p-0.5 border border-[#E6D9C5]">
+                      {[1, 2, 3, 4].map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => {
+                            setUnassignedRoomsCount(cnt);
+                            setHasManualAmountPaid(false);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                            unassignedRoomsCount === cnt
+                              ? 'bg-[#21180F] text-[#D8AD56]'
+                              : 'text-[#786A5B] hover:text-[#33271D]'
+                          }`}
+                        >
+                          {cnt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
               <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
                   <div className="flex items-center gap-2">
@@ -1530,8 +2072,8 @@ export default function AnanthaWalkInPage() {
                   </div>
                   <span className="text-[11px] text-[#8D672F]">
                     {multiRoomMode
-                      ? 'Click clean rooms to add/remove from party'
-                      : `${availableRoomsForType.filter((pr) => pr.operational_status === 'available' && pr.housekeeping_status === 'clean').length} Room(s) clean on floor`}
+                      ? 'Click available rooms to add/remove from party'
+                      : `${availableRoomsForType.filter((pr) => !isRoomBlockedForDates(pr) && (isFutureStay || pr.housekeeping_status === 'clean')).length} available in ${selectedCategory?.name || 'category'}`}
                   </span>
                 </div>
 
@@ -1596,19 +2138,19 @@ export default function AnanthaWalkInPage() {
                   <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
                     {availableRoomsForType.map((pr) => {
                       const isSelected = selectedRooms.some((r) => r.roomNumber === pr.room_number) || selectedRoomNumber === pr.room_number;
-                      const isDirty = pr.housekeeping_status === 'dirty' || pr.housekeeping_status === 'in_progress';
-                      const isOccupied = pr.operational_status === 'occupied';
+                      const isDirty = !isFutureStay && (pr.housekeeping_status === 'dirty' || pr.housekeeping_status === 'in_progress');
+                      const isBlocked = isRoomBlockedForDates(pr);
 
                       return (
                         <button
                           key={pr.id}
                           type="button"
-                          disabled={isOccupied}
+                          disabled={isBlocked}
                           onClick={() => handleToggleRoomSelection(pr)}
                           className={`p-2.5 rounded-xl border text-center transition-all min-h-[46px] flex flex-col justify-center items-center cursor-pointer ${
                             isSelected
                               ? 'bg-[#21180F] text-white border-black shadow-md font-bold ring-2 ring-[#D8AD56]'
-                              : isOccupied
+                              : isBlocked
                               ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed opacity-50'
                               : isDirty
                               ? 'bg-amber-50/70 border-amber-200 text-amber-900 hover:bg-amber-100'
@@ -1620,7 +2162,7 @@ export default function AnanthaWalkInPage() {
                             <span>#{pr.room_number}</span>
                           </div>
                           <div className="text-[9px] uppercase tracking-wider opacity-80">
-                            {isOccupied ? 'Occupied' : isDirty ? 'Dirty' : `Fl. ${pr.floor_number}`}
+                            {isBlocked ? 'Booked' : isDirty ? 'Dirty' : `Fl. ${pr.floor_number}`}
                           </div>
                         </button>
                       );
@@ -1628,6 +2170,7 @@ export default function AnanthaWalkInPage() {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Adults & Children */}
               <div className="grid grid-cols-2 gap-4 pt-1">
@@ -1733,14 +2276,23 @@ export default function AnanthaWalkInPage() {
 
               {/* Indian Hotel Statutory ID Proof */}
               <div className="p-4 rounded-2xl bg-[#B18A4A]/5 border border-[#B18A4A]/20 space-y-3">
-                <div className="flex items-center space-x-2 text-xs font-semibold text-[#8D672F]">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Statutory Government ID Verification (Police Compliance)</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#8D672F]">
+                  <div className="flex items-center space-x-2">
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Statutory Government ID Verification (Police Compliance)</span>
+                  </div>
+                  {isFutureStay && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 font-bold">
+                      Optional now for advance booking • Required at Check-In
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-medium text-[#786A5B] mb-1">ID Proof Type *</label>
+                    <label className="block text-xs font-medium text-[#786A5B] mb-1">
+                      ID Proof Type {isFutureStay ? '(Optional)' : '*'}
+                    </label>
                     <LuxurySelect<string>
                       value={guestIdProofType}
                       onChange={(val) => setGuestIdProofType(val)}
@@ -1756,14 +2308,16 @@ export default function AnanthaWalkInPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[#786A5B] mb-1">ID Proof Number / Document Ref *</label>
+                    <label className="block text-xs font-medium text-[#786A5B] mb-1">
+                      ID Proof Number / Document Ref {isFutureStay ? '(Optional)' : '*'}
+                    </label>
                     <input
                       type="text"
                       value={guestIdProofNumber}
                       onChange={(e) => setGuestIdProofNumber(e.target.value.toUpperCase())}
-                      placeholder="e.g. 5482 1928 3847"
+                      placeholder={isFutureStay ? 'Optional now — verify at check-in' : 'e.g. 5482 1928 3847'}
                       className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-white text-xs sm:text-sm text-[#33271D] outline-none font-mono"
-                      required
+                      required={!isFutureStay}
                     />
                   </div>
                 </div>
@@ -1792,7 +2346,12 @@ export default function AnanthaWalkInPage() {
                 </h3>
               </div>
 
-              {/* Rate Override & Discount */}
+              {/* Rate Override & Discount (Direct Walk-In Mode) */}
+              {channelMode === 'ota' ? (
+                <div className="p-3 rounded-xl bg-[#FAF6EE] border border-[#E6D9C5] text-xs text-[#786A5B]">
+                  Room pricing in OTA mode is governed by the <strong>OTA Booking Price</strong> entered above (rack rate: ₹{rawSubtotal.toLocaleString('en-IN')}). Optional add-ons below are added cleanly if selected.
+                </div>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-[#786A5B] mb-1">Custom Nightly Rate (₹)</label>
@@ -1828,6 +2387,7 @@ export default function AnanthaWalkInPage() {
                   />
                 </div>
               </div>
+              )}
 
               {/* Add-ons */}
               {services.length > 0 && (
@@ -1875,68 +2435,75 @@ export default function AnanthaWalkInPage() {
           </div>
 
           {/* Right Column: Folio Summary & Payment (4 cols) */}
-          <div className="lg:col-span-4 space-y-6">
-            <div className="bg-[#21180F] text-[#F8F3E9] rounded-3xl p-4 sm:p-7 shadow-xl border border-[#3a2c1f] space-y-5 sm:space-y-6 sticky top-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[#3a2c1f]">
+          <div className="lg:col-span-4 space-y-5">
+            <div className="bg-[#21180F] text-[#F8F3E9] rounded-3xl p-4 sm:p-5 shadow-xl border border-[#3a2c1f] space-y-4 md:sticky md:top-20">
+              <div className="flex items-center justify-between pb-3 border-b border-[#3a2c1f]">
                 <div>
                   <div className="text-[10px] uppercase tracking-widest text-[#B18A4A] font-semibold">
-                    Front Desk Billing
+                    {channelMode === 'ota' ? 'OTA Billing' : 'Front Desk'}
                   </div>
                   <h3 className="text-lg font-serif font-bold text-white">
-                    Walk-In Stay Folio
+                    {channelMode === 'ota' ? 'OTA Booking Folio' : 'Walk-In Stay Folio'}
                   </h3>
                 </div>
-                <span className="text-xs font-mono bg-white/10 px-2.5 py-1 rounded-full text-[#B18A4A]">
+                <span className="text-[11px] font-mono bg-white/10 px-2.5 py-0.5 rounded-full text-[#B18A4A]">
                   INR (₹)
                 </span>
               </div>
 
-              {/* Pricing Mode Toggle: GST Exclusive vs GST Inclusive */}
-              <div className="bg-[#2a1d13] p-3 rounded-2xl border border-[#3a2c1f] space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#E6D9C5]/80 font-medium">Pricing Mode</span>
-                  <span className="text-[10px] font-mono uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-[#8D672F]/30 text-[#D8AD56]">
-                    {pricingMode === 'gst_inclusive' ? 'GST Inclusive' : 'GST Exclusive'}
-                  </span>
+              {/* GST Pricing Mode */}
+              <div className="bg-[#2a1d13] p-2.5 rounded-2xl border border-[#3a2c1f] space-y-1.5">
+                <div className="text-[11px] text-[#E6D9C5]/80 font-medium px-0.5">
+                  GST Mode
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#1a120b] rounded-xl border border-[#3a2c1f]/60">
                   <button
                     type="button"
                     onClick={() => setPricingMode('gst_exclusive')}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
                       pricingMode === 'gst_exclusive'
                         ? 'bg-[#8D672F] text-white shadow-sm'
                         : 'text-[#E6D9C5]/60 hover:text-white'
                     }`}
                   >
-                    GST Exclusive (+5%)
+                    +5% GST Extra
                   </button>
                   <button
                     type="button"
                     onClick={() => setPricingMode('gst_inclusive')}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
                       pricingMode === 'gst_inclusive'
                         ? 'bg-[#8D672F] text-white shadow-sm'
                         : 'text-[#E6D9C5]/60 hover:text-white'
                     }`}
                   >
-                    GST Inclusive (Flat)
+                    GST Inclusive
                   </button>
                 </div>
-                <p className="text-[10px] text-[#E6D9C5]/60 leading-tight">
-                  {pricingMode === 'gst_inclusive'
-                    ? 'Tariff is all-inclusive. 5% GST (2.5% CGST + 2.5% SGST) is backed out from gross.'
-                    : 'Standard 5% GST is added on top of the taxable tariff.'}
-                </p>
               </div>
 
               {/* Breakdown */}
-              <div className="space-y-3 text-xs">
+              <div className="space-y-2.5 text-xs">
                 <div className="flex justify-between items-center text-[#E6D9C5]/80">
-                  <span>{pricingMode === 'gst_inclusive' ? 'Quoted Tariff (Gross)' : 'Room Charge'} ({numNights} Night{numNights > 1 ? 's' : ''}{selectedRooms.length > 1 ? ` • ${selectedRooms.length} Rooms` : ''})</span>
-                  <span className="font-mono text-white font-semibold">₹{roomSubtotal.toLocaleString('en-IN')}</span>
+                  <span>
+                    {channelMode === 'ota'
+                      ? 'OTA Tariff'
+                      : pricingMode === 'gst_inclusive'
+                      ? 'Tariff (Incl.)'
+                      : 'Room Charge'}{' '}
+                    ({numNights} Night{numNights > 1 ? 's' : ''}
+                    {effectiveAssignRoomLater
+                      ? ` · ${unassignedRoomsCount}R`
+                      : selectedRooms.length > 1
+                      ? ` · ${selectedRooms.length}R`
+                      : ''}
+                    )
+                  </span>
+                  <span className="font-mono text-white font-semibold">
+                    ₹{(channelMode === 'ota' ? otaPriceNum : roomSubtotal).toLocaleString('en-IN')}
+                  </span>
                 </div>
-                {selectedRooms.length > 1 && (
+                {channelMode === 'direct' && !effectiveAssignRoomLater && selectedRooms.length > 1 && (
                   <div className="pl-2 space-y-1 text-[11px] text-[#E6D9C5]/70 border-l border-[#8D672F]/50 my-1 font-mono">
                     {selectedRooms.map((sr) => (
                       <div key={sr.roomNumber} className="flex justify-between">
@@ -1954,47 +2521,50 @@ export default function AnanthaWalkInPage() {
                   </div>
                 )}
 
-                {discountAmount > 0 && (
+                {channelMode === 'direct' && discountAmount > 0 && (
                   <div className="flex justify-between items-center text-emerald-400">
-                    <span>Front Desk Discount</span>
+                    <span>Discount</span>
                     <span className="font-mono font-semibold">-₹{discountAmount.toLocaleString('en-IN')}</span>
                   </div>
                 )}
 
                 <div className="flex justify-between items-center text-[#E6D9C5]/80">
-                  <span>Taxable Subtotal</span>
+                  <span>Subtotal</span>
                   <span className="font-mono text-white font-semibold">₹{taxableSubtotal.toLocaleString('en-IN')}</span>
                 </div>
 
                 <div className="flex justify-between items-center text-[#E6D9C5]/80">
-                  <span>{pricingMode === 'gst_inclusive' ? 'Included GST (5%)' : 'Statutory GST (5%)'} (CGST 2.5% + SGST 2.5%)</span>
+                  <span>{pricingMode === 'gst_inclusive' ? 'GST (5% incl.)' : 'GST (5%)'}</span>
                   <span className="font-mono text-white font-semibold">₹{taxesInr.toLocaleString('en-IN')}</span>
                 </div>
 
-                <div className="pt-3 border-t border-[#3a2c1f] flex justify-between items-baseline">
-                  <span className="text-sm font-bold text-white uppercase tracking-wider">Total Payable</span>
+                <div className="pt-2.5 border-t border-[#3a2c1f] flex justify-between items-baseline">
+                  <span className="text-xs font-bold text-white uppercase tracking-wider">Total</span>
                   <span className="text-xl font-bold font-mono text-[#B18A4A]">
                     ₹{totalAmountInr.toLocaleString('en-IN')}
                   </span>
                 </div>
-
-                <div className="text-[10px] text-[#E6D9C5]/50 pt-1 border-t border-[#3a2c1f] italic">
-                  * Statutory Compliance: 5% GST (SAC 996311) is applied in all modes. Sri Tayi Grand does not apply arbitrary 0% tax exemptions without formal authority.
-                </div>
               </div>
 
               {/* Settlement Section */}
-              <div className="pt-4 border-t border-[#3a2c1f] space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-semibold text-[#B18A4A] uppercase tracking-wider">
-                    Payment Collection Method *
+              <div className="pt-3 border-t border-[#3a2c1f] space-y-3.5">
+                {!requiresCounterPayment ? (
+                  <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 space-y-1 text-xs">
+                    <div className="flex items-center gap-2 text-emerald-300 font-bold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>Prepaid via OTA</span>
+                    </div>
+                    <p className="text-[11px] text-[#E6D9C5]/80">
+                      ₹0 at desk · ₹{totalAmountInr.toLocaleString('en-IN')} logged to OTA Settlements
+                    </p>
                   </div>
-                  <span className="text-[11px] text-emerald-400 font-mono font-bold">
-                    Bill Total: ₹{totalAmountInr.toLocaleString('en-IN')}
-                  </span>
+                ) : (
+                <>
+                <div className="text-[11px] font-semibold text-[#B18A4A] uppercase tracking-wider">
+                  Payment Method *
                 </div>
 
-                {/* Strictly 3 counter options: CASH, UPI, CARD (Pay Later Removed) */}
+                {/* Counter Options: CASH, UPI, CARD */}
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
@@ -2045,24 +2615,59 @@ export default function AnanthaWalkInPage() {
                   </button>
                 </div>
 
-                {/* Amount Collected Input */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                {/* Amount Collected Input with Advance Split Presets */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="text-[11px] font-medium text-[#E6D9C5]/80">
-                      Amount Collected at Counter (₹) *
+                      Amount Collected Now (₹) *
                     </label>
-                    {hasManualAmountPaid && (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={handleResetToFullAmount}
-                        className="text-[10px] text-amber-300 hover:text-amber-200 underline font-semibold cursor-pointer"
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer border ${
+                          paidAmountNum === totalAmountInr
+                            ? 'bg-[#8D672F] text-white border-[#B18A4A]'
+                            : 'bg-white/10 text-amber-200 border-white/10 hover:bg-white/20'
+                        }`}
                       >
-                        Reset to Bill Total (₹{totalAmountInr.toLocaleString('en-IN')})
+                        Full (₹{totalAmountInr.toLocaleString('en-IN')})
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasManualAmountPaid(true);
+                          const half = Math.round(totalAmountInr / 2 / 100) * 100 || Math.round(totalAmountInr / 2);
+                          setAmountPaid(String(half));
+                        }}
+                        className="px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer bg-white/10 text-amber-200 border border-white/10 hover:bg-white/20"
+                      >
+                        Partial Advance
+                      </button>
+                      {(isFutureStay || channelMode === 'ota') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHasManualAmountPaid(true);
+                            setAmountPaid('0');
+                            setHasManualCashTendered(true);
+                            setCashTendered(0);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer border ${
+                            paidAmountNum === 0
+                              ? 'bg-[#8D672F] text-white border-[#B18A4A]'
+                              : 'bg-white/10 text-amber-200 border-white/10 hover:bg-white/20'
+                          }`}
+                        >
+                          ₹0 (Pay at Check-In)
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <input
+                    id="walkin-amount-collected-input"
                     type="number"
+                    min="0"
                     value={amountPaid}
                     onChange={(e) => {
                       setHasManualAmountPaid(true);
@@ -2071,32 +2676,47 @@ export default function AnanthaWalkInPage() {
                     placeholder={totalAmountInr.toString()}
                     className="w-full p-2.5 rounded-xl border border-[#3a2c1f] bg-white/10 text-white font-mono text-sm outline-none focus:border-[#B18A4A]"
                   />
-                  {balanceDue > 0 && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-400/30 text-[11px] text-amber-300 flex items-center justify-between">
-                      <span>Partial Payment: Outstanding Balance Due:</span>
-                      <span className="font-mono font-bold text-amber-200">₹{balanceDue.toLocaleString('en-IN')}</span>
+
+                  <div className="grid grid-cols-3 gap-1.5 p-2 rounded-xl bg-black/30 border border-white/10 text-center text-[10px]">
+                    <div>
+                      <span className="text-[#E6D9C5]/60 block">Total</span>
+                      <strong className="font-mono text-white">₹{totalAmountInr.toLocaleString('en-IN')}</strong>
+                    </div>
+                    <div className="border-x border-white/10">
+                      <span className="text-[#E6D9C5]/60 block">Paid Now</span>
+                      <strong className="font-mono text-emerald-400">₹{paidAmountNum.toLocaleString('en-IN')}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[#E6D9C5]/60 block">At Check-In</span>
+                      <strong className={`font-mono ${balanceDue > 0 ? 'text-amber-300' : 'text-emerald-400'}`}>
+                        ₹{balanceDue.toLocaleString('en-IN')}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {excessDeposit > 0 && (
+                    <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-[11px] text-emerald-300 flex items-center justify-between">
+                      <span>Guest Advance Credit:</span>
+                      <span className="font-mono font-bold text-emerald-200">+₹{excessDeposit.toLocaleString('en-IN')}</span>
                     </div>
                   )}
-                  {excessDeposit > 0 && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-[11px] text-emerald-300 flex items-center justify-between">
-                      <span>Guest Advance Deposit / Credit:</span>
-                      <span className="font-mono font-bold text-emerald-200">+₹{excessDeposit.toLocaleString('en-IN')}</span>
+                  {paymentMethod === 'cash' && paidAmountNum > 0 && activeCashShiftOpen === false && (
+                    <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[10px] flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>No active cash shift open (posts to Payments Ledger).</span>
                     </div>
                   )}
                 </div>
 
                 {/* CASH DYNAMIC PANEL */}
-                {paymentMethod === 'cash' && (
-                  <div className="p-3.5 rounded-xl bg-white/5 border border-amber-400/20 space-y-3">
+                {paidAmountNum > 0 && paymentMethod === 'cash' && (
+                  <div className="p-3 rounded-xl bg-white/5 border border-amber-400/20 space-y-2.5">
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
                       <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center">
-                          <Banknote className="w-4 h-4" />
+                        <div className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center">
+                          <Banknote className="w-3.5 h-3.5" />
                         </div>
-                        <div>
-                          <h4 className="font-bold text-white text-xs">Counter Cash Register Collection</h4>
-                          <p className="text-[10px] text-[#E6D9C5]/70">Collect physical Indian currency in front desk cash drawer</p>
-                        </div>
+                        <h4 className="font-bold text-white text-xs">Cash Drawer Collection</h4>
                       </div>
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-400/30">
                         ₹{paidAmountNum.toLocaleString('en-IN')}
@@ -2124,40 +2744,29 @@ export default function AnanthaWalkInPage() {
                           </p>
                         )}
                         <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setHasManualCashTendered(true);
-                              setCashTendered(paidAmountNum);
-                            }}
-                            className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 hover:bg-white/20 text-amber-200 cursor-pointer"
-                          >
-                            Exact ₹{paidAmountNum}
-                          </button>
-                          {paidAmountNum > 0 && paidAmountNum % 500 !== 0 && (
+                          {Array.from(
+                            new Set(
+                              paidAmountNum > 0
+                                ? [
+                                    paidAmountNum,
+                                    Math.ceil(paidAmountNum / 500) * 500,
+                                    Math.ceil(paidAmountNum / 1000) * 1000,
+                                  ]
+                                : []
+                            )
+                          ).map((presetAmt) => (
                             <button
+                              key={presetAmt}
                               type="button"
                               onClick={() => {
                                 setHasManualCashTendered(true);
-                                setCashTendered(Math.ceil(paidAmountNum / 500) * 500);
+                                setCashTendered(presetAmt);
                               }}
                               className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 hover:bg-white/20 text-amber-200 cursor-pointer"
                             >
-                              ₹{Math.ceil(paidAmountNum / 500) * 500}
+                              {presetAmt === paidAmountNum ? `Exact ₹${presetAmt}` : `₹${presetAmt}`}
                             </button>
-                          )}
-                          {paidAmountNum > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHasManualCashTendered(true);
-                                setCashTendered(Math.ceil(paidAmountNum / 1000) * 1000);
-                              }}
-                              className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 hover:bg-white/20 text-amber-200 cursor-pointer"
-                            >
-                              ₹{Math.ceil(paidAmountNum / 1000) * 1000}
-                            </button>
-                          )}
+                          ))}
                         </div>
                       </div>
 
@@ -2178,17 +2787,14 @@ export default function AnanthaWalkInPage() {
                 )}
 
                 {/* UPI DYNAMIC PANEL */}
-                {paymentMethod === 'upi' && (
-                  <div className="p-3.5 rounded-xl bg-white/5 border border-amber-400/20 space-y-3">
+                {paidAmountNum > 0 && paymentMethod === 'upi' && (
+                  <div className="p-3 rounded-xl bg-white/5 border border-amber-400/20 space-y-2.5">
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
                       <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-300 flex items-center justify-center">
-                          <Smartphone className="w-4 h-4" />
+                        <div className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-300 flex items-center justify-center">
+                          <Smartphone className="w-3.5 h-3.5" />
                         </div>
-                        <div>
-                          <h4 className="font-bold text-white text-xs">Instant UPI & QR Code Collection</h4>
-                          <p className="text-[10px] text-[#E6D9C5]/70">Guest scans dynamic QR via Google Pay, PhonePe, Paytm, or BHIM</p>
-                        </div>
+                        <h4 className="font-bold text-white text-xs">UPI &amp; QR Collection</h4>
                       </div>
                       <button
                         type="button"
@@ -2196,7 +2802,7 @@ export default function AnanthaWalkInPage() {
                         className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-white/10 hover:bg-white/20 text-amber-200 border border-white/10 flex items-center gap-1 cursor-pointer"
                       >
                         <QrCode className="w-3 h-3 text-amber-300" />
-                        <span>{showUpiQr ? 'Hide QR' : 'Show Dynamic QR'}</span>
+                        <span>{showUpiQr ? 'Hide QR' : 'Show QR'}</span>
                       </button>
                     </div>
 
@@ -2266,7 +2872,7 @@ export default function AnanthaWalkInPage() {
                           }`}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{upiConfirmed ? 'âœ“ UPI Payment Received & Verified' : 'Mark UPI Payment Verified'}</span>
+                          <span>{upiConfirmed ? 'UPI Payment Verified' : 'Mark UPI Verified'}</span>
                         </button>
                       </div>
                     </div>
@@ -2274,17 +2880,14 @@ export default function AnanthaWalkInPage() {
                 )}
 
                 {/* CARD DYNAMIC PANEL */}
-                {paymentMethod === 'card' && (
-                  <div className="p-3.5 rounded-xl bg-white/5 border border-amber-400/20 space-y-3">
+                {paidAmountNum > 0 && paymentMethod === 'card' && (
+                  <div className="p-3 rounded-xl bg-white/5 border border-amber-400/20 space-y-2.5">
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
                       <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center">
-                          <CreditCard className="w-4 h-4" />
+                        <div className="w-6 h-6 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center">
+                          <CreditCard className="w-3.5 h-3.5" />
                         </div>
-                        <div>
-                          <h4 className="font-bold text-white text-xs">Counter EDC POS Machine Terminal</h4>
-                          <p className="text-[10px] text-[#E6D9C5]/70">Swipe, insert chip, or tap contactless card on reception terminal</p>
-                        </div>
+                        <h4 className="font-bold text-white text-xs">POS Card Terminal</h4>
                       </div>
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/10 text-blue-300 border border-blue-400/30">
                         ₹{paidAmountNum.toLocaleString('en-IN')}
@@ -2332,7 +2935,7 @@ export default function AnanthaWalkInPage() {
 
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-white/10">
                       <span className="text-[10px] text-[#E6D9C5]/70">
-                        Charge <strong>₹{paidAmountNum.toLocaleString('en-IN')}</strong> on the EDC POS terminal and retain signed slip.
+                        Charge <strong>₹{paidAmountNum.toLocaleString('en-IN')}</strong> on POS
                       </span>
                       <button
                         type="button"
@@ -2344,45 +2947,64 @@ export default function AnanthaWalkInPage() {
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{cardConfirmed ? 'âœ“ Card Charge Authorized' : 'Mark POS Card Charge Authorized'}</span>
+                        <span>{cardConfirmed ? 'POS Charge Authorized' : 'Mark POS Authorized'}</span>
                       </button>
                     </div>
                   </div>
                 )}
+                </>
+                )}
                 {/* Instant Check-In Toggle */}
-                <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 flex items-start space-x-3">
+                <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-start space-x-2.5">
                   <input
                     type="checkbox"
                     id="instantCheckIn"
-                    checked={instantCheckIn}
+                    disabled={isFutureStay}
+                    checked={!isFutureStay && instantCheckIn}
                     onChange={(e) => setInstantCheckIn(e.target.checked)}
-                    className="mt-0.5 accent-[#8D672F] w-4 h-4 cursor-pointer"
+                    className="mt-0.5 accent-[#8D672F] w-4 h-4 cursor-pointer disabled:opacity-50"
                   />
                   <label htmlFor="instantCheckIn" className="text-xs text-[#E6D9C5] cursor-pointer">
                     <span className="font-bold text-white flex items-center gap-1.5">
                       <Zap className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Check In Immediately</span>
+                      <span>
+                        {isFutureStay ? `Advance Reservation (${checkInDate})` : 'Check In Immediately'}
+                      </span>
                     </span>
-                    {selectedRooms.length > 1
-                      ? `Assign ${selectedRooms.length} Rooms (#${selectedRooms.map((r) => r.roomNumber).join(', #')}) as occupied now & register arrival timestamp.`
-                      : `Assign Room #${selectedRoomNumber || '...'} as occupied now & register arrival timestamp.`}
+                    <span className="text-[11px] text-[#E6D9C5]/75">
+                      {isFutureStay
+                        ? effectiveAssignRoomLater
+                          ? `${unassignedRoomsCount} room(s) held · Assign at check-in`
+                          : `Room(s) #${selectedRooms.map((r) => r.roomNumber).join(', #') || selectedRoomNumber || '...'} reserved`
+                        : selectedRooms.length > 1
+                        ? `Check in ${selectedRooms.length} rooms (#${selectedRooms.map((r) => r.roomNumber).join(', #')}) now`
+                        : `Check in Room #${selectedRoomNumber || '...'} now`}
+                    </span>
                   </label>
                 </div>
 
                 {/* Submit CTA */}
                 <button
                   type="submit"
-                  disabled={submitting || !selectedRoomNumber}
+                  disabled={submitting || (!effectiveAssignRoomLater && !selectedRoomNumber && selectedRooms.length === 0)}
                   className="w-full py-4 rounded-full bg-[#8D672F] hover:bg-[#B18A4A] disabled:opacity-50 text-white text-xs uppercase tracking-widest font-bold shadow-xl transition-all flex items-center justify-center space-x-2 cursor-pointer"
                 >
                   {submitting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-white" />
-                      <span>Allocating Room & Booking...</span>
+                      <span>Saving Reservation...</span>
                     </>
                   ) : (
                     <>
-                      <span>{instantCheckIn ? 'Complete Walk-In & Check-In' : 'Confirm Walk-In Reservation'}</span>
+                      <span>
+                        {channelMode === 'ota'
+                          ? !isFutureStay && instantCheckIn
+                            ? 'Complete OTA Walk-In & Check-In'
+                            : 'Confirm OTA Advance Reservation'
+                          : !isFutureStay && instantCheckIn
+                          ? 'Complete Walk-In & Check-In'
+                          : 'Confirm Advance Reservation'}
+                      </span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}
@@ -2393,9 +3015,9 @@ export default function AnanthaWalkInPage() {
         </form>
       )}
 
-      {/* Sticky Mobile Reception Action Bar (< lg) */}
+      {/* Sticky Mobile Reception Action Bar (< md) */}
       {!createdReservation && (
-        <div className="lg:hidden fixed bottom-14 left-0 right-0 z-30 bg-[#21180F]/95 backdrop-blur-md border-t border-[#3a2c1f] px-4 py-2.5 shadow-2xl safe-area-bottom">
+        <div className="md:hidden fixed bottom-[calc(3.625rem+env(safe-area-inset-bottom,0px))] left-0 right-0 z-30 bg-[#21180F]/95 backdrop-blur-md border-t border-[#3a2c1f] px-4 py-2.5 shadow-2xl">
           <div className="flex items-center justify-between gap-3 max-w-md mx-auto">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-[#B18A4A] font-semibold">Total Folio</div>
@@ -2409,17 +3031,25 @@ export default function AnanthaWalkInPage() {
                 const form = document.querySelector('form');
                 if (form) form.requestSubmit();
               }}
-              disabled={submitting || !selectedRoomNumber}
+              disabled={submitting || (!effectiveAssignRoomLater && !selectedRoomNumber && selectedRooms.length === 0)}
               className="px-5 py-2.5 rounded-full bg-[#8D672F] active:bg-[#6D4E21] text-white text-xs font-bold uppercase tracking-wider shadow-md flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Checking In...</span>
+                  <span>Saving...</span>
                 </>
               ) : (
                 <>
-                  <span>{selectedRooms.length > 1 ? `Check In ${selectedRooms.length} Rooms` : `Check In #${selectedRoomNumber || '...'}`}</span>
+                  <span>
+                    {isFutureStay
+                      ? effectiveAssignRoomLater
+                        ? `Reserve ${unassignedRoomsCount} Room${unassignedRoomsCount > 1 ? 's' : ''}`
+                        : `Reserve #${selectedRoomNumber || '...'}`
+                      : selectedRooms.length > 1
+                      ? `Check In ${selectedRooms.length} Rooms`
+                      : `Check In #${selectedRoomNumber || '...'}`}
+                  </span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </>
               )}
@@ -2436,8 +3066,8 @@ export default function AnanthaWalkInPage() {
 
       {/* Assign Room & Key Handover Modal (For live QR queue items) */}
       {selectedQueueItem && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#E6D9C5] space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-[#E6D9C5] space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
               <h3 className="font-serif font-bold text-base text-[#33271D] flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-[#8D672F]" />

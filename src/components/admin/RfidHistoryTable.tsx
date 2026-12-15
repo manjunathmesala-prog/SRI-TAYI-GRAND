@@ -336,7 +336,7 @@ export function RfidHistoryTable({
             <span className="font-medium">Access Breakdown</span>
             <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
           </div>
-          <div className="flex items-center gap-1.5 mt-1 text-[11px] font-medium">
+          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] font-medium">
             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900" title="Guest Taps">
               {metrics.guestTaps} Guest
             </span>
@@ -353,7 +353,7 @@ export function RfidHistoryTable({
       {/* QUICK FILTERS TOOLBAR */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
         {/* Search */}
-        <div className="relative flex-1 min-w-[200px] max-w-sm">
+        <div className="relative flex-1 min-w-0 sm:min-w-[200px] w-full sm:max-w-sm">
           <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -365,7 +365,7 @@ export function RfidHistoryTable({
         </div>
 
         {/* Filter Dropdowns */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Card Type Filter */}
           <div className="flex items-center gap-1.5 text-xs text-stone-600">
             <Filter className="w-3 h-3 text-stone-400" />

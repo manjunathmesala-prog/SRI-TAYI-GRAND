@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { Expense, ExpenseCategory, PaymentMethod } from '@/types';
-import { useRealtimeSync } from '@/lib/realtime-client';
+import { useRealtimeSync, cashbookClient } from '@/lib/realtime-client';
 import {
   DollarSign,
   Plus,
@@ -53,6 +53,7 @@ export default function AdminExpensesPage() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [expenseDate, setExpenseDate] = useState<string>(() => getISTTodayKey());
   const [receiptRef, setReceiptRef] = useState('');
+  const [deductFromCashDrawer, setDeductFromCashDrawer] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const showNotification = useCallback((type: 'success' | 'error', message: string) => {
@@ -86,7 +87,12 @@ export default function AdminExpensesPage() {
   // Reactive sync on expense events
   useRealtimeSync({
     onEvent: (event) => {
-      if (event.eventType === 'expense_created' || event.eventType === 'expense_deleted') {
+      if (
+        event.eventType === 'expense_created' ||
+        event.eventType === 'expense_deleted' ||
+        event.eventType === 'cash_transaction_created' ||
+        event.eventType === 'cash_transaction_deleted'
+      ) {
         fetchExpenses();
       }
     },
@@ -116,16 +122,20 @@ export default function AdminExpensesPage() {
           payment_method: paymentMethod,
           expense_date: expenseDate,
           receipt_ref: receiptRef.trim() || undefined,
+          deductFromCashDrawer: paymentMethod === 'cash' ? deductFromCashDrawer : false,
         }),
       });
 
       const data = await res.json();
       if (res.ok && data.success) {
+        cashbookClient.invalidate();
         showNotification('success', data.message || 'Expense successfully recorded.');
         setIsAddModalOpen(false);
         setTitle('');
         setDescription('');
         setReceiptRef('');
+        setExpenseDate(getISTTodayKey());
+        setDeductFromCashDrawer(true);
         fetchExpenses();
       } else {
         showNotification('error', data.error || 'Failed to record expense.');
@@ -149,7 +159,8 @@ export default function AdminExpensesPage() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        showNotification('success', `Expense "${expTitle}" removed.`);
+        cashbookClient.invalidate();
+        showNotification('success', data.message || `Expense "${expTitle}" removed.`);
         fetchExpenses();
       } else {
         showNotification('error', data.error || 'Failed to delete expense.');
@@ -175,7 +186,7 @@ export default function AdminExpensesPage() {
   });
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0">
       {/* Toast Notification */}
       {feedback && (
         <div
@@ -314,7 +325,7 @@ export default function AdminExpensesPage() {
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EFE3D6]/60 text-[11px]">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#D8AD56]/15 text-[#382216]">
                       {CATEGORY_LABELS[exp.category] || exp.category}
                     </span>
@@ -328,6 +339,11 @@ export default function AdminExpensesPage() {
                       {exp.payment_method === 'cash' ? <Banknote className="w-3 h-3" /> : <CreditCard className="w-3 h-3" />}
                       <span>{exp.payment_method.toUpperCase()}</span>
                     </span>
+                    {exp.linked_cash_tx_id && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                        Cashbook Synced
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 ml-auto">
@@ -386,16 +402,23 @@ export default function AdminExpensesPage() {
                       </span>
                     </td>
                     <td className="py-3 px-3 capitalize font-semibold">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] ${
-                          exp.payment_method === 'cash'
-                            ? 'bg-rose-100 text-rose-800'
-                            : 'bg-blue-100 text-blue-800'
-                        }`}
-                      >
-                        {exp.payment_method === 'cash' ? <Banknote className="w-3 h-3" /> : <CreditCard className="w-3 h-3" />}
-                        <span>{exp.payment_method.toUpperCase()}</span>
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] ${
+                            exp.payment_method === 'cash'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-blue-100 text-blue-800'
+                          }`}
+                        >
+                          {exp.payment_method === 'cash' ? <Banknote className="w-3 h-3" /> : <CreditCard className="w-3 h-3" />}
+                          <span>{exp.payment_method.toUpperCase()}</span>
+                        </span>
+                        {exp.linked_cash_tx_id && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 normal-case">
+                            Cashbook Synced
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-3 font-mono text-[11px] text-gray-600">
                       {exp.receipt_ref || '—'}
@@ -423,8 +446,8 @@ export default function AdminExpensesPage() {
 
       {/* MODAL: Record Expense */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div role="dialog" aria-modal="true" data-testid="record-expense-modal" className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div role="dialog" aria-modal="true" data-testid="record-expense-modal" className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <h3 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                 <Plus className="w-5 h-5 text-[#D8AD56]" />
@@ -454,7 +477,11 @@ export default function AdminExpensesPage() {
                     type="date"
                     required
                     value={expenseDate}
-                    onChange={(e) => setExpenseDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setExpenseDate(nextDate);
+                      setDeductFromCashDrawer(nextDate === getISTTodayKey());
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#EFE3D6] text-xs font-mono text-[#241912] focus:outline-none focus:ring-1 focus:ring-[#D8AD56]"
                   />
                 </div>
@@ -494,7 +521,7 @@ export default function AdminExpensesPage() {
                     value={paymentMethod}
                     onChange={(val) => setPaymentMethod(val as PaymentMethod)}
                     options={[
-                      { value: 'cash', label: 'Cash (Auto-deducts from Drawer)' },
+                      { value: 'cash', label: 'Cash (Drawer Option)' },
                       { value: 'upi', label: 'UPI / QR Code Scan' },
                       { value: 'card', label: 'Business Debit / Credit Card' },
                       { value: 'online', label: 'Net Banking / NEFT' },
@@ -504,11 +531,23 @@ export default function AdminExpensesPage() {
               </div>
 
               {paymentMethod === 'cash' && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-center gap-2">
-                  <Banknote className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>
-                    <b>Front Desk Linkage:</b> Since payment method is Cash, this will automatically record a cash-out transaction in the active front desk shift.
-                  </span>
+                <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-amber-900 space-y-1.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={deductFromCashDrawer}
+                      onChange={(e) => setDeductFromCashDrawer(e.target.checked)}
+                      className="mt-0.5 rounded border-amber-400 text-[#43001F] focus:ring-[#D8AD56]"
+                    />
+                    <span className="text-[11px] font-semibold leading-snug">
+                      Deduct from active Cash Drawer shift &amp; record Cashbook Cash-Out
+                    </span>
+                  </label>
+                  {expenseDate !== getISTTodayKey() && !deductFromCashDrawer && (
+                    <p className="text-[10px] text-amber-800 pl-6">
+                      Back-dated voucher ({expenseDate}): unchecked automatically so today&apos;s physical cash drawer count stays accurate.
+                    </p>
+                  )}
                 </div>
               )}
 

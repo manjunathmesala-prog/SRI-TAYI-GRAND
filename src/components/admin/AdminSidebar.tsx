@@ -59,18 +59,8 @@ export function AdminSidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [userName, setUserName] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getUserName() || 'Staff';
-    }
-    return 'Staff';
-  });
-  const [userRole, setUserRole] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return authStorage.getRole() || 'Staff';
-    }
-    return 'Staff';
-  });
+  const [userName, setUserName] = useState<string>('Staff');
+  const [userRole, setUserRole] = useState<string>('Staff');
   const [cashBalance, setCashBalance] = useState<number | null>(null);
   const [hasActiveShift, setHasActiveShift] = useState<boolean>(false);
 
@@ -194,7 +184,6 @@ export function AdminSidebar() {
         return t('nav.expenses', fallback);
       case '/admin/accounting':
         return isTelugu ? 'జనరల్ లెడ్జర్ ERP' : 'General Ledger';
-      case '/admin/night-audit':
       case '/admin/daily-closing':
         return isTelugu ? 'నైట్ ఆడిట్ & క్లోజింగ్' : 'Night Audit & Closing';
       case '/admin/staff/attendance':
@@ -280,7 +269,6 @@ export function AdminSidebar() {
     {
       title: 'SECURITY & AUDIT',
       items: [
-        { label: 'Night Audit Dispatch', href: '/admin/night-audit', icon: Lock },
         { label: 'Security Audit Logs', href: '/admin/audit-logs', icon: ShieldCheck },
       ],
     },
@@ -384,8 +372,7 @@ export function AdminSidebar() {
                       const Icon = item.icon;
                       const isActive =
                         pathname === item.href ||
-                        (item.href !== '/admin/dashboard' && pathname.startsWith(item.href)) ||
-                        (item.href === '/admin/daily-closing' && pathname.startsWith('/admin/night-audit'));
+                        (item.href !== '/admin/dashboard' && pathname.startsWith(item.href));
 
                       const translatedLabel = getTranslatedLabel(item.href, item.label);
                       const translatedBadge = getTranslatedBadge(item.badge);
@@ -480,19 +467,19 @@ export function AdminSidebar() {
       {/* ------------------------------------------------------------- */}
       {/* MOBILE STICKY TOP HEADER (< md)                                */}
       {/* ------------------------------------------------------------- */}
-      <header className="md:hidden sticky top-0 z-40 bg-[#21180F] text-[#F8F3E9] font-sans border-b border-[#3a2c1f] px-3 h-14 flex items-center justify-between shadow-md gap-2 w-full max-w-full">
-        <div className="flex items-center space-x-2 min-w-0">
+      <header className="md:hidden sticky top-0 z-30 bg-[#21180F] text-[#F8F3E9] font-sans border-b border-[#3a2c1f] px-2.5 xs:px-3 h-14 flex items-center justify-between shadow-md gap-1.5 xs:gap-2 w-full max-w-full">
+        <div className="flex items-center space-x-1.5 xs:space-x-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
             aria-label="Open Admin Menu"
-            className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 text-[#E6D9C5] flex items-center justify-center shrink-0 border border-white/10"
+            className="w-10 h-10 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 text-[#E6D9C5] flex items-center justify-center shrink-0 border border-white/10"
           >
             <Menu className="w-5 h-5" />
           </button>
 
-          <NextLink href="/admin/dashboard" prefetch={false} className="flex items-center space-x-2 min-w-0">
-            <div className="relative w-8 h-8 rounded-full border border-[#D8AD56]/80 p-0.5 bg-black/40 shadow-sm flex items-center justify-center shrink-0">
+          <NextLink href="/admin/dashboard" prefetch={false} className="flex items-center space-x-1.5 xs:space-x-2 min-w-0 overflow-hidden">
+            <div className="relative w-7 h-7 xs:w-8 xs:h-8 rounded-full border border-[#D8AD56]/80 p-0.5 bg-black/40 shadow-sm flex items-center justify-center shrink-0">
               <Image
                 src="/images/hotel/tayi-grand-logo.png"
                 alt="Sri Tayi Grand"
@@ -502,10 +489,10 @@ export function AdminSidebar() {
               />
             </div>
             <div className="min-w-0">
-              <div className="text-[11px] font-serif font-bold text-[#B18A4A] tracking-wider uppercase truncate">
+              <div className="text-[10px] xs:text-[11px] font-serif font-bold text-[#B18A4A] tracking-wider uppercase truncate">
                 SRI TAYI GRAND
               </div>
-              <div className="text-[9px] text-[#E6D9C5]/80 font-medium truncate uppercase tracking-widest -mt-0.5">
+              <div className="hidden xs:block text-[9px] text-[#E6D9C5]/80 font-medium truncate uppercase tracking-widest -mt-0.5">
                 {t('nav.liveConsole', 'PMS CONSOLE')}
               </div>
             </div>
@@ -513,7 +500,7 @@ export function AdminSidebar() {
         </div>
 
         {/* Quick Mobile Action Shortcuts */}
-        <div className="flex items-center space-x-1.5 shrink-0">
+        <div className="flex items-center space-x-1 sm:space-x-1.5 shrink-0">
           <AdminLanguageSwitcher showIcon={false} className="p-0.5" />
 
           {cashBalance !== null && (
@@ -541,10 +528,11 @@ export function AdminSidebar() {
           <NextLink
             href="/admin/front-desk"
             prefetch={false}
-            className="px-2.5 py-1.5 rounded-lg bg-[#8D672F] active:bg-[#6D4E21] text-white text-[10px] uppercase tracking-wider font-semibold shadow-sm flex items-center space-x-1 shrink-0"
+            aria-label={t('nav.frontDesk', 'Front Desk')}
+            className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#8D672F] active:bg-[#6D4E21] text-white text-[10px] uppercase tracking-wider font-semibold shadow-sm flex items-center space-x-1 shrink-0"
           >
             <ConciergeBell className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline">{t('nav.frontDesk', 'Front Desk')}</span>
+            <span className="hidden sm:inline">{t('nav.frontDesk', 'Front Desk')}</span>
           </NextLink>
         </div>
       </header>
@@ -560,7 +548,7 @@ export function AdminSidebar() {
             aria-hidden="true"
           />
 
-          <div className="relative w-4/5 max-w-xs bg-[#21180F] text-[#F8F3E9] p-5 flex flex-col justify-between z-10 shadow-2xl h-full overflow-y-auto border-r border-[#3a2c1f] animate-slide-in-left">
+          <div className="relative w-4/5 max-w-xs bg-[#21180F] text-[#F8F3E9] p-5 pb-24 safe-area-bottom flex flex-col justify-between z-10 shadow-2xl h-full overflow-y-auto border-r border-[#3a2c1f] animate-slide-in-left">
             <div className="space-y-4">
               {/* Header with Close Button */}
               <div className="flex items-center justify-between pb-3 border-b border-[#3a2c1f]">
@@ -587,7 +575,7 @@ export function AdminSidebar() {
                   type="button"
                   onClick={() => setMobileOpen(false)}
                   aria-label="Close menu"
-                  className="w-8 h-8 rounded-lg bg-white/5 active:bg-white/10 text-stone-400 hover:text-white flex items-center justify-center border border-white/10"
+                  className="w-10 h-10 rounded-lg bg-white/5 active:bg-white/10 text-stone-400 hover:text-white flex items-center justify-center border border-white/10"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -614,8 +602,7 @@ export function AdminSidebar() {
                           const Icon = item.icon;
                           const isActive =
                             pathname === item.href ||
-                            (item.href !== '/admin/dashboard' && pathname.startsWith(item.href)) ||
-                            (item.href === '/admin/daily-closing' && pathname.startsWith('/admin/night-audit'));
+                            (item.href !== '/admin/dashboard' && pathname.startsWith(item.href));
                           const translatedLabel = getTranslatedLabel(item.href, item.label);
                           const translatedBadge = getTranslatedBadge(item.badge);
 
@@ -712,14 +699,13 @@ export function AdminSidebar() {
       {/* ------------------------------------------------------------- */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#21180F]/95 backdrop-blur-md border-t border-[#3a2c1f] px-1.5 py-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#21180F]/95 backdrop-blur-md border-t border-[#3a2c1f] px-1.5 py-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl"
       >
         {bottomBarItems.map((item) => {
           const Icon = item.icon;
           const isActive =
             pathname === item.href ||
-            (item.href !== '/admin/dashboard' && pathname.startsWith(item.href)) ||
-            (item.href === '/admin/daily-closing' && pathname.startsWith('/admin/night-audit'));
+            (item.href !== '/admin/dashboard' && pathname.startsWith(item.href));
 
           return (
             <NextLink

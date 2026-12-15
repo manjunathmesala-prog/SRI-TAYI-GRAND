@@ -280,7 +280,7 @@ export function SuperAdminNotificationBell() {
 
       {/* 2. FLOATING REAL-TIME TOAST BANNER (TOP-RIGHT) */}
       {mounted && typeof document !== 'undefined' && activeToast && createPortal(
-        <div className="fixed top-16 right-4 sm:right-6 z-[120] max-w-sm w-full bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-[#D8AD56]/40 p-3.5 animate-in slide-in-from-top-4 duration-300">
+        <div className="fixed top-16 left-4 right-4 sm:left-auto sm:right-6 z-[120] sm:max-w-sm sm:w-full bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-[#D8AD56]/40 p-3.5 animate-in slide-in-from-top-4 duration-300">
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-xl bg-[#F8F3E9] border border-[#E6D9C5] shrink-0">
               {getEventIcon(activeToast.type, activeToast.severity)}

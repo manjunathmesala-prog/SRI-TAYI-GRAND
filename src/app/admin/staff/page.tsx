@@ -219,11 +219,11 @@ export default function StaffAdminPage() {
   });
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
+    <div className="space-y-8 max-w-7xl mx-auto w-full min-w-0">
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
             toast.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : 'bg-rose-50 text-rose-900 border-rose-200'
@@ -294,9 +294,75 @@ export default function StaffAdminPage() {
         })}
       </div>
 
-      {/* Staff Table */}
+      {/* Staff Directory: Mobile Cards (< md) & Desktop Table (>= md) */}
       <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="block md:hidden divide-y divide-[#EFE3D6]">
+          {filteredStaff.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-[#786B61]">
+              No staff profiles match your criteria.
+            </div>
+          ) : (
+            filteredStaff.map((s) => {
+              const permCount = s.permissions
+                ? Object.values(s.permissions).filter(Boolean).length
+                : 0;
+
+              return (
+                <div
+                  key={s.id}
+                  className={`p-4 space-y-3 text-xs ${!s.is_active ? 'opacity-75 bg-stone-50/60' : ''}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 shadow-xs ${
+                          s.is_active ? 'bg-[#382216] text-[#D8AD56]' : 'bg-stone-300 text-stone-700'
+                        }`}
+                      >
+                        {s.full_name.charAt(0)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm text-[#241912] truncate">{s.full_name}</div>
+                        <span className="text-[10px] text-[#786B61] font-mono">{s.role}</span>
+                      </div>
+                    </div>
+                    {s.is_active ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#E8F5E9] text-[#2E7D32] shrink-0">
+                        ACTIVE
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shrink-0">
+                        DISABLED
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#FAF7F2] px-3 py-2 rounded-xl border border-[#EFE3D6]">
+                    <div>{renderDepartmentBadge(s.department)}</div>
+                    <span className="text-[#786B61] font-mono">
+                      {permCount} privilege{permCount === 1 ? '' : 's'}
+                    </span>
+                  </div>
+
+                  <div className="text-[11px] text-[#786B61] space-y-0.5">
+                    <div className="font-mono text-[#241912]">{s.phone || '—'}</div>
+                    <div className="truncate">{s.email}</div>
+                  </div>
+
+                  <button
+                    onClick={() => handleOpenEdit(s)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-[#382216] text-xs font-bold border border-stone-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-[#D8AD56]" />
+                    <span>Configure Permissions</span>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto touch-scroll">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#FAF7F2] text-[#786B61] uppercase tracking-wider text-[10px] border-b border-[#EFE3D6]">
               <tr>
@@ -428,8 +494,8 @@ export default function StaffAdminPage() {
 
       {/* MODAL: GRANULAR RBAC PERMISSIONS */}
       {selectedStaff && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-6 max-w-lg w-full shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#43001F]" />

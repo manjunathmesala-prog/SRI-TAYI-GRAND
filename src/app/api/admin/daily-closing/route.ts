@@ -7,9 +7,12 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk', 'Receptionist']);
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized' },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     await repo.ensureAllLoaded();
@@ -32,10 +35,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    // Accounts, Hotel Manager, Super Admin, or Front Desk Lead can perform Daily Closing
-    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts', 'Front Desk', 'Receptionist']);
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Accounts']);
     if (!auth.authorized) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: auth.error },
+        { status: auth.session ? 403 : 401 }
+      );
     }
 
     const body = await req.json();

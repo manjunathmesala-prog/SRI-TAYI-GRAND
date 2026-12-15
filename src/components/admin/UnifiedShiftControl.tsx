@@ -479,11 +479,11 @@ export function UnifiedShiftControl({
   };
 
   return (
-    <div className="w-full">
+    <div className={compact ? 'w-auto shrink-0' : 'w-full'}>
       {/* Feedback Toast */}
       {feedback && (
         <div
-          className={`fixed top-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-xl border shadow-lg transition-all animate-in fade-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 flex items-center gap-2 px-4 py-3 rounded-xl border shadow-lg transition-all animate-in fade-in slide-in-from-top-2 ${
             feedback.type === 'success'
               ? 'bg-emerald-900/90 border-emerald-500/40 text-emerald-100'
               : 'bg-rose-900/90 border-rose-500/40 text-rose-100'
@@ -651,8 +651,8 @@ export function UnifiedShiftControl({
 
       {/* MODAL 1: START SHIFT & OPEN CASH DRAWER */}
       {isStartModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[90dvh] overflow-y-auto my-auto">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
               <div className="flex items-center gap-2.5">
@@ -926,8 +926,8 @@ export function UnifiedShiftControl({
 
       {/* MODAL 2: END SHIFT & RECONCILE CASH DRAWER */}
       {isEndModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[90dvh] overflow-y-auto my-auto">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
               <div className="flex items-center gap-2.5">
@@ -1228,8 +1228,8 @@ export function UnifiedShiftControl({
 
       {/* MODAL 3: SHIFT HANDOVER THERMAL RECEIPT SLIP */}
       {isHandoverReceiptOpen && lastClosedReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white border border-[#E6D9C5] rounded-2xl max-w-md w-full p-6 shadow-2xl animate-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white border border-[#E6D9C5] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-[#8D672F]" />
@@ -1347,8 +1347,8 @@ export function UnifiedShiftControl({
 
       {/* MODAL 4: SUPER ADMIN EMERGENCY HANDOVER */}
       {isEmergencyModalOpen && isSuperAdmin && activeShift && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-[#FAF8F5] border border-amber-300 rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#FAF8F5] border border-amber-300 rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[#2A1D13] text-amber-300 flex items-center justify-center">
@@ -1493,8 +1493,8 @@ export function UnifiedShiftControl({
 
       {/* MODAL 5: SUPER ADMIN AUDITED DRAWER ADJUSTMENT */}
       {isCorrectionModalOpen && isSuperAdmin && activeShift && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#FAF8F5] border border-[#E6D9C5] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E6D9C5]">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#8D672F]" />

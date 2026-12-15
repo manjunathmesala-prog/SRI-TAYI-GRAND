@@ -1,8 +1,17 @@
 import { NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
+import { verifyStaffRole } from '@/lib/auth';
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const devices = repo.getRFIDDevices();
     return NextResponse.json({ success: true, devices });
   } catch (err: unknown) {
@@ -13,6 +22,14 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager']);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Forbidden' },
+        { status: auth.session ? 403 : 401 }
+      );
+    }
+
     const body = await req.json();
     const { action, deviceId, status } = body;
 

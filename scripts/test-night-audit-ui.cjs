@@ -22,7 +22,7 @@ async function testNightAuditUI() {
     // 2. Perform Super Admin login
     console.log('2. Logging in as Super Admin...');
     await page.fill('input[type="email"]', 'admin@sritayigrand.com');
-    await page.fill('input[type="password"]', 'GrandHotel@Kadiri2026!');
+    await page.fill('input[type="password"]', (process.env.SUPER_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || ''));
     await page.click('button[type="submit"]');
 
     await page.waitForURL(url => !url.pathname.includes('/admin/login'), { timeout: 15000 });

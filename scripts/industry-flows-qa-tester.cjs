@@ -48,7 +48,7 @@ function loadEnv() {
 
 const env = loadEnv();
 const dbPool = new Pool({
-  connectionString: env.DATABASE_URL || 'postgresql://postgres.wercvaimozbbkbwmuoct:Vaynex%402026@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres',
+  connectionString: env.DATABASE_URL || '',
   ssl: { rejectUnauthorized: false }
 });
 

@@ -111,8 +111,32 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'id and updates object are required.' }, { status: 400 });
     }
 
+    const allowedMaintenanceFields = [
+      'title',
+      'description',
+      'priority',
+      'status',
+      'assigned_to',
+      'estimated_cost',
+      'actual_cost',
+      'resolution_notes',
+      'category',
+      'resolved_at',
+    ];
+    const sanitizedUpdates: Record<string, any> = {};
+    if (updates && typeof updates === 'object') {
+      for (const field of allowedMaintenanceFields) {
+        if ((updates as Record<string, any>)[field] !== undefined) {
+          sanitizedUpdates[field] = (updates as Record<string, any>)[field];
+        }
+      }
+    }
+    if (Object.keys(sanitizedUpdates).length === 0) {
+      return NextResponse.json({ success: false, error: 'No valid maintenance fields supplied.' }, { status: 400 });
+    }
+
     const staffName = auth.session?.name || 'Staff Member';
-    const updated = repo.updateMaintenanceTicket(id, updates, staffName);
+    const updated = repo.updateMaintenanceTicket(id, sanitizedUpdates, staffName);
 
     return NextResponse.json({
       success: true,

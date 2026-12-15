@@ -10,7 +10,7 @@ async function runComprehensiveAudit() {
     port: 6543, // Transaction pooler
     database: 'postgres',
     user: 'postgres.wercvaimozbbkbwmuoct',
-    password: 'Vaynex@2026',
+    password: process.env.SUPABASE_DB_PASSWORD || process.env.PGPASSWORD || '',
     ssl: { rejectUnauthorized: false }
   });
 

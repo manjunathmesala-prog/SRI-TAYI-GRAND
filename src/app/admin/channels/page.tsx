@@ -298,10 +298,10 @@ export default function AdminChannelsPage() {
       : syncLogs.filter((l) => l.channelId === selectedChannelFilter);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div className="space-y-6 max-w-7xl mx-auto w-full min-w-0 pb-12">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#241912] text-[#D8AD56] border border-[#D8AD56]/40 px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-slide-up">
+        <div className="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 bg-[#241912] text-[#D8AD56] border border-[#D8AD56]/40 px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-slide-up">
           <Sparkles className="w-5 h-5 text-[#D8AD56] shrink-0" />
           <span className="text-sm font-medium">{toastMessage}</span>
         </div>
@@ -649,7 +649,7 @@ export default function AdminChannelsPage() {
         {/* Incoming OTA Reservation Webhook Simulator */}
         <div className="lg:col-span-5 bg-white rounded-2xl border border-[#D8AD56]/20 shadow-sm p-5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-[#D8AD56]/20 mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D8AD56]/20 mb-4">
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-[#D8AD56]" />
                 <h3 className="font-serif font-bold text-base text-[#241912]">
@@ -667,7 +667,7 @@ export default function AdminChannelsPage() {
             </p>
 
             {/* Quick Test Presets */}
-            <div className="flex items-center gap-2 mb-4">
+            <div className="flex flex-wrap items-center gap-2 mb-4">
               <span className="text-[11px] text-stone-500 font-medium">Quick Presets:</span>
               <button
                 type="button"
@@ -730,7 +730,7 @@ export default function AdminChannelsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-stone-600 font-medium mb-1">Guest Email</label>
                   <input
@@ -755,7 +755,7 @@ export default function AdminChannelsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-stone-600 font-medium mb-1">Check-in Date</label>
                   <input
@@ -778,7 +778,7 @@ export default function AdminChannelsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-stone-600 font-medium mb-1">Adults Count</label>
                   <input

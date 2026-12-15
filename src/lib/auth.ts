@@ -10,25 +10,33 @@ export interface AuthSession {
   role: StaffRole;
   token: string;
   expiresAt: number;
+  jti?: string;
 }
 
-// Cryptographic signing secret for JWT/Session tokens
-const isProduction = process.env.NODE_ENV === 'production';
-const AUTH_SECRET =
-  process.env.ADMIN_JWT_SECRET ||
-  'sri_tayi_grand_secure_default_hmac_jwt_secret_kadiri_2026_enterprise';
+// Track explicitly logged-out session JTIs in memory until natural token expiration
+const revokedSessionTokens = new Map<string, number>();
 
-// Fixed master password for staff operations (checked securely via timing-safe comparison)
-const MASTER_PASSWORD = process.env.ADMIN_MASTER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!';
+function cleanupRevokedTokens() {
+  const now = Date.now();
+  for (const [jti, exp] of revokedSessionTokens.entries()) {
+    if (exp <= now) revokedSessionTokens.delete(jti);
+  }
+}
 
 /**
- * PRODUCTION ROLE CREDENTIAL CONFIGURATION
- * Dedicated credentials for Super Admin, Manager, and Staff roles.
+ * Lazily retrieves the HMAC session signing secret from environment variables.
+ * Never falls back to a hardcoded default string; fails closed if unset or weak (< 32 chars).
+ */
+function getAuthSecret(): string {
+  return (process.env.ADMIN_JWT_SECRET || '').trim();
+}
+
+/**
+ * Metadata for built-in staff portals (never contains hardcoded fallback passwords).
  */
 export const DEFAULT_CREDENTIALS = {
   superAdmin: {
     email: 'admin@sritayigrand.com',
-    password: process.env.SUPER_ADMIN_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
     role: 'Super Admin' as StaffRole,
     name: 'Sri Tayi Grand Admin',
     badge: 'Super Admin',
@@ -36,7 +44,6 @@ export const DEFAULT_CREDENTIALS = {
   },
   hari: {
     email: 'hari@sritayigrand.com',
-    password: process.env.HARI_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
     role: 'Hotel Manager' as StaffRole,
     name: 'Hari Achari',
     badge: 'Hotel Manager',
@@ -44,7 +51,6 @@ export const DEFAULT_CREDENTIALS = {
   },
   sagar: {
     email: 'sagar@sritayigrand.com',
-    password: process.env.SAGAR_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
     role: 'Hotel Manager' as StaffRole,
     name: 'Sagar',
     badge: 'Hotel Manager',
@@ -52,29 +58,66 @@ export const DEFAULT_CREDENTIALS = {
   },
 };
 
-export const ROLE_CREDENTIALS: Record<string, { role: StaffRole; expectedPassword: string }> = {
-  'admin@sritayigrand.com': {
-    role: 'Super Admin',
-    expectedPassword: process.env.SUPER_ADMIN_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
-  },
-  'hari@sritayigrand.com': {
-    role: 'Hotel Manager',
-    expectedPassword: process.env.HARI_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
-  },
-  'sagar@sritayigrand.com': {
-    role: 'Hotel Manager',
-    expectedPassword: process.env.SAGAR_PASSWORD || process.env.MANAGER_PASSWORD || process.env.ADMIN_DEFAULT_PASSWORD || 'GrandHotel@Kadiri2026!',
-  },
-};
+function getExpectedEnvPassword(normalizedEmail: string, role: StaffRole): string {
+  if (role === 'Super Admin' || normalizedEmail === 'admin@sritayigrand.com') {
+    return (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+  }
+  if (normalizedEmail === 'hari@sritayigrand.com') {
+    return (process.env.HARI_PASSWORD || process.env.MANAGER_PASSWORD || '').trim();
+  }
+  if (normalizedEmail === 'sagar@sritayigrand.com') {
+    return (process.env.SAGAR_PASSWORD || process.env.MANAGER_PASSWORD || '').trim();
+  }
+  if (role === 'Hotel Manager') {
+    return (process.env.MANAGER_PASSWORD || '').trim();
+  }
+  return (process.env.STAFF_PASSWORD || '').trim();
+}
+
+function timingSafePasswordEqual(inputPass: string, expectedPass: string): boolean {
+  if (!inputPass || !expectedPass) return false;
+  // Compare fixed-length HMAC digests so password length cannot leak via timing
+  const ephemeralKey = crypto.randomBytes(32);
+  const inputDigest = crypto.createHmac('sha256', ephemeralKey).update(inputPass, 'utf8').digest();
+  const expectedDigest = crypto.createHmac('sha256', ephemeralKey).update(expectedPass, 'utf8').digest();
+  return crypto.timingSafeEqual(inputDigest, expectedDigest);
+}
+
+function verifyScryptHash(inputPass: string, storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  try {
+    const expectedBuf = Buffer.from(hexHash, 'hex');
+    const derivedBuf = crypto.scryptSync(inputPass, salt, expectedBuf.length);
+    return derivedBuf.length === expectedBuf.length && crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function hashStaffPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
 
 /**
  * Creates a cryptographically signed session token: <dataB64url>.<hmacSignature>
  */
 export function signSessionPayload(payload: object): string {
-  if (AUTH_SECRET.length < 32) throw new Error('Staff authentication signing secret is not configured');
-  const dataB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const secret = getAuthSecret();
+  if (secret.length < 32) {
+    throw new Error('Staff authentication signing secret (ADMIN_JWT_SECRET) is not configured');
+  }
+  const enrichedPayload = {
+    jti: crypto.randomBytes(16).toString('hex'),
+    ...payload,
+  };
+  const dataB64 = Buffer.from(JSON.stringify(enrichedPayload)).toString('base64url');
   const signature = crypto
-    .createHmac('sha256', AUTH_SECRET)
+    .createHmac('sha256', secret)
     .update(dataB64)
     .digest('base64url');
   return `${dataB64}.${signature}`;
@@ -108,42 +151,29 @@ function verifyPasswordAndBuildSession(
     return { success: false, statusCode: 403, error: 'This staff account is disabled. Contact Super Admin.' };
   }
 
-  // Constant-time password validation helper with optional exclamation mark tolerance
-  const verifyPasswordMatch = (inputPass: string, expectedPass: string): boolean => {
-    if (!inputPass || !expectedPass) return false;
-    const inputBuf = Buffer.from(inputPass, 'utf8');
-    const expectedBuf = Buffer.from(expectedPass, 'utf8');
-    if (inputBuf.length === expectedBuf.length && crypto.timingSafeEqual(inputBuf, expectedBuf)) {
-      return true;
-    }
-    if (expectedPass.endsWith('!')) {
-      const noExcl = expectedPass.slice(0, -1);
-      const noExclBuf = Buffer.from(noExcl, 'utf8');
-      if (inputBuf.length === noExclBuf.length && crypto.timingSafeEqual(inputBuf, noExclBuf)) {
-        return true;
-      }
-    } else {
-      const withExcl = expectedPass + '!';
-      const withExclBuf = Buffer.from(withExcl, 'utf8');
-      if (inputBuf.length === withExclBuf.length && crypto.timingSafeEqual(inputBuf, withExclBuf)) {
-        return true;
-      }
-    }
-    return false;
-  };
+  const secret = getAuthSecret();
+  if (secret.length < 32) {
+    return { success: false, statusCode: 500, error: 'Staff authentication signing secret is not configured' };
+  }
 
-  if (AUTH_SECRET.length < 32) return { success: false, statusCode: 500, error: 'Staff authentication is not configured' };
+  const storedHash = (staff as unknown as { password_hash?: string }).password_hash;
+  let passwordValid = false;
 
-  const roleCred = ROLE_CREDENTIALS[normalizedEmail];
-  const isDedicatedMatch = roleCred?.expectedPassword ? verifyPasswordMatch(password, roleCred.expectedPassword) : false;
-  const isMasterMatch = Boolean(MASTER_PASSWORD) && verifyPasswordMatch(password, MASTER_PASSWORD);
+  if (storedHash && typeof storedHash === 'string' && storedHash.startsWith('scrypt$')) {
+    passwordValid = verifyScryptHash(password, storedHash);
+  } else {
+    const expectedEnvPassword = getExpectedEnvPassword(normalizedEmail, staff.role);
+    passwordValid = timingSafePasswordEqual(password, expectedEnvPassword);
+  }
 
-  if (!isDedicatedMatch && !isMasterMatch) {
+  if (!passwordValid) {
     return { success: false, statusCode: 401, error: 'Invalid password. Please check your credentials.' };
   }
 
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 hours
+  const jti = crypto.randomBytes(16).toString('hex');
   const payload = {
+    jti,
     userId: staff.id,
     name: staff.full_name,
     email: staff.email,
@@ -162,6 +192,7 @@ function verifyPasswordAndBuildSession(
       role: staff.role,
       token,
       expiresAt,
+      jti,
     },
   };
 }
@@ -198,11 +229,20 @@ export async function authenticateStaffWithDb(
   return verifyPasswordAndBuildSession(staff, normalizedEmail, password);
 }
 
+export function revokeSessionToken(tokenString: string | null | undefined): void {
+  const session = verifySessionToken(tokenString);
+  if (session?.jti) {
+    cleanupRevokedTokens();
+    revokedSessionTokens.set(session.jti, session.expiresAt);
+  }
+}
+
 /**
  * Verifies and decodes an HMAC-signed session token from Authorization header or cookie
  */
 export function verifySessionToken(tokenString: string | null | undefined): AuthSession | null {
-  if (!tokenString || AUTH_SECRET.length < 32) return null;
+  const secret = getAuthSecret();
+  if (!tokenString || secret.length < 32) return null;
 
   try {
     const raw = tokenString.startsWith('Bearer ') ? tokenString.slice(7) : tokenString;
@@ -212,7 +252,7 @@ export function verifySessionToken(tokenString: string | null | undefined): Auth
     if (parts.length === 2) {
       const [dataB64, signature] = parts;
       const expectedSig = crypto
-        .createHmac('sha256', AUTH_SECRET)
+        .createHmac('sha256', secret)
         .update(dataB64)
         .digest('base64url');
 
@@ -234,6 +274,13 @@ export function verifySessionToken(tokenString: string | null | undefined): Auth
         return null; // Expired
       }
 
+      if (typeof data.jti === 'string') {
+        cleanupRevokedTokens();
+        if (revokedSessionTokens.has(data.jti)) {
+          return null; // Explicitly revoked on logout
+        }
+      }
+
       return {
         userId: data.userId,
         name: data.name,
@@ -241,6 +288,7 @@ export function verifySessionToken(tokenString: string | null | undefined): Auth
         role: data.role,
         token: raw,
         expiresAt: data.exp,
+        jti: typeof data.jti === 'string' ? data.jti : undefined,
       };
     }
 
