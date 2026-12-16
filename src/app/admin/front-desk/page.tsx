@@ -17,7 +17,7 @@ import {
   checkBridgeHealth,
 } from '@/lib/rfid/bridge-client';
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
-import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
+import { getBookingAdvanceBreakdown, getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import {
   ConciergeBell,
   Search,
@@ -1020,7 +1020,7 @@ export default function FrontDeskPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {pendingSettlements.map((b) => {
-              const bal = getBookingBalanceBreakdown(b);
+              const bal = getBookingAdvanceBreakdown(b, payments);
               return (
                 <div
                   key={b.id}
@@ -1050,7 +1050,8 @@ export default function FrontDeskPage() {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EFE3D6] text-xs">
                     <div className="text-[11px] text-[#5C4A3A]">
-                      Total: <strong>₹{bal.total.toLocaleString('en-IN')}</strong> &bull; Paid:{' '}
+                      Total: <strong>₹{bal.total.toLocaleString('en-IN')}</strong> &bull; Advance:{' '}
+                      <strong className="text-amber-800">₹{bal.advancePaid.toLocaleString('en-IN')}</strong> &bull; Paid:{' '}
                       <strong className="text-emerald-700">₹{bal.paid.toLocaleString('en-IN')}</strong>
                     </div>
                     <div className="flex items-center gap-1.5">

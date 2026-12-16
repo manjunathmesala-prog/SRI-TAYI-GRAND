@@ -1028,18 +1028,20 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
           gateway_payment_id,
           gateway_signature,
           status,
+          payment_purpose,
           notes,
           paid_at,
           created_at,
           updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW()
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW()
         )
         ON CONFLICT (payment_reference) DO UPDATE SET
           booking_id = COALESCE(EXCLUDED.booking_id, payments.booking_id),
           amount = EXCLUDED.amount,
           status = EXCLUDED.status,
           payment_method = EXCLUDED.payment_method,
+          payment_purpose = COALESCE(EXCLUDED.payment_purpose, payments.payment_purpose),
           notes = EXCLUDED.notes,
           updated_at = NOW();`,
         [
@@ -1057,6 +1059,10 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
             const st = (payment.status as any) || 'successful';
             if (st === 'paid' || st === 'completed' || st === 'success') return 'successful';
             return ['pending', 'successful', 'failed', 'refunded'].includes(st) ? st : 'successful';
+          })(),
+          (() => {
+            const pp = String(payment.payment_purpose || '').trim().toLowerCase();
+            return pp === 'advance' || pp === 'balance' || pp === 'full' ? pp : 'full';
           })(),
           (payment as any).notes || safePaymentRef || null,
           payment.paid_at || new Date().toISOString(),
@@ -1125,6 +1131,7 @@ export async function loadPaymentsFromSupabase(): Promise<PaymentRecord[] | null
           gateway_payment_id,
           gateway_signature,
           status,
+          payment_purpose,
           notes,
           paid_at,
           created_at
@@ -1139,6 +1146,10 @@ export async function loadPaymentsFromSupabase(): Promise<PaymentRecord[] | null
         amount: Number(row.amount) || 0,
         currency: row.currency || 'INR',
         payment_method: row.payment_method || 'cash',
+        payment_purpose:
+          row.payment_purpose === 'advance' || row.payment_purpose === 'balance' || row.payment_purpose === 'full'
+            ? row.payment_purpose
+            : undefined,
         gateway_order_id: row.gateway_order_id,
         gateway_payment_id: row.gateway_payment_id,
         gateway_signature: row.gateway_signature,

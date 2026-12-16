@@ -152,6 +152,8 @@ export interface AuditReportData {
     online?: number;
     total: number;
     totalCollections?: number;
+    advanceCollections?: number;
+    advanceCount?: number;
     refunds?: number;
     pendingPayments?: number;
     outstandingBalance?: number;
@@ -408,6 +410,10 @@ export class NightAuditService {
       .filter((p) => (p.payment_method as string) === 'online' || (p.payment_method as string) === 'razorpay')
       .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const totalCollections = cashCollections + upiCollections + cardCollections + onlineCollections;
+    const advanceCollections = dailyPayments
+      .filter((p) => p.payment_purpose === 'advance')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const advanceCount = dailyPayments.filter((p) => p.payment_purpose === 'advance').length;
 
     const refunds = payments
       .filter((p) => p.refunded_at && getISTDateString(p.refunded_at) === normalizedBusinessDate)
@@ -736,6 +742,8 @@ export class NightAuditService {
         online: onlineCollections,
         total: totalCollections,
         totalCollections,
+        advanceCollections,
+        advanceCount,
         refunds,
         pendingPayments: outstanding,
         outstandingBalance: outstanding,

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
 import { recordAdminFolioPayment } from '@/lib/services/admin-payment-service';
-import { PaymentMethod, PaymentStatus } from '@/types';
+import { PaymentMethod, PaymentPurpose, PaymentStatus } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    await repo.ensurePaymentsLoaded();
+    await Promise.all([repo.ensurePaymentsLoaded(), repo.ensureBookingsLoaded()]);
 
     let payments = repo.getPayments();
 
@@ -39,8 +39,14 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const totalReceived = payments
-      .filter((p) => p.status === 'successful')
+    const successfulPayments = payments.filter((p) => p.status === 'successful');
+    const totalReceived = successfulPayments.reduce((sum, p) => sum + p.amount, 0);
+    const totalAdvanceCollected = successfulPayments
+      .filter((p) => p.payment_purpose === 'advance')
+      .reduce((sum, p) => sum + p.amount, 0);
+    const advanceCount = successfulPayments.filter((p) => p.payment_purpose === 'advance').length;
+    const totalBalanceSettled = successfulPayments
+      .filter((p) => p.payment_purpose === 'balance')
       .reduce((sum, p) => sum + p.amount, 0);
 
     const reconciledCount = payments.filter((p) => p.reconciled).length;
@@ -52,6 +58,9 @@ export async function GET(req: NextRequest) {
       payments,
       metrics: {
         totalReceived,
+        totalAdvanceCollected,
+        advanceCount,
+        totalBalanceSettled,
         reconciledCount,
         pendingCount,
         totalRefunded,
@@ -79,6 +88,7 @@ export async function POST(req: NextRequest) {
       guestName: body.guestName,
       amount: Number(body.amount),
       paymentMethod: body.paymentMethod as PaymentMethod,
+      paymentPurpose: body.paymentPurpose as PaymentPurpose,
       paymentReference: body.paymentReference,
       status: body.status as PaymentStatus,
       actor: auth.session?.name || body.staffName || 'Accounts Admin',

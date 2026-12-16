@@ -53,6 +53,7 @@ interface ClosingSummaryData {
   upiCollected: number;
   cardCollected: number;
   onlineCollected: number;
+  advanceCollected?: number;
   totalExpenses: number;
   cashExpenses: number;
   expectedCashInDrawer: number;
@@ -872,6 +873,14 @@ export default function AdminDailyClosingPage() {
                     </div>
                   </div>
                 </div>
+                {typeof summary.advanceCollected === 'number' && (
+                  <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-amber-50/70 border border-amber-200/70 text-xs">
+                    <span className="text-amber-900 font-medium">Advance Deposits Collected Today (Subset of Inflow)</span>
+                    <span className="font-mono font-bold text-amber-900">
+                      ₹{summary.advanceCollected.toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-between pt-4 border-t border-[#EFE3D6]">

@@ -1,4 +1,4 @@
-import type { Booking, OtaPlatformConfig, PricingMode } from '@/types';
+import type { Booking, OtaPlatformConfig, PaymentPurpose, PaymentRecord, PricingMode } from '@/types';
 import { getAdminHeaders } from '@/lib/auth-storage';
 
 export const DEFAULT_WALKIN_OTA_PLATFORMS: OtaPlatformConfig[] = [
@@ -62,6 +62,87 @@ export function getBookingBalanceBreakdown(booking: Booking | null | undefined):
     isPayAtHotelOta,
     isPartiallyPaid,
     isSettled,
+  };
+}
+
+/**
+ * Resolves canonical payment_purpose ('advance' | 'balance' | 'full') cleanly
+ * for counter, check-in, check-out, folio, and gateway payment recording.
+ */
+export function resolvePaymentPurpose(params: {
+  amount: number;
+  bookingTotal?: number;
+  previouslyPaid?: number;
+  explicitPurpose?: PaymentPurpose | string | null;
+}): PaymentPurpose {
+  const exp = String(params.explicitPurpose || '').trim().toLowerCase();
+  if (exp === 'advance' || exp === 'balance' || exp === 'full') {
+    return exp;
+  }
+  const amt = Math.max(0, Number(params.amount || 0));
+  const prevPaid = Math.max(0, Number(params.previouslyPaid || 0));
+  const total = Math.max(0, Number(params.bookingTotal || 0));
+
+  if (prevPaid > 0.01) {
+    return 'balance';
+  }
+  if (total > 0 && amt > 0 && amt < total - 0.01) {
+    return 'advance';
+  }
+  return 'full';
+}
+
+/**
+ * Computes consistent booking advance-deposit vs balance-settlement breakdown
+ * using authoritative payments rows alongside the booking folio.
+ */
+export function getBookingAdvanceBreakdown(
+  booking: Booking | null | undefined,
+  payments: PaymentRecord[] = []
+): ReturnType<typeof getBookingBalanceBreakdown> & {
+  advancePaid: number;
+  settlementPaid: number;
+} {
+  const base = getBookingBalanceBreakdown(booking);
+  if (!booking) {
+    return { ...base, advancePaid: 0, settlementPaid: 0 };
+  }
+  const cleanRef = (booking.booking_reference || '').trim().toLowerCase();
+  const matched = payments
+    .filter(
+      (p) =>
+        p.booking_reference &&
+        p.booking_reference.trim().toLowerCase() === cleanRef &&
+        (p.status === 'successful' || !p.status)
+    )
+    .sort((a, b) => new Date(a.paid_at || a.created_at).getTime() - new Date(b.paid_at || b.created_at).getTime());
+
+  let advancePaid = 0;
+  let running = 0;
+  for (let i = 0; i < matched.length; i++) {
+    const p = matched[i];
+    const amt = Math.max(0, Number(p.amount) || 0);
+    const purpose =
+      p.payment_purpose ||
+      resolvePaymentPurpose({
+        amount: amt,
+        bookingTotal: base.total,
+        previouslyPaid: running,
+      });
+    if (purpose === 'advance') {
+      advancePaid += amt;
+    }
+    running += amt;
+  }
+  advancePaid = Math.round(advancePaid * 100) / 100;
+  if (advancePaid === 0 && matched.length === 0 && base.isPartiallyPaid) {
+    advancePaid = base.paid;
+  }
+  const settlementPaid = Math.max(0, Math.round((base.paid - advancePaid) * 100) / 100);
+  return {
+    ...base,
+    advancePaid,
+    settlementPaid,
   };
 }
 

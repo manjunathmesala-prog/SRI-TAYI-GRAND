@@ -170,6 +170,15 @@ export async function commitVerifiedGatewayPayment(params: {
 
   let paymentRecord: PaymentRecord | undefined;
   if (!alreadyRecordedByGatewayPayment && !alreadyRecordedByOrder) {
+    const paidBeforeOrder = booking ? Number(booking.paid_amount || 0) : 0;
+    const totalDueOrder = booking ? Number(booking.total_amount || 0) : paidRupees;
+    const resolvedGatewayPurpose =
+      params.orderRecord?.payment_purpose ||
+      (paidBeforeOrder > 0.01
+        ? 'balance'
+        : totalDueOrder > 0 && paidRupees < totalDueOrder - 0.01
+        ? 'advance'
+        : 'full');
     paymentRecord = await repo.recordPayment(
       {
         booking_reference: booking?.booking_reference || resolvedRef || params.razorpayOrderId,
@@ -177,6 +186,7 @@ export async function commitVerifiedGatewayPayment(params: {
         amount: paidRupees,
         currency: 'INR',
         payment_method: 'online',
+        payment_purpose: resolvedGatewayPurpose,
         gateway_order_id: params.razorpayOrderId,
         gateway_payment_id: params.razorpayPaymentId,
         status: 'successful',

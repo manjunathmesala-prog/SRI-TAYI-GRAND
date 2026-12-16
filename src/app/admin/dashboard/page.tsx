@@ -274,6 +274,10 @@ export default function AdminDashboardPage() {
     .filter((p) => p.status === 'successful')
     .reduce((sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)), 0);
 
+  const totalPeriodAdvance = filteredPayments
+    .filter((p) => p.status === 'successful' && p.payment_purpose === 'advance')
+    .reduce((sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)), 0);
+
   const totalPeriodExpenses = filteredExpenses
     .reduce((sum, e) => sum + (e.amount || 0), 0);
 
@@ -666,6 +670,7 @@ export default function AdminDashboardPage() {
               <>
                 {formatCurrency(totalPeriodCollections)}{' '}
                 {isTelugu ? 'జమ' : 'settled'}
+                {totalPeriodAdvance > 0 ? ` · Adv ${formatCurrency(totalPeriodAdvance)}` : ''}
                 {cashBalance !== null ? ` · Drawer ${formatCurrency(cashBalance)}` : ''}
                 {totalPeriodExpenses > 0 ? ` · Exp ${formatCurrency(totalPeriodExpenses)}` : ''}
               </>

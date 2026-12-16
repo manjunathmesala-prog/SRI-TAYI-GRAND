@@ -593,6 +593,7 @@ export default function BookingsAdminPage() {
       'Check-out Date',
       'Nights',
       'Total Amount (INR)',
+      'Advance Paid (INR)',
       'Paid Amount (INR)',
       'Balance Due (INR)',
       'Status',
@@ -601,6 +602,10 @@ export default function BookingsAdminPage() {
     ];
     const rows = displayedReservations.map((r) => {
       const balance = Math.max(0, r.total_amount - r.paid_amount);
+      const advanceCsv =
+        r.paid_amount > 0 && r.paid_amount < r.total_amount
+          ? r.paid_amount
+          : 0;
       const d1 = new Date(r.check_in_date);
       const d2 = new Date(r.check_out_date);
       const nights = Math.max(1, Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)));
@@ -615,6 +620,7 @@ export default function BookingsAdminPage() {
         `"${r.check_out_date}"`,
         nights,
         r.total_amount,
+        advanceCsv,
         r.paid_amount,
         balance,
         `"${r.status}"`,
@@ -2231,8 +2237,21 @@ export default function BookingsAdminPage() {
                   {resPayments.map((p: any, idx: number) => (
                     <div key={p.id || idx} className="p-2.5 rounded-xl bg-[#FAF6EE] border border-[#E6D9C5] flex items-center justify-between gap-3 text-xs">
                       <div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono font-bold text-[#33271D]">{p.payment_reference}</span>
+                          {p.payment_purpose && (
+                            <span
+                              className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${
+                                p.payment_purpose === 'advance'
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : p.payment_purpose === 'balance'
+                                  ? 'bg-sky-100 text-sky-900 border border-sky-300'
+                                  : 'bg-stone-100 text-stone-700'
+                              }`}
+                            >
+                              {p.payment_purpose}
+                            </span>
+                          )}
                           <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${
                             p.status === 'successful' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                           }`}>

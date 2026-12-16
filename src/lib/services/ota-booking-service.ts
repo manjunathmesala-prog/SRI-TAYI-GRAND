@@ -1092,6 +1092,7 @@ export class OtaBookingService {
           amount: payAtHotelCollected,
           currency: input.currency?.trim() || 'INR',
           payment_method: payMethod,
+          payment_purpose: payAtHotelCollected < grossAmount - 0.01 ? 'advance' : 'full',
           payment_reference: input.paymentReference,
           status: 'successful',
           paid_at: nowIso,

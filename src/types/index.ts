@@ -313,6 +313,8 @@ export interface StayExtensionRecord {
   created_at: string;
 }
 
+export type PaymentPurpose = 'full' | 'advance' | 'balance';
+
 export interface PaymentRecord {
   id: string;
   payment_reference: string;
@@ -321,6 +323,8 @@ export interface PaymentRecord {
   amount: number;
   currency: string;
   payment_method: PaymentMethod;
+  payment_purpose?: PaymentPurpose;
+  notes?: string;
   gateway_order_id?: string;
   gateway_payment_id?: string;
   status: PaymentStatus;

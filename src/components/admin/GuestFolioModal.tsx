@@ -212,11 +212,18 @@ export function GuestFolioModal({
     setSuccessMsg(null);
 
     try {
+      const resolvedPurpose =
+        rawPaid > 0.01
+          ? 'balance'
+          : Number(paymentAmount) < balanceDue - 0.01
+          ? 'advance'
+          : 'full';
       const res = await adminOperations.recordPayment({
         bookingReference: booking.booking_reference,
         guestName: booking.guest_name,
         amount: Number(paymentAmount),
         paymentMethod,
+        paymentPurpose: resolvedPurpose,
         staffName: 'Front Desk Billing Desk',
       });
 

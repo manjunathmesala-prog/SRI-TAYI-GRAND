@@ -17,6 +17,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
+import { getBookingAdvanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { getISTTodayKey } from '@/lib/date-ist';
 
@@ -86,7 +87,10 @@ export default function ReportsAdminPage() {
     .reduce((sum, b) => sum + b.total_amount, 0);
   const collected = payments
     .filter((p) => p.status === 'successful')
-    .reduce((sum, p) => sum + p.amount, 0);
+    .reduce((sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)), 0);
+  const advanceCollected = payments
+    .filter((p) => p.status === 'successful' && p.payment_purpose === 'advance')
+    .reduce((sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)), 0);
   const occupancy =
     rooms.length > 0
       ? Math.round((rooms.filter((r) => r.operational_status === 'occupied').length / rooms.length) * 100)
@@ -129,14 +133,14 @@ export default function ReportsAdminPage() {
   // Export CSV with UTF-8 BOM
   const handleExportCSV = () => {
     const headers = isTelugu
-      ? 'బుకింగ్ రిఫరెన్స్,అతిథి పేరు,ఫోన్ నంబర్,గది రకం,చెక్-ఇన్ తేదీ,చెక్-అవుట్ తేదీ,మొత్తం,స్థితి\n'
-      : 'Booking Reference,Guest Name,Phone,Category,Check In,Check Out,Total,Status\n';
+      ? 'బుకింగ్ రిఫరెన్స్,అతిథి పేరు,ఫోన్ నంబర్,గది రకం,చెక్-ఇన్ తేదీ,చెక్-అవుట్ తేదీ,మొత్తం,అడ్వాన్స్ (INR),స్థితి\n'
+      : 'Booking Reference,Guest Name,Phone,Category,Check In,Check Out,Total,Advance Paid (INR),Status\n';
 
     const rows = bookings
-      .map(
-        (b) =>
-          `"${b.booking_reference}","${b.guest_name}","${b.guest_phone}","${b.category_name}","${b.check_in_date}","${b.check_out_date}",${b.total_amount},"${b.status}"`
-      )
+      .map((b) => {
+        const adv = getBookingAdvanceBreakdown(b, payments).advancePaid;
+        return `"${b.booking_reference}","${b.guest_name}","${b.guest_phone}","${b.category_name}","${b.check_in_date}","${b.check_out_date}",${b.total_amount},${adv},"${b.status}"`;
+      })
       .join('\n');
 
     const blob = new Blob(['\uFEFF' + headers + rows], { type: 'text/csv;charset=utf-8;' });
@@ -198,6 +202,9 @@ export default function ReportsAdminPage() {
           <div className="font-serif text-2xl sm:text-3xl font-bold text-blue-700">
             {formatCurrency(collected)}
           </div>
+          <span className="text-[11px] font-medium text-amber-800 block pt-0.5">
+            {isTelugu ? 'అడ్వాన్స్ జమ:' : 'Advance Deposits:'} {formatCurrency(advanceCollected)}
+          </span>
         </div>
 
         <div className="bg-white rounded-2xl border border-[#E6D9C5]/80 p-5 shadow-[0_4px_20px_rgba(33,24,15,0.03)] space-y-1">

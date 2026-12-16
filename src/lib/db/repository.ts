@@ -137,6 +137,9 @@ import {
   savePersistedEvents,
 } from './card-storage';
 import {
+  resolvePaymentPurpose,
+} from '@/lib/walk-in-ota-helpers';
+import {
   getISTDateKey,
   getISTTodayKey,
   getISTDaysAgoKey,
@@ -2004,6 +2007,7 @@ export class HotelRepository {
           amount: paidAmount,
           currency: 'INR',
           payment_method: params.paymentMethod,
+          payment_purpose: paidAmount < total - 0.01 ? 'advance' : 'full',
           payment_reference: params.paymentReference,
           status: 'successful',
           paid_at: new Date().toISOString(),
@@ -2820,6 +2824,7 @@ export class HotelRepository {
           amount: total,
           currency: 'INR',
           payment_method: params.paymentMethod,
+          payment_purpose: 'full',
           status: 'successful',
           paid_at: new Date().toISOString(),
         },
@@ -2912,6 +2917,7 @@ export class HotelRepository {
       if (params.paymentMethod) booking.payment_method = params.paymentMethod;
 
       if (remainingUnpaid > 0) {
+        const hadPriorPaid = (booking.paid_amount || 0) > 0.01;
         await this.recordPayment(
           {
             booking_reference: booking.booking_reference,
@@ -2919,6 +2925,7 @@ export class HotelRepository {
             amount: remainingUnpaid,
             currency: 'INR',
             payment_method: params.paymentMethod || 'cash',
+            payment_purpose: hadPriorPaid ? 'balance' : 'full',
             status: 'successful',
             paid_at: new Date().toISOString(),
           },
@@ -3031,7 +3038,34 @@ export class HotelRepository {
 
   // --- PAYMENTS ---
   getPayments(): PaymentRecord[] {
-    return [...this.payments].sort(
+    const asc = [...this.payments].sort(
+      (a, b) => new Date(a.paid_at || a.created_at).getTime() - new Date(b.paid_at || b.created_at).getTime()
+    );
+    const runningByRef = new Map<string, number>();
+    const bookingTotalsByRef = new Map<string, number>();
+    for (const b of this.bookings) {
+      if (b.booking_reference) {
+        bookingTotalsByRef.set(b.booking_reference.trim().toLowerCase(), Number(b.total_amount || 0));
+      }
+    }
+
+    const enriched = asc.map((p) => {
+      const cleanRef = (p.booking_reference || '').trim().toLowerCase();
+      const prevPaid = runningByRef.get(cleanRef) || 0;
+      const bTotal = bookingTotalsByRef.get(cleanRef) || 0;
+      const resolved = resolvePaymentPurpose({
+        amount: p.amount,
+        bookingTotal: bTotal,
+        previouslyPaid: prevPaid,
+        explicitPurpose: p.payment_purpose,
+      });
+      if (p.status === 'successful' || !p.status) {
+        runningByRef.set(cleanRef, prevPaid + (Number(p.amount) || 0));
+      }
+      return p.payment_purpose === resolved ? p : { ...p, payment_purpose: resolved };
+    });
+
+    return enriched.sort(
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
   }
@@ -3094,6 +3128,17 @@ export class HotelRepository {
         return existing;
       }
     }
+    const existingBooking = this.getBookingByReference(record.booking_reference);
+    const previouslyPaid = existingBooking
+      ? Math.max(Number(existingBooking.paid_amount || 0), this.calculateBookingPaidAmount(record.booking_reference))
+      : this.calculateBookingPaidAmount(record.booking_reference);
+    const resolvedPurpose = resolvePaymentPurpose({
+      amount: record.amount,
+      bookingTotal: existingBooking?.total_amount,
+      previouslyPaid,
+      explicitPurpose: record.payment_purpose,
+    });
+
     const rand = Math.floor(100 + Math.random() * 900);
     let candidateRef = record.payment_reference || `PAY-STG-${Date.now().toString().slice(-6)}-${rand}`;
     if (this.payments.some((p) => p.payment_reference === candidateRef && p.booking_reference !== record.booking_reference)) {
@@ -3101,6 +3146,7 @@ export class HotelRepository {
     }
     const newPayment: PaymentRecord = {
       ...record,
+      payment_purpose: resolvedPurpose,
       id: `pay-${Date.now()}-${rand}`,
       payment_reference: candidateRef,
       created_at: new Date().toISOString(),
@@ -3142,7 +3188,7 @@ export class HotelRepository {
               type: 'cash_in',
               category: 'guest_payment',
               amount: newPayment.amount,
-              reason: `Guest Payment: ${newPayment.guest_name} (${newPayment.booking_reference})`,
+              reason: `${resolvedPurpose === 'advance' ? 'Guest Advance Payment' : 'Guest Payment'}: ${newPayment.guest_name} (${newPayment.booking_reference})`,
               booking_reference: newPayment.booking_reference,
               receipt_ref: newPayment.payment_reference,
               performed_by: actor || 'Front Desk Staff',
@@ -3398,14 +3444,17 @@ export class HotelRepository {
     const targetDate = dateStr || getISTTodayKey();
     const todayIST = getISTTodayKey();
 
-    // Filter payments received on this IST business date
-    const todayPayments = this.payments.filter((p) => {
+    const todayPayments = this.getPayments().filter((p) => {
       const pDate = getISTDateKey(p.paid_at || p.created_at);
       return pDate === targetDate && p.status === 'successful';
     });
 
     const netAmount = (p: PaymentRecord) =>
       Math.max(0, Number(p.amount || 0) - Number(p.refund_amount || 0));
+
+    const advanceCollected = todayPayments
+      .filter((p) => p.payment_purpose === 'advance')
+      .reduce((sum, p) => sum + netAmount(p), 0);
 
     const cashCollected = todayPayments
       .filter((p) => p.payment_method === 'cash')
@@ -3552,6 +3601,7 @@ export class HotelRepository {
       upiCollected,
       cardCollected,
       onlineCollected,
+      advanceCollected,
       totalCollected,
       totalExpenses,
       cashExpenses,
@@ -6215,6 +6265,13 @@ export class HotelRepository {
     );
 
     const totalRevenue = periodBookings.reduce((sum, b) => sum + (b.total_amount || 0), 0);
+    const periodPayments = this.getPayments().filter(
+      (p) => p.status === 'successful' && new Date(p.paid_at || p.created_at) >= cutoff
+    );
+    const totalAdvanceCollected = periodPayments
+      .filter((p) => p.payment_purpose === 'advance')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const advanceCount = periodPayments.filter((p) => p.payment_purpose === 'advance').length;
     const roomRevenue = periodBookings.reduce((sum, b) => sum + (b.subtotal_amount || b.total_amount || 0), 0);
     const totalNights = periodBookings.reduce((sum, b) => {
       const start = new Date(b.check_in_date).getTime();
@@ -6333,6 +6390,8 @@ export class HotelRepository {
       range,
       kpis: {
         totalRevenue,
+        totalAdvanceCollected,
+        advanceCount,
         occupancyRate,
         revPAR,
         adr,
@@ -7067,6 +7126,8 @@ export class HotelRepository {
     const paidNow = Math.max(0, Number(params.paidNow) || 0);
 
     if (paidNow > 0) {
+      const paidBeforeExt = Math.max(0, Number(booking.paid_amount || 0));
+      const extPurpose = paidNow < totalExtensionCharge - 0.01 ? 'advance' : paidBeforeExt > 0 ? 'balance' : 'full';
       const payRef = `PAY-EXT-${Date.now()}`;
       booking.paid_amount = (booking.paid_amount || 0) + paidNow;
       if (booking.paid_amount >= booking.total_amount) {
@@ -7083,6 +7144,7 @@ export class HotelRepository {
         amount: paidNow,
         currency: 'INR',
         payment_method: params.paymentMethod || 'cash',
+        payment_purpose: extPurpose,
         status: 'successful',
         paid_at: new Date().toISOString(),
         created_at: new Date().toISOString(),

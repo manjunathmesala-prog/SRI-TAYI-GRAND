@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
-import { PhysicalRoom, Booking, RoomCategory, FolioCharge } from '@/types';
+import { PhysicalRoom, Booking, RoomCategory, FolioCharge, PaymentRecord } from '@/types';
 import { useRealtimeSync, adminOperations } from '@/lib/realtime-client';
 import {
   CalendarRange,
@@ -45,7 +45,7 @@ import { PrintGstInvoiceModal } from '@/components/admin/PrintGstInvoiceModal';
 import { RfidHistoryTable } from '@/components/admin/RfidHistoryTable';
 import { CheckInModal } from '@/components/admin/CheckInModal';
 import { CheckOutModal } from '@/components/admin/CheckOutModal';
-import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
+import { getBookingAdvanceBreakdown, getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { toast } from '@/components/ui/Toast';
 
@@ -60,6 +60,7 @@ function formatDateIso(d: Date): string {
 export default function RoomTapeChartPage() {
   const [rooms, setRooms] = useState<PhysicalRoom[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [rfidAuditRoom, setRfidAuditRoom] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -132,6 +133,7 @@ export default function RoomTapeChartPage() {
       if (data && data.success) {
         setRooms(data.rooms || []);
         setBookings(data.bookings || []);
+        setPayments(data.payments || []);
         setCategories(data.categories || []);
         if (data.cashBalance !== undefined) {
           setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
@@ -1137,10 +1139,17 @@ export default function RoomTapeChartPage() {
                 <div className="flex items-center gap-2 text-stone-700">
                   <CreditCard className="w-3.5 h-3.5 text-[#8A5A2B]" />
                   <span>
-                    Total: ₹{selectedBooking.total_amount.toLocaleString('en-IN')} | Paid: ₹
-                    {(selectedBooking.paid_amount || 0).toLocaleString('en-IN')} | Due: ₹
-                    {Math.max(0, selectedBooking.total_amount - (selectedBooking.paid_amount || 0)).toLocaleString('en-IN')} (
-                    {selectedBooking.payment_status.toUpperCase()})
+                    {(() => {
+                      const adv = getBookingAdvanceBreakdown(selectedBooking, payments);
+                      return (
+                        <>
+                          Total: ₹{adv.total.toLocaleString('en-IN')}
+                          {adv.advancePaid > 0 ? ` | Adv: ₹${adv.advancePaid.toLocaleString('en-IN')}` : ''} | Paid: ₹
+                          {adv.paid.toLocaleString('en-IN')} | Due: ₹
+                          {adv.balanceDue.toLocaleString('en-IN')} ({selectedBooking.payment_status.toUpperCase()})
+                        </>
+                      );
+                    })()}
                   </span>
                 </div>
               </div>

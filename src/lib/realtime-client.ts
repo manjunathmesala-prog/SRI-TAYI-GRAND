@@ -581,6 +581,7 @@ export const adminOperations = {
     guestName: string;
     amount: number;
     paymentMethod: string;
+    paymentPurpose?: 'advance' | 'balance' | 'full';
     paymentReference?: string;
     pricingMode?: string;
     staffName?: string;

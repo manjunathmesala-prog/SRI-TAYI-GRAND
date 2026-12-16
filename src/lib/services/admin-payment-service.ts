@@ -7,6 +7,7 @@ export interface RecordAdminPaymentParams {
   amount: number;
   paymentMethod?: PaymentMethod;
   paymentReference?: string;
+  paymentPurpose?: 'advance' | 'balance' | 'full';
   status?: PaymentStatus;
   actor: string;
   requireBookingExists?: boolean;
@@ -54,6 +55,11 @@ export async function recordAdminFolioPayment(
       ? params.paymentReference.trim()
       : undefined;
 
+  const validPurpose =
+    params.paymentPurpose === 'advance' || params.paymentPurpose === 'balance' || params.paymentPurpose === 'full'
+      ? params.paymentPurpose
+      : undefined;
+
   const payment = await repo.recordPayment(
     {
       booking_reference: ref,
@@ -61,6 +67,7 @@ export async function recordAdminFolioPayment(
       amount: numericAmount,
       currency: 'INR',
       payment_method: (params.paymentMethod || 'cash') as PaymentMethod,
+      ...(validPurpose ? { payment_purpose: validPurpose } : {}),
       ...(trimmedPayRef ? { payment_reference: trimmedPayRef } : {}),
       status: (params.status || 'successful') as PaymentStatus,
       paid_at: new Date().toISOString(),

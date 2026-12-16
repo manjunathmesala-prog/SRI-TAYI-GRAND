@@ -8,6 +8,7 @@ import {
   Expense,
   ExpenseCategory,
   PaymentMethod,
+  PaymentPurpose,
   OtaPlatformConfig,
   OtaSettlementStatus,
 } from '@/types';
@@ -35,7 +36,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { useRealtimeSync, adminOperations, cashbookClient, getAdminHeaders } from '@/lib/realtime-client';
-import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
+import { getBookingAdvanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
@@ -130,6 +131,8 @@ export default function PaymentsAdminPage() {
   const [paymentGuestName, setPaymentGuestName] = useState('');
   const [paymentAmount, setPaymentAmount] = useState<number>(2000);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [paymentPurposeInput, setPaymentPurposeInput] = useState<PaymentPurpose>('advance');
+  const [paymentPurposeFilter, setPaymentPurposeFilter] = useState<'all' | PaymentPurpose>('all');
 
   // Send Payment Link Form
   const [linkBookingRef, setLinkBookingRef] = useState('');
@@ -163,11 +166,16 @@ export default function PaymentsAdminPage() {
 
   const fetchFinancials = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/payments', {
-        headers: getAdminHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
+      const headers = getAdminHeaders();
+      const [payRes, expRes, otaRes, bkRes] = await Promise.all([
+        fetch('/api/admin/payments', { headers }).catch(() => null),
+        fetch('/api/admin/expenses', { headers }).catch(() => null),
+        fetch('/api/admin/reservations/ota', { headers }).catch(() => null),
+        fetch('/api/admin/bookings', { headers }).catch(() => null),
+      ]);
+
+      if (payRes?.ok) {
+        const data = await payRes.json();
         if (data.payments) setPayments(data.payments);
       } else {
         const stateData = await adminOperations.fetchFullState();
@@ -176,20 +184,12 @@ export default function PaymentsAdminPage() {
         }
       }
 
-      // Fetch expenses
-      const expRes = await fetch('/api/admin/expenses', {
-        headers: getAdminHeaders(),
-      });
-      if (expRes.ok) {
+      if (expRes?.ok) {
         const expData = await expRes.json();
         if (expData.expenses) setExpenses(expData.expenses);
       }
 
-      // Fetch OTA bookings & settlement summary
-      const otaRes = await fetch('/api/admin/reservations/ota', {
-        headers: getAdminHeaders(),
-      });
-      if (otaRes.ok) {
+      if (otaRes?.ok) {
         const otaData = await otaRes.json();
         if (otaData.success) {
           setOtaBookings(otaData.otaBookings || []);
@@ -198,11 +198,7 @@ export default function PaymentsAdminPage() {
         }
       }
 
-      // Fetch guest bookings for pending checkout / folio settlements tracking
-      const bkRes = await fetch('/api/admin/bookings', {
-        headers: getAdminHeaders(),
-      });
-      if (bkRes.ok) {
+      if (bkRes?.ok) {
         const bkData = await bkRes.json();
         if (bkData.success && Array.isArray(bkData.bookings)) {
           setBookings(bkData.bookings);
@@ -323,6 +319,14 @@ export default function PaymentsAdminPage() {
   const totalReceived = payments
     .filter((p) => p.status === 'successful')
     .reduce((sum, p) => sum + p.amount, 0);
+
+  const advancePayments = payments.filter(
+    (p) => p.status === 'successful' && p.payment_purpose === 'advance'
+  );
+  const totalAdvanceCollected = advancePayments.reduce(
+    (sum, p) => sum + Math.max(0, (p.amount || 0) - (p.refund_amount || 0)),
+    0
+  );
 
   const reconciledCount = payments.filter((p) => p.reconciled).length;
   const pendingGatewayCount = payments.filter(
@@ -498,6 +502,7 @@ export default function PaymentsAdminPage() {
           guestName: paymentGuestName || 'Hotel Guest',
           amount: Number(paymentAmount),
           paymentMethod,
+          paymentPurpose: paymentPurposeInput,
           status: 'successful',
         }),
       });
@@ -509,6 +514,7 @@ export default function PaymentsAdminPage() {
       setPaymentBookingRef('');
       setPaymentGuestName('');
       setPaymentAmount(2000);
+      setPaymentPurposeInput('advance');
       showToast('success', `Payment of ₹${Number(paymentAmount).toLocaleString('en-IN')} recorded successfully.`);
       await fetchFinancials();
     } catch (err: any) {
@@ -535,11 +541,52 @@ export default function PaymentsAdminPage() {
     }
   };
 
-  const filteredPayments = payments.filter((p) =>
-    p.payment_reference.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.booking_reference.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (p.gateway_payment_id && p.gateway_payment_id.toLowerCase().includes(searchQuery.toLowerCase()))
+  const bookingsByRef = useMemo(() => {
+    const map = new Map<string, Booking>();
+    bookings.forEach((b) => {
+      if (b.booking_reference) {
+        map.set(b.booking_reference.trim().toLowerCase(), b);
+      }
+    });
+    return map;
+  }, [bookings]);
+
+  const paymentPurposeCounts = useMemo(() => {
+    let advance = 0;
+    let balance = 0;
+    let full = 0;
+    for (const p of payments) {
+      const purpose = p.payment_purpose || 'full';
+      if (purpose === 'advance') advance += 1;
+      else if (purpose === 'balance') balance += 1;
+      else full += 1;
+    }
+    return { all: payments.length, advance, balance, full };
+  }, [payments]);
+
+  const filteredPayments = payments.filter((p) => {
+    const purpose = p.payment_purpose || 'full';
+    if (paymentPurposeFilter !== 'all' && purpose !== paymentPurposeFilter) {
+      return false;
+    }
+    const q = searchQuery.toLowerCase();
+    return (
+      p.payment_reference.toLowerCase().includes(q) ||
+      p.booking_reference.toLowerCase().includes(q) ||
+      p.guest_name.toLowerCase().includes(q) ||
+      (p.gateway_payment_id && p.gateway_payment_id.toLowerCase().includes(q))
+    );
+  });
+
+  const modalMatchedBooking = useMemo(() => {
+    const key = paymentBookingRef.trim().toLowerCase();
+    if (!key) return undefined;
+    return bookingsByRef.get(key);
+  }, [bookingsByRef, paymentBookingRef]);
+
+  const modalBookingBreakdown = useMemo(
+    () => (modalMatchedBooking ? getBookingAdvanceBreakdown(modalMatchedBooking, payments) : null),
+    [modalMatchedBooking, payments]
   );
 
   const filteredExpenses = expenses.filter((e) =>
@@ -571,7 +618,7 @@ export default function PaymentsAdminPage() {
     return bookings
       .filter((b) => {
         if (b.status === 'cancelled' || b.status === 'no_show') return false;
-        const bal = getBookingBalanceBreakdown(b);
+        const bal = getBookingAdvanceBreakdown(b, payments);
         if (bal.balanceDue <= 0) return false;
         if (bal.isPrepaidOta && Number(b.additional_charges_amount || 0) <= 0) return false;
         if (!q) return true;
@@ -589,7 +636,7 @@ export default function PaymentsAdminPage() {
         if (aOut !== bOut) return aOut - bOut;
         return new Date(b.checked_out_at || b.check_out_date).getTime() - new Date(a.checked_out_at || a.check_out_date).getTime();
       });
-  }, [bookings, searchQuery]);
+  }, [bookings, payments, searchQuery]);
 
   const checkedOutPendingCount = useMemo(
     () => pendingGuestSettlements.filter((b) => b.status === 'checked_out').length,
@@ -597,10 +644,14 @@ export default function PaymentsAdminPage() {
   );
 
   const openCollectForBooking = (b: Booking, dueAmount: number) => {
+    const bal = getBookingAdvanceBreakdown(b, payments);
     setPaymentBookingRef(b.booking_reference);
     setPaymentGuestName(b.guest_name);
     setPaymentAmount(dueAmount);
     setPaymentMethod('cash');
+    setPaymentPurposeInput(
+      bal.paid > 0 ? 'balance' : dueAmount >= bal.total ? 'full' : 'advance'
+    );
     setShowPaymentModal(true);
   };
 
@@ -717,8 +768,11 @@ export default function PaymentsAdminPage() {
             <div className="font-serif text-2xl sm:text-3xl font-bold text-[#2A1D13] mt-1">
               ₹{totalReceived.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
             </div>
-            <span className="text-[10px] text-emerald-700 font-medium">
+            <span className="text-[10px] text-emerald-700 font-medium block">
               {payments.filter((p) => p.status === 'successful').length} successful transactions
+            </span>
+            <span className="text-[10px] text-amber-800 font-semibold block mt-0.5">
+              Advances: ₹{totalAdvanceCollected.toLocaleString('en-IN', { maximumFractionDigits: 0 })} ({advancePayments.length})
             </span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center justify-center font-bold">
@@ -845,6 +899,31 @@ export default function PaymentsAdminPage() {
       {/* Main Table */}
       {activeTab === 'payments' ? (
         <div className="space-y-3">
+          {/* Payment Purpose Filter Strip */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All (${paymentPurposeCounts.all})` },
+                { id: 'advance', label: `Advances (${paymentPurposeCounts.advance})` },
+                { id: 'balance', label: `Balance Settlements (${paymentPurposeCounts.balance})` },
+                { id: 'full', label: `Full Payments (${paymentPurposeCounts.full})` },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setPaymentPurposeFilter(pill.id)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer border ${
+                  paymentPurposeFilter === pill.id
+                    ? 'bg-[#382216] text-[#FAF6EE] border-[#382216] shadow-2xs'
+                    : 'bg-white text-[#786A5B] border-[#E6D9C5]/80 hover:bg-[#FAF6EE] hover:text-[#2A1D13]'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
           {/* Mobile Payments Card View */}
           <div className="md:hidden space-y-2.5">
             {filteredPayments.length === 0 ? (
@@ -870,6 +949,13 @@ export default function PaymentsAdminPage() {
               filteredPayments.map((p) => {
                 const isFullyRefunded = p.refund_status === 'full' || (p.refund_amount !== undefined && p.refund_amount >= p.amount);
                 const canRefund = p.status === 'successful' && !isFullyRefunded;
+                const purpose = p.payment_purpose || 'full';
+                const matchedBooking = p.booking_reference
+                  ? bookingsByRef.get(p.booking_reference.trim().toLowerCase())
+                  : undefined;
+                const bookingAdv = matchedBooking
+                  ? getBookingAdvanceBreakdown(matchedBooking, payments)
+                  : null;
 
                 return (
                   <div
@@ -885,13 +971,24 @@ export default function PaymentsAdminPage() {
                           Booking: {p.booking_reference}
                         </span>
                       </div>
-                      <span className="font-serif font-bold text-sm text-[#241912] shrink-0">
-                        ₹ {p.amount.toLocaleString('en-IN')}
-                      </span>
+                      <div className="text-right shrink-0">
+                        <span className="font-serif font-bold text-sm text-[#241912] block">
+                          ₹ {p.amount.toLocaleString('en-IN')}
+                        </span>
+                        {purpose === 'advance' ? (
+                          <span className="text-[10px] font-bold text-amber-800 block">
+                            Advance: ₹ {p.amount.toLocaleString('en-IN')}
+                          </span>
+                        ) : bookingAdv && bookingAdv.advancePaid > 0 ? (
+                          <span className="text-[10px] font-medium text-[#786B61] block">
+                            Booking Adv: ₹ {bookingAdv.advancePaid.toLocaleString('en-IN')}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between text-xs text-stone-700 font-medium">
-                      <span>{p.guest_name}</span>
+                      <span>{p.guest_name || matchedBooking?.guest_name || 'Hotel Guest'}</span>
                       <span className="text-[10px] text-[#786B61] font-mono">
                         {new Date(p.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                       </span>
@@ -900,6 +997,17 @@ export default function PaymentsAdminPage() {
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-gray-100 text-gray-800">
                         {p.payment_method}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                          purpose === 'advance'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : purpose === 'balance'
+                            ? 'bg-sky-50 text-sky-800 border-sky-200'
+                            : 'bg-stone-100 text-stone-700 border-stone-200'
+                        }`}
+                      >
+                        {purpose}
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
@@ -973,6 +1081,7 @@ export default function PaymentsAdminPage() {
                     <th className="py-3.5 px-4 font-semibold">Booking</th>
                     <th className="py-3.5 px-4 font-semibold">Guest</th>
                     <th className="py-3.5 px-4 font-semibold">Method</th>
+                    <th className="py-3.5 px-4 font-semibold">Advance</th>
                     <th className="py-3.5 px-4 font-semibold">Amount</th>
                     <th className="py-3.5 px-4 font-semibold">Verification</th>
                     <th className="py-3.5 px-4 font-semibold">Status</th>
@@ -983,7 +1092,7 @@ export default function PaymentsAdminPage() {
                 <tbody className="divide-y divide-[#E6D9C5]/60 text-[#2A1D13]">
                   {filteredPayments.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-12 text-center text-[#786B61]">
+                      <td colSpan={10} className="py-12 text-center text-[#786B61]">
                         <div className="flex flex-col items-center justify-center space-y-2">
                           <CreditCard className="w-8 h-8 text-stone-300" />
                           <span className="font-semibold text-sm text-[#241912]">No Payment Transactions Found</span>
@@ -1008,6 +1117,13 @@ export default function PaymentsAdminPage() {
                     filteredPayments.map((p) => {
                       const isFullyRefunded = p.refund_status === 'full' || (p.refund_amount !== undefined && p.refund_amount >= p.amount);
                       const canRefund = p.status === 'successful' && !isFullyRefunded;
+                      const purpose = p.payment_purpose || 'full';
+                      const matchedBooking = p.booking_reference
+                        ? bookingsByRef.get(p.booking_reference.trim().toLowerCase())
+                        : undefined;
+                      const bookingAdv = matchedBooking
+                        ? getBookingAdvanceBreakdown(matchedBooking, payments)
+                        : null;
 
                       return (
                         <tr key={p.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
@@ -1023,11 +1139,38 @@ export default function PaymentsAdminPage() {
                           <td className="py-3.5 px-4 font-mono font-medium text-[#786B61]">
                             {p.booking_reference}
                           </td>
-                          <td className="py-3.5 px-4 font-semibold">{p.guest_name}</td>
+                          <td className="py-3.5 px-4 font-semibold">{p.guest_name || matchedBooking?.guest_name || 'Hotel Guest'}</td>
                           <td className="py-3.5 px-4">
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-gray-100 text-gray-800">
                               {p.payment_method}
                             </span>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-col items-start gap-1">
+                              {purpose === 'advance' ? (
+                                <span className="font-mono font-bold text-xs text-amber-800">
+                                  ₹ {p.amount.toLocaleString('en-IN')}
+                                </span>
+                              ) : bookingAdv && bookingAdv.advancePaid > 0 ? (
+                                <span className="font-mono font-medium text-xs text-[#786B61]" title="Advance paid on this booking">
+                                  ₹ {bookingAdv.advancePaid.toLocaleString('en-IN')}{' '}
+                                  <span className="text-[9px] font-sans text-[#A39587]">(Adv)</span>
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[#A39587]">—</span>
+                              )}
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                                  purpose === 'advance'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : purpose === 'balance'
+                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                    : 'bg-stone-100 text-stone-700 border-stone-200'
+                                }`}
+                              >
+                                {purpose === 'advance' ? 'ADVANCE' : purpose === 'balance' ? 'BALANCE' : 'FULL'}
+                              </span>
+                            </div>
                           </td>
                           <td className="py-3.5 px-4 font-bold text-sm text-[#241912]">
                             ₹ {p.amount.toLocaleString('en-IN')}
@@ -1272,7 +1415,7 @@ export default function PaymentsAdminPage() {
               </div>
             ) : (
               pendingGuestSettlements.map((b) => {
-                const bal = getBookingBalanceBreakdown(b);
+                const bal = getBookingAdvanceBreakdown(b, payments);
                 return (
                   <div
                     key={b.id}
@@ -1298,7 +1441,7 @@ export default function PaymentsAdminPage() {
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F3EBE0] text-xs">
                       <span className="text-[11px] text-[#5C4A3A]">
-                        Total ₹{bal.total.toLocaleString('en-IN')} &bull; Paid ₹{bal.paid.toLocaleString('en-IN')}
+                        Total ₹{bal.total.toLocaleString('en-IN')} &bull; Adv ₹{bal.advancePaid.toLocaleString('en-IN')} &bull; Paid ₹{bal.paid.toLocaleString('en-IN')}
                       </span>
                       <button
                         type="button"
@@ -1325,6 +1468,7 @@ export default function PaymentsAdminPage() {
                     <th className="py-3.5 px-4 font-semibold">Room &amp; Dates</th>
                     <th className="py-3.5 px-4 font-semibold">Stay Status</th>
                     <th className="py-3.5 px-4 font-semibold">Total Bill</th>
+                    <th className="py-3.5 px-4 font-semibold">Advance Paid</th>
                     <th className="py-3.5 px-4 font-semibold">Paid So Far</th>
                     <th className="py-3.5 px-4 font-semibold">Pending Balance</th>
                     <th className="py-3.5 px-4 font-semibold text-right">Action</th>
@@ -1333,7 +1477,7 @@ export default function PaymentsAdminPage() {
                 <tbody className="divide-y divide-[#EFE3D6] text-[#33271D]">
                   {pendingGuestSettlements.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-16 text-center text-[#786B61]">
+                      <td colSpan={9} className="py-16 text-center text-[#786B61]">
                         <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
                         <span className="font-semibold text-sm text-[#241912] block">All Guest Folios Settled</span>
                         <span className="text-xs text-[#786B61]">
@@ -1343,7 +1487,7 @@ export default function PaymentsAdminPage() {
                     </tr>
                   ) : (
                     pendingGuestSettlements.map((b) => {
-                      const bal = getBookingBalanceBreakdown(b);
+                      const bal = getBookingAdvanceBreakdown(b, payments);
                       return (
                         <tr key={b.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
                           <td className="py-3.5 px-4 font-mono font-bold text-[#8D672F]">
@@ -1374,6 +1518,9 @@ export default function PaymentsAdminPage() {
                           </td>
                           <td className="py-3.5 px-4 font-mono font-semibold">
                             ₹{bal.total.toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-amber-800 font-semibold">
+                            ₹{bal.advancePaid.toLocaleString('en-IN')}
                           </td>
                           <td className="py-3.5 px-4 font-mono text-emerald-700 font-semibold">
                             ₹{bal.paid.toLocaleString('en-IN')}
@@ -1942,6 +2089,23 @@ export default function PaymentsAdminPage() {
                   placeholder="e.g. STG-20261106-1234"
                   className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
                 />
+                {modalMatchedBooking && modalBookingBreakdown && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-[#FAF6EE] border border-[#E6D9C5] text-[11px] grid grid-cols-2 gap-1.5 text-[#382216]">
+                    <div>
+                      <span className="text-[#786B61]">Guest:</span>{' '}
+                      <span className="font-semibold">{modalMatchedBooking.guest_name}</span>
+                    </div>
+                    <div className="text-right font-mono">
+                      Total: ₹{modalBookingBreakdown.total.toLocaleString('en-IN')}
+                    </div>
+                    <div className="text-amber-800 font-mono font-semibold">
+                      Advance: ₹{modalBookingBreakdown.advancePaid.toLocaleString('en-IN')}
+                    </div>
+                    <div className="text-right font-mono font-bold text-[#382216]">
+                      Due: ₹{modalBookingBreakdown.balanceDue.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1955,6 +2119,34 @@ export default function PaymentsAdminPage() {
                   placeholder="Guest Full Name"
                   className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
+                  Payment Type *
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'advance', label: 'Advance Deposit' },
+                      { id: 'balance', label: 'Balance Settlement' },
+                      { id: 'full', label: 'Full Payment' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPaymentPurposeInput(opt.id)}
+                      className={`py-2 px-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                        paymentPurposeInput === opt.id
+                          ? 'bg-[#382216] text-[#FAF6EE] border-[#382216]'
+                          : 'bg-[#FAF8F5] text-[#5C4A3A] border-[#EFE3D6] hover:border-[#8D672F]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

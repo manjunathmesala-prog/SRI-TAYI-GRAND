@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { notifySuperAdmin } from '@/lib/notifications/engine';
 import { verifyStaffRole } from '@/lib/auth';
-import { BookingStatus, HousekeepingStatus, OperationalStatus, PaymentMethod } from '@/types';
+import { BookingStatus, HousekeepingStatus, OperationalStatus, PaymentMethod, PaymentPurpose } from '@/types';
+import { resolvePaymentPurpose } from '@/lib/walk-in-ota-helpers';
 import { syncBookingToSupabase } from '@/lib/db/supabase-sync';
 import { getISTTodayKey } from '@/lib/date-ist';
 import { OtaBookingService, DuplicateOtaVoucherError } from '@/lib/services/ota-booking-service';
@@ -168,6 +169,7 @@ export async function POST(req: NextRequest) {
         let pendingCheckInPayment: {
           amount: number;
           method: PaymentMethod;
+          paymentPurpose: PaymentPurpose;
           reference?: string;
         } | null = null;
         if (body.collectPayment && Number(body.paymentAmount) > 0) {
@@ -184,9 +186,15 @@ export async function POST(req: NextRequest) {
           }
 
           const requestedAmt = Number(body.paymentAmount);
+          const collectedAmt = Math.min(requestedAmt, outstanding > 0 ? outstanding : requestedAmt);
           pendingCheckInPayment = {
-            amount: Math.min(requestedAmt, outstanding > 0 ? outstanding : requestedAmt),
+            amount: collectedAmt,
             method: (body.paymentMethod as PaymentMethod) || 'cash',
+            paymentPurpose: resolvePaymentPurpose({
+              amount: collectedAmt,
+              bookingTotal: Number(booking.total_amount || 0),
+              previouslyPaid: authoritativePaid,
+            }),
             reference:
               typeof body.paymentReference === 'string' && body.paymentReference.trim()
                 ? body.paymentReference.trim()
@@ -255,6 +263,7 @@ export async function POST(req: NextRequest) {
               guest_name: updatedBooking.guest_name,
               amount: pendingCheckInPayment.amount,
               payment_method: pendingCheckInPayment.method,
+              payment_purpose: pendingCheckInPayment.paymentPurpose,
               payment_reference: pendingCheckInPayment.reference,
               currency: 'INR',
               status: 'successful',
@@ -408,6 +417,10 @@ export async function POST(req: NextRequest) {
 
         let settlementPayment = null;
         if (finalCollectAmount > 0) {
+          const checkoutPayPurpose =
+            authoritativePaidBefore > 0.01 || finalCollectAmount < pendingBalance - 0.01
+              ? 'balance'
+              : 'full';
           const uniqueManualRef = cleanRef
             ? `${cleanRef.replace(/\s+/g, '-').slice(0, 32)}-${Date.now().toString().slice(-4)}-${Math.floor(100 + Math.random() * 900)}`
             : undefined;
@@ -418,6 +431,7 @@ export async function POST(req: NextRequest) {
               amount: finalCollectAmount,
               currency: 'INR',
               payment_method: (settlementMethod as PaymentMethod) || 'cash',
+              payment_purpose: checkoutPayPurpose,
               ...(uniqueManualRef ? { payment_reference: uniqueManualRef } : {}),
               status: 'successful',
               paid_at: new Date().toISOString(),

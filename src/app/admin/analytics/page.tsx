@@ -29,6 +29,8 @@ interface AnalyticsData {
   range: TimeRange;
   kpis: {
     totalRevenue: number;
+    totalAdvanceCollected?: number;
+    advanceCount?: number;
     occupancyRate: number;
     revPAR: number;
     adr: number;
@@ -200,6 +202,12 @@ export default function AnalyticsAdminPage() {
           <div className="text-2xl font-serif font-bold text-[#2A1D13]">
             ₹{analytics?.kpis.totalRevenue.toLocaleString('en-IN') || '0'}
           </div>
+          {typeof analytics?.kpis.totalAdvanceCollected === 'number' && (
+            <p className="text-[11px] font-medium text-amber-800 pt-0.5">
+              Advance Deposits: ₹{analytics.kpis.totalAdvanceCollected.toLocaleString('en-IN')}
+              {typeof analytics.kpis.advanceCount === 'number' ? ` (${analytics.kpis.advanceCount})` : ''}
+            </p>
+          )}
         </div>
 
         {/* RevPAR */}

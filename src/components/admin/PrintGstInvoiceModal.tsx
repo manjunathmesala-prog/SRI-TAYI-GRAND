@@ -415,6 +415,7 @@ export function PrintGstInvoiceModal({
                           month: 'short',
                         })}{' '}
                         &bull; {String(pm.payment_method || 'counter').toUpperCase()}
+                        {pm.payment_purpose ? ` (${pm.payment_purpose.toUpperCase()})` : ''}
                       </span>
                       <span>₹ {Number(pm.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                     </div>
