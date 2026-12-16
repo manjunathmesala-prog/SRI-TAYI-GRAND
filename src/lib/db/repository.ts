@@ -1709,6 +1709,9 @@ export class HotelRepository {
     baseTariff?: number;
     isTariffOverridden?: boolean;
     tariffOverrideReason?: string;
+    discountAmount?: number;
+    discountReason?: string;
+    addOnChargesAmount?: number;
     paymentMethod: PaymentMethod;
     pricingMode?: PricingMode;
     amountCollected?: number;
@@ -1877,26 +1880,23 @@ export class HotelRepository {
     }
 
     const pricingMode: PricingMode = params.pricingMode || 'gst_exclusive';
+    const rawRoomSubtotal = allocatedNightlyRates.reduce((acc, rate) => acc + rate * nights, 0);
+    const addOnAmt = Math.max(0, Number(params.addOnChargesAmount || 0));
+    const maxDiscountable = rawRoomSubtotal + addOnAmt;
+    const discountAmt = Math.min(maxDiscountable, Math.max(0, Number(params.discountAmount || 0)));
+    const netRawSubtotal = Math.max(0, rawRoomSubtotal + addOnAmt - discountAmt);
+
     let subtotal = 0;
     let tax = 0;
     let total = 0;
 
     if (pricingMode === 'gst_inclusive') {
-      for (const rate of allocatedNightlyRates) {
-        const roomGross = rate * nights;
-        const roomTaxable = Math.round((roomGross * 100) / (100 + (taxRate * 100)));
-        const roomTax = roomGross - roomTaxable;
-        subtotal += roomTaxable;
-        tax += roomTax;
-        total += roomGross;
-      }
+      total = Math.round(netRawSubtotal);
+      subtotal = Math.round((total * 100) / (100 + taxRate * 100));
+      tax = total - subtotal;
     } else {
-      for (const rate of allocatedNightlyRates) {
-        const roomSubtotal = rate * nights;
-        const roomTax = Math.round(roomSubtotal * taxRate);
-        subtotal += roomSubtotal;
-        tax += roomTax;
-      }
+      subtotal = Math.round(netRawSubtotal);
+      tax = Math.round(subtotal * taxRate);
       total = subtotal + tax;
     }
 

@@ -224,13 +224,14 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           room_preference,
           created_at,
           updated_at,
-          additional_charges_amount
+          additional_charges_amount,
+          pricing_mode
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
           $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
           $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
           $31, $32, $33, $34, $35, $36, $37, $38, $39, $40,
-          $41, $42, $43, $44, COALESCE($45, NOW()), NOW(), $46
+          $41, $42, $43, $44, COALESCE($45, NOW()), NOW(), $46, $47
         )
         ON CONFLICT (booking_reference) DO UPDATE SET
           guest_id = COALESCE(EXCLUDED.guest_id, bookings.guest_id),
@@ -275,6 +276,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           ota_settlement_status = COALESCE(EXCLUDED.ota_settlement_status, bookings.ota_settlement_status),
           room_preference = COALESCE(EXCLUDED.room_preference, bookings.room_preference),
           additional_charges_amount = EXCLUDED.additional_charges_amount,
+          pricing_mode = COALESCE(EXCLUDED.pricing_mode, bookings.pricing_mode),
           updated_at = NOW()
         RETURNING id;`,
         [
@@ -333,12 +335,53 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           booking.room_preference || null,
           booking.created_at || null,
           Number(booking.additional_charges_amount || 0),
+          booking.pricing_mode === 'gst_inclusive' ? 'gst_inclusive' : 'gst_exclusive',
         ]
       );
 
       const bookingUuid = bRes?.rows?.[0]?.id;
 
       if (bookingUuid) {
+        // Reconcile paid_amount and payment_status against authoritative payments rows
+        // so stale booking snapshots never downgrade a settled or partial booking.
+        await client.query(
+          `UPDATE bookings b
+           SET
+             paid_amount = GREATEST(
+               COALESCE((
+                 SELECT SUM(p.amount)
+                 FROM payments p
+                 WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+                   AND (p.status = 'successful' OR p.status IS NULL)
+               ), 0),
+               CASE WHEN b.ota_payment_responsibility = 'prepaid_by_ota' THEN COALESCE(b.paid_amount, 0) ELSE 0 END
+             ),
+             payment_status = CASE
+               WHEN GREATEST(
+                 COALESCE((
+                   SELECT SUM(p.amount)
+                   FROM payments p
+                   WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+                     AND (p.status = 'successful' OR p.status IS NULL)
+                 ), 0),
+                 CASE WHEN b.ota_payment_responsibility = 'prepaid_by_ota' THEN COALESCE(b.paid_amount, 0) ELSE 0 END
+               ) >= b.total_amount AND b.total_amount > 0 THEN 'successful'
+               WHEN COALESCE((
+                 SELECT SUM(p.amount)
+                 FROM payments p
+                 WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+                   AND (p.status = 'successful' OR p.status IS NULL)
+               ), 0) > 0 THEN 'partial'
+               ELSE b.payment_status
+             END
+           WHERE b.id = $1
+             AND EXISTS (
+               SELECT 1 FROM payments p
+               WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+                 AND (p.status = 'successful' OR p.status IS NULL)
+             );`,
+          [bookingUuid]
+        );
         // 4. Upsert Primary Guest in booking_guests
         const bgCheck = await client.query(
           `SELECT id FROM booking_guests WHERE booking_id = $1 AND is_primary = true LIMIT 1;`,

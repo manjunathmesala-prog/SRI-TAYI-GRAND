@@ -293,6 +293,8 @@ export async function POST(req: NextRequest) {
         }
 
         if (updatedBooking) {
+          updatedBooking.paid_amount = booking.paid_amount;
+          updatedBooking.payment_status = booking.payment_status;
           await syncBookingToSupabase(updatedBooking);
         }
 
@@ -482,6 +484,8 @@ export async function POST(req: NextRequest) {
         }
 
         if (updatedBooking) {
+          updatedBooking.paid_amount = booking.paid_amount;
+          updatedBooking.payment_status = booking.payment_status;
           await syncBookingToSupabase(updatedBooking);
         }
 
@@ -538,6 +542,8 @@ export async function POST(req: NextRequest) {
         const updatedBooking = await repo.cancelCheckout(bookingReference, staffName);
 
         if (updatedBooking) {
+          updatedBooking.paid_amount = booking.paid_amount;
+          updatedBooking.payment_status = booking.payment_status;
           await syncBookingToSupabase(updatedBooking);
         }
 
@@ -1035,6 +1041,9 @@ export async function POST(req: NextRequest) {
           baseTariff,
           isTariffOverridden,
           tariffOverrideReason,
+          discountAmount,
+          discountReason,
+          addOnChargesAmount,
           paymentMethod,
           amountCollected,
           paymentReference,
@@ -1199,6 +1208,9 @@ export async function POST(req: NextRequest) {
             baseTariff: baseTariff !== undefined ? Number(baseTariff) : undefined,
             isTariffOverridden: Boolean(isTariffOverridden),
             tariffOverrideReason,
+            discountAmount: discountAmount !== undefined ? Number(discountAmount) : undefined,
+            discountReason,
+            addOnChargesAmount: addOnChargesAmount !== undefined ? Number(addOnChargesAmount) : undefined,
             paymentMethod: paymentMethod || 'cash',
             pricingMode: body.pricingMode,
             amountCollected: amountCollected !== undefined ? Number(amountCollected) : undefined,

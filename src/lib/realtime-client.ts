@@ -683,6 +683,9 @@ export const adminOperations = {
     baseTariff?: number;
     isTariffOverridden?: boolean;
     tariffOverrideReason?: string;
+    discountAmount?: number;
+    discountReason?: string;
+    addOnChargesAmount?: number;
     paymentMethod: string;
     pricingMode?: string;
     amountCollected?: number;

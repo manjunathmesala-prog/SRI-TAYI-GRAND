@@ -886,6 +886,15 @@ export default function SriTayiWalkInPage() {
         baseTariff: roomsPayload[0]?.customRate || effectiveNightlyRate,
         isTariffOverridden: channelMode === 'direct' && Boolean(customRate && Number(customRate) > 0),
         tariffOverrideReason: channelMode === 'direct' && customRate ? 'Front desk custom rate' : undefined,
+        ...(channelMode === 'direct' && discountAmount > 0
+          ? {
+              discountAmount,
+              discountReason: discountReason.trim() || 'Front Desk Discount',
+            }
+          : {}),
+        ...(channelMode === 'direct' && servicesSubtotal > 0
+          ? { addOnChargesAmount: servicesSubtotal }
+          : {}),
         paymentMethod: requiresCounterPayment ? pMethod : 'online',
         pricingMode,
         amountCollected: requiresCounterPayment ? paidAmountNum : 0,
@@ -2694,6 +2703,31 @@ export default function SriTayiWalkInPage() {
                     </div>
                   </div>
 
+                  {channelMode === 'direct' &&
+                    pricingMode === 'gst_exclusive' &&
+                    taxesInr > 0 &&
+                    paidAmountNum > 0 &&
+                    Math.abs(balanceDue - taxesInr) <= 1 && (
+                      <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-100 text-[11px] space-y-1.5">
+                        <div className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                          <span>
+                            <strong>₹{taxesInr.toLocaleString('en-IN')} GST (5%)</strong> will remain due at Check-Out. If{' '}
+                            <strong>₹{paidAmountNum.toLocaleString('en-IN')}</strong> already includes GST, switch to GST Inclusive:
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPricingMode('gst_inclusive');
+                            setHasManualAmountPaid(false);
+                          }}
+                          className="w-full py-1.5 px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-amber-200 font-bold text-[10px] cursor-pointer transition-colors"
+                        >
+                          Switch to GST Inclusive (₹{rawSubtotal.toLocaleString('en-IN')} Total · ₹0 Due)
+                        </button>
+                      </div>
+                    )}
                   {excessDeposit > 0 && (
                     <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-[11px] text-emerald-300 flex items-center justify-between">
                       <span>Guest Advance Credit:</span>
