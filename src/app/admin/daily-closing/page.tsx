@@ -1551,7 +1551,7 @@ export default function AdminDailyClosingPage() {
                       Enable Automated Night Audit Cron
                     </span>
                     <span className="text-[11px] text-[#786A5B] block">
-                      When enabled, Vercel Cron automatically triggers daily at the scheduled time.
+                      When enabled, the Railway Automated Scheduler &amp; Cron Engine triggers daily at the scheduled time.
                     </span>
                   </div>
                   <button

@@ -927,6 +927,16 @@ export class NightAuditService {
               isIdempotentReplay: true,
             };
           }
+          return {
+            success: true,
+            businessDate,
+            auditId: `IN-PROGRESS-${businessDate}`,
+            data: await this.generateAuditData(businessDate),
+            deliveries: [],
+            skipped: true,
+            skipReason: `Another scheduled Night Audit execution for ${businessDate} is already in progress.`,
+            isIdempotentReplay: true,
+          };
         }
         console.warn('[NIGHT AUDIT LOCK WARN]', lockErr.message);
       }

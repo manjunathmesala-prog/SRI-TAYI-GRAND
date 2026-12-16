@@ -8,11 +8,12 @@ import { loadNightAuditConfigFromSupabase } from '../db/supabase-sync';
 declare global {
   var __stgNightAuditSchedulerTimer: ReturnType<typeof setInterval> | undefined;
   var __stgNightAuditSchedulerRunning: boolean | undefined;
+  var __stgNightAuditCompletedKey: string | undefined;
 }
 
 /**
  * In-Process Night Audit Scheduler
- * Complements Vercel Cron (vercel.json) when running on persistent Node/Docker/Railway
+ * Runs alongside Railway Cron (native backup trigger) on persistent Node/Docker/Railway
  * or local reception terminals, honoring persisted Supabase night_audit_settings.
  * DB advisory lock + uq_daily_audit_scheduled_date prevent any duplicate runs.
  */
@@ -44,12 +45,20 @@ export function startNightAuditScheduler(): void {
 
       // Post-midnight runs (00:00 - 05:59 IST) audit the just-ended hotel business day (yesterdayIST)
       const targetBusinessDate = execHour < 6 ? getPreviousDateStr(todayIST) : todayIST;
+      const runKey = `${targetBusinessDate}|${config.execution_time || '00:00'}`;
+      if (global.__stgNightAuditCompletedKey === runKey) {
+        return;
+      }
 
       const result = await auditService.runNightAudit({
         businessDate: targetBusinessDate,
         runType: 'scheduled',
         triggeredBy: `Automated Scheduler (${config.execution_time || '00:00'} IST)`,
       });
+
+      if (result.success && !result.skipped) {
+        global.__stgNightAuditCompletedKey = runKey;
+      }
 
       if (!result.isIdempotentReplay && !result.skipped) {
         console.log(`[NIGHT AUDIT SCHEDULER] Completed scheduled audit ${result.auditId} for ${targetBusinessDate}`);

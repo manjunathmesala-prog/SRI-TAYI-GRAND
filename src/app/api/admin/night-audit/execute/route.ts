@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
-import { NightAuditService, getISTDateString, getScheduledBusinessDateIST } from '@/lib/services/night-audit-service';
+import {
+  NightAuditService,
+  getISTDateString,
+  getISTTimeParts,
+  getScheduledBusinessDateIST,
+} from '@/lib/services/night-audit-service';
 import { verifyStaffRole } from '@/lib/auth';
+import { loadNightAuditConfigFromSupabase } from '@/lib/db/supabase-sync';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -49,14 +55,40 @@ export async function GET(req: NextRequest) {
   }
 
   const url = new URL(req.url);
-  const businessDate = url.searchParams.get('businessDate') || getScheduledBusinessDateIST();
+  const explicitBusinessDate = url.searchParams.get('businessDate');
   const force = url.searchParams.get('force') === 'true';
+  const sourceParam = (url.searchParams.get('source') || '').toLowerCase();
+  const businessDate = explicitBusinessDate || getScheduledBusinessDateIST();
+  const triggeredBy =
+    sourceParam === 'railway'
+      ? 'Railway Cron Backup Engine (00:00 IST)'
+      : 'Scheduled Cron Engine (00:00 IST)';
 
   try {
+    // Prevent premature execution if an automated probe or initial Railway deploy hits GET outside the scheduled IST window
+    if (!explicitBusinessDate && !force) {
+      const cfg = await loadNightAuditConfigFromSupabase().catch(() => null);
+      if (cfg && cfg.enabled !== false) {
+        const [execHStr, execMStr] = String(cfg.execution_time || '00:00').split(':');
+        const execHour = Math.min(23, Math.max(0, Number(execHStr) || 0));
+        const execMinute = Math.min(59, Math.max(0, Number(execMStr) || 0));
+        const execTotalMinutes = execHour * 60 + execMinute;
+        const { totalMinutes: nowMinutes } = getISTTimeParts(new Date());
+        if (nowMinutes < execTotalMinutes || nowMinutes > execTotalMinutes + 180) {
+          return NextResponse.json({
+            success: true,
+            skipped: true,
+            message: `Outside scheduled Night Audit IST window (${cfg.execution_time || '00:00'} IST). Pass ?force=true or ?businessDate=YYYY-MM-DD for manual execution.`,
+            businessDate,
+          });
+        }
+      }
+    }
+
     const result = await auditService.runNightAudit({
       businessDate,
       runType: 'scheduled',
-      triggeredBy: 'Vercel Cron Engine (00:00 IST)',
+      triggeredBy,
       forceReaudit: force,
     });
 
