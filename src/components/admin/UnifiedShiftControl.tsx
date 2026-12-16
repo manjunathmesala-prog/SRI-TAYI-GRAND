@@ -27,6 +27,7 @@ import {
 import { useRealtimeSync } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { getAdminHeaders, authStorage } from '@/lib/auth-storage';
+import { InlineModalError } from '@/components/admin/InlineModalError';
 import { CashShift, CashTransaction, StaffAttendance } from '@/types';
 
 interface DenominationCounts {
@@ -139,12 +140,14 @@ export function UnifiedShiftControl({
 
   // Notification feedback
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   useEffect(() => {
     setIsSuperAdmin((authStorage.getRole() || '').toLowerCase() === 'super admin');
   }, []);
 
   const openStartShiftModal = useCallback(() => {
+    setModalError(null);
     setStartDenominations({ ...EMPTY_DENOMINATIONS });
     setStartNotes('');
     setStartConfirmed(false);
@@ -153,6 +156,7 @@ export function UnifiedShiftControl({
   }, []);
 
   const openEndShiftModal = useCallback(() => {
+    setModalError(null);
     setEndDenominations({ ...EMPTY_DENOMINATIONS });
     setHandoverNotes('');
     setDiscrepancyReason('');
@@ -162,6 +166,7 @@ export function UnifiedShiftControl({
   }, []);
 
   const openEmergencyModal = useCallback(() => {
+    setModalError(null);
     setEmergencyDenominations({ ...EMPTY_DENOMINATIONS });
     setEmergencyReason('');
     setIncomingManagerId('');
@@ -170,6 +175,7 @@ export function UnifiedShiftControl({
   }, []);
 
   const openCorrectionModal = useCallback(() => {
+    setModalError(null);
     setCorrectionType('cash_in');
     setCorrectionAmount('');
     setCorrectionReason('');
@@ -267,12 +273,13 @@ export function UnifiedShiftControl({
   // Handle Start Shift Submit
   const handleStartShift = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!selectedManagerId) {
-      showNotification('error', 'Please select the Duty Manager on shift.');
+      setModalError('Please select the Duty Manager on shift.');
       return;
     }
     if (!startConfirmed) {
-      showNotification('error', 'Please physically verify and confirm the cash drawer float.');
+      setModalError('Please physically verify and confirm the cash drawer float.');
       return;
     }
 
@@ -302,6 +309,7 @@ export function UnifiedShiftControl({
       }
 
       showNotification('success', data.message || 'Shift started successfully!');
+      setModalError(null);
       setIsStartModalOpen(false);
       setStartNotes('');
       setStartConfirmed(false);
@@ -310,7 +318,7 @@ export function UnifiedShiftControl({
       await fetchShiftState();
       if (onShiftStateChange) onShiftStateChange();
     } catch (err: any) {
-      showNotification('error', err?.message || 'Error executing Start Shift.');
+      setModalError(err?.message || 'Error executing Start Shift.');
     } finally {
       setSubmitting(false);
     }
@@ -319,16 +327,17 @@ export function UnifiedShiftControl({
   // Handle End Shift Submit
   const handleEndShift = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!activeShift) {
-      showNotification('error', 'No active cash shift found to end.');
+      setModalError('No active cash shift found to end.');
       return;
     }
     if (!endConfirmed) {
-      showNotification('error', 'Please confirm that the counted cash matches your physical denomination count.');
+      setModalError('Please confirm that the counted cash matches your physical denomination count.');
       return;
     }
     if (liveDiscrepancy !== 0 && !discrepancyReason.trim()) {
-      showNotification('error', 'A written explanation is required for any non-zero cash discrepancy.');
+      setModalError('A written explanation is required for any non-zero cash discrepancy.');
       return;
     }
 
@@ -364,6 +373,7 @@ export function UnifiedShiftControl({
         discrepancyReason,
       });
 
+      setModalError(null);
       setIsEndModalOpen(false);
       setIsHandoverReceiptOpen(true);
       setHandoverNotes('');
@@ -374,7 +384,7 @@ export function UnifiedShiftControl({
       await fetchShiftState();
       if (onShiftStateChange) onShiftStateChange();
     } catch (err: any) {
-      showNotification('error', err?.message || 'Error executing End Shift.');
+      setModalError(err?.message || 'Error executing End Shift.');
     } finally {
       setSubmitting(false);
     }
@@ -383,13 +393,14 @@ export function UnifiedShiftControl({
   // Handle Super Admin Emergency Handover
   const handleEmergencyHandover = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!isSuperAdmin || !activeShift) return;
     if (!emergencyReason.trim()) {
-      showNotification('error', 'Emergency handover reason is mandatory.');
+      setModalError('Emergency handover reason is mandatory.');
       return;
     }
     if (!emergencyConfirmed) {
-      showNotification('error', 'Please confirm Super Admin emergency handover audit verification.');
+      setModalError('Please confirm Super Admin emergency handover audit verification.');
       return;
     }
 
@@ -413,6 +424,7 @@ export function UnifiedShiftControl({
       }
 
       showNotification('success', data.message || 'Emergency handover executed!');
+      setModalError(null);
       setIsEmergencyModalOpen(false);
       setLastClosedReport({
         shift: data.shift,
@@ -426,7 +438,7 @@ export function UnifiedShiftControl({
       await fetchShiftState();
       if (onShiftStateChange) onShiftStateChange();
     } catch (err: any) {
-      showNotification('error', err?.message || 'Error during emergency handover.');
+      setModalError(err?.message || 'Error during emergency handover.');
     } finally {
       setSubmitting(false);
     }
@@ -435,14 +447,15 @@ export function UnifiedShiftControl({
   // Handle Super Admin Audited Shift Drawer Adjustment
   const handleShiftCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!isSuperAdmin || !activeShift) return;
     const amt = Number(correctionAmount);
     if (!Number.isFinite(amt) || amt <= 0) {
-      showNotification('error', 'Adjustment amount must be greater than ₹0.');
+      setModalError('Adjustment amount must be greater than ₹0.');
       return;
     }
     if (!correctionReason.trim()) {
-      showNotification('error', 'Written audit reason is required for Super Admin drawer adjustment.');
+      setModalError('Written audit reason is required for Super Admin drawer adjustment.');
       return;
     }
 
@@ -465,6 +478,7 @@ export function UnifiedShiftControl({
         throw new Error(data.error || 'Failed to record shift drawer adjustment.');
       }
       showNotification('success', data.message || 'Audit adjustment recorded.');
+      setModalError(null);
       setIsCorrectionModalOpen(false);
       setCorrectionAmount('');
       setCorrectionReason('');
@@ -472,7 +486,7 @@ export function UnifiedShiftControl({
       await fetchShiftState();
       if (onShiftStateChange) onShiftStateChange();
     } catch (err: any) {
-      showNotification('error', err?.message || 'Error applying drawer adjustment.');
+      setModalError(err?.message || 'Error applying drawer adjustment.');
     } finally {
       setSubmitting(false);
     }
@@ -483,7 +497,7 @@ export function UnifiedShiftControl({
       {/* Feedback Toast */}
       {feedback && (
         <div
-          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 flex items-center gap-2 px-4 py-3 rounded-xl border shadow-lg transition-all animate-in fade-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-[100] flex items-center gap-2 px-4 py-3 rounded-xl border shadow-lg transition-all animate-in fade-in slide-in-from-top-2 ${
             feedback.type === 'success'
               ? 'bg-emerald-900/90 border-emerald-500/40 text-emerald-100'
               : 'bg-rose-900/90 border-rose-500/40 text-rose-100'
@@ -675,7 +689,8 @@ export function UnifiedShiftControl({
               </button>
             </div>
 
-            <form onSubmit={handleStartShift} className="mt-4 space-y-4">
+            <form onSubmit={handleStartShift} noValidate className="mt-4 space-y-4">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
               {activeAttendance && (
                 <div
                   className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
@@ -953,7 +968,8 @@ export function UnifiedShiftControl({
               </button>
             </div>
 
-            <form onSubmit={handleEndShift} className="mt-4 space-y-4">
+            <form onSubmit={handleEndShift} noValidate className="mt-4 space-y-4">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
               {/* Step 1: Live Financial Ledger Summary */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3.5 rounded-xl bg-white border border-[#E6D9C5] text-xs font-mono">
                 <div>
@@ -1372,7 +1388,8 @@ export function UnifiedShiftControl({
               </button>
             </div>
 
-            <form onSubmit={handleEmergencyHandover} className="mt-4 space-y-4">
+            <form onSubmit={handleEmergencyHandover} noValidate className="mt-4 space-y-4">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
                 Expected closing cash in drawer: <strong className="font-mono">{formatCurrency(expectedClosingCash)}</strong>.
                 Live discrepancy based on counted cash:{' '}
@@ -1511,7 +1528,8 @@ export function UnifiedShiftControl({
               </button>
             </div>
 
-            <form onSubmit={handleShiftCorrection} className="mt-4 space-y-3">
+            <form onSubmit={handleShiftCorrection} noValidate className="mt-4 space-y-3">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
               <div>
                 <label className="block text-xs font-semibold text-[#2A1D13] mb-1">Adjustment Type</label>
                 <select

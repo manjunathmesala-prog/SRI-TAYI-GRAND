@@ -5,6 +5,7 @@ import { GLAccount, JournalEntry, JournalLine, AccountCategory } from '@/types';
 import { useRealtimeSync } from '@/lib/realtime-client';
 import { getAdminHeaders } from '@/lib/auth-storage';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import { InlineModalError } from '@/components/admin/InlineModalError';
 import { getISTTodayKey } from '@/lib/date-ist';
 import {
   Calculator,
@@ -70,6 +71,7 @@ export default function AdminAccountingPage() {
   // New Journal Entry Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [entryDate, setEntryDate] = useState(() => getISTTodayKey());
   const [entryReference, setEntryReference] = useState('');
   const [entryDescription, setEntryDescription] = useState('');
@@ -273,9 +275,9 @@ export default function AdminAccountingPage() {
 
   const handleCreateJournalEntry = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!modalCalculations.isBalanced) {
-      showNotification(
-        'error',
+      setModalError(
         `Transaction is not balanced! Total Debit (₹${modalCalculations.debitSum.toLocaleString(
           'en-IN'
         )}) must equal Total Credit (₹${modalCalculations.creditSum.toLocaleString('en-IN')}).`
@@ -284,7 +286,7 @@ export default function AdminAccountingPage() {
     }
 
     if (!entryDescription.trim()) {
-      showNotification('error', 'Please enter a description / narration for this journal entry.');
+      setModalError('Please enter a description / narration for this journal entry.');
       return;
     }
 
@@ -316,6 +318,7 @@ export default function AdminAccountingPage() {
       if (res.ok && data.success) {
         showNotification('success', data.message || 'Journal entry successfully posted to ledger!');
         setIsModalOpen(false);
+        setModalError(null);
         setEntryReference('');
         setEntryDescription('');
         setFormLines([
@@ -325,10 +328,10 @@ export default function AdminAccountingPage() {
         fetchAccountingData();
         setActiveTab('ledger');
       } else {
-        showNotification('error', data.error || 'Failed to post journal entry.');
+        setModalError(data.error || 'Failed to post journal entry.');
       }
     } catch {
-      showNotification('error', 'Network error posting journal entry.');
+      setModalError('Network error posting journal entry. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -1199,8 +1202,8 @@ export default function AdminAccountingPage() {
       {/* MODAL: POST DOUBLE-ENTRY JOURNAL TRANSACTION */}
       {/* ========================================================================= */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-3xl w-full p-5 sm:p-8 shadow-2xl border border-stone-200 space-y-6 max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div role="dialog" aria-modal="true" className="bg-white rounded-3xl max-w-3xl w-full p-5 sm:p-8 shadow-2xl border border-stone-200 space-y-6 max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-stone-100 pb-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-[#241912] text-[#D8AD56] flex items-center justify-center shadow-md">
@@ -1216,14 +1219,19 @@ export default function AdminAccountingPage() {
                 </div>
               </div>
               <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-stone-400 hover:text-stone-700 p-1 rounded-lg"
+                type="button"
+                onClick={() => {
+                  setIsModalOpen(false);
+                  setModalError(null);
+                }}
+                className="text-stone-400 hover:text-stone-700 p-1 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateJournalEntry} className="space-y-5">
+            <form onSubmit={handleCreateJournalEntry} noValidate className="space-y-5">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
               {/* Top Row: Date & Reference */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>

@@ -1028,7 +1028,26 @@ export async function getBookingFromSupabase(code?: string, ref?: string): Promi
 // 2. PAYMENTS SYNCHRONIZATION
 // ==============================================================================
 
-export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<void> {
+export interface SupabaseSyncOptions {
+  throwOnError?: boolean;
+}
+
+function handleSupabaseWriteError(
+  context: string,
+  err: unknown,
+  options?: SupabaseSyncOptions
+): void {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.warn(`[${context}]`, msg);
+  if (options?.throwOnError) {
+    throw err instanceof Error ? err : new Error(msg);
+  }
+}
+
+export async function syncPaymentToSupabase(
+  payment: PaymentRecord,
+  options?: SupabaseSyncOptions
+): Promise<void> {
   if (typeof window !== 'undefined' || !payment) return;
 
   const db = getSupabasePgPool();
@@ -1040,23 +1059,33 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
       let bookingUuid: string | null = null;
       if (payment.booking_reference) {
         const bRes = await client.query(
-          `SELECT id FROM bookings WHERE booking_reference = $1 LIMIT 1;`,
-          [payment.booking_reference]
+          `SELECT id, booking_reference FROM bookings WHERE LOWER(booking_reference) = LOWER($1) LIMIT 1;`,
+          [payment.booking_reference.trim()]
         );
-        if (bRes.rows.length > 0) bookingUuid = bRes.rows[0].id;
+        if (bRes.rows.length > 0) {
+          bookingUuid = bRes.rows[0].id;
+          if (bRes.rows[0].booking_reference) {
+            payment.booking_reference = bRes.rows[0].booking_reference;
+          }
+        }
       }
 
-      let safePaymentRef = payment.payment_reference;
+      let safePaymentRef = (payment.payment_reference || `PAY-STG-${Date.now().toString().slice(-6)}`).trim().slice(0, 60);
       if (safePaymentRef && payment.booking_reference) {
         const conflictCheck = await client.query(
           `SELECT booking_reference FROM payments WHERE payment_reference = $1 LIMIT 1;`,
           [safePaymentRef]
         );
-        if (conflictCheck.rows.length > 0 && conflictCheck.rows[0].booking_reference !== payment.booking_reference) {
-          safePaymentRef = `${safePaymentRef}-${payment.booking_reference.slice(-4)}-${Date.now().toString().slice(-4)}`;
-          payment.payment_reference = safePaymentRef;
+        if (
+          conflictCheck.rows.length > 0 &&
+          String(conflictCheck.rows[0].booking_reference || '').toLowerCase() !==
+            payment.booking_reference.toLowerCase()
+        ) {
+          const suffix = `-${payment.booking_reference.slice(-4)}-${Date.now().toString().slice(-4)}`;
+          safePaymentRef = `${safePaymentRef.slice(0, Math.max(1, 60 - suffix.length))}${suffix}`;
         }
       }
+      payment.payment_reference = safePaymentRef;
 
       await client.query(
         `INSERT INTO payments (
@@ -1119,20 +1148,20 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
            SET paid_amount = (
              SELECT COALESCE(SUM(amount), 0)
              FROM payments p
-             WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+             WHERE (p.booking_id = b.id OR LOWER(p.booking_reference) = LOWER(b.booking_reference))
                AND (p.status = 'successful' OR p.status IS NULL)
            ),
            payment_status = CASE
              WHEN (
                SELECT COALESCE(SUM(amount), 0)
                FROM payments p
-               WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+               WHERE (p.booking_id = b.id OR LOWER(p.booking_reference) = LOWER(b.booking_reference))
                  AND (p.status = 'successful' OR p.status IS NULL)
              ) >= b.total_amount AND b.total_amount > 0 THEN 'successful'
              WHEN (
                SELECT COALESCE(SUM(amount), 0)
                FROM payments p
-               WHERE (p.booking_id = b.id OR p.booking_reference = b.booking_reference)
+               WHERE (p.booking_id = b.id OR LOWER(p.booking_reference) = LOWER(b.booking_reference))
                  AND (p.status = 'successful' OR p.status IS NULL)
              ) > 0 THEN 'partial'
              ELSE b.payment_status
@@ -1146,10 +1175,7 @@ export async function syncPaymentToSupabase(payment: PaymentRecord): Promise<voi
       client.release();
     }
   } catch (err: unknown) {
-    console.warn(
-      `[SUPABASE PAYMENT SYNC WARN] (${payment.payment_reference}):`,
-      err instanceof Error ? err.message : String(err)
-    );
+    handleSupabaseWriteError(`SUPABASE PAYMENT SYNC WARN (${payment.payment_reference})`, err, options);
   }
 }
 
@@ -1442,7 +1468,10 @@ export async function loadSettingsFromSupabase(): Promise<Partial<HotelSettings>
 // 5. EXPENSES SYNCHRONIZATION
 // ==============================================================================
 
-export async function syncExpenseToSupabase(expense: Expense): Promise<void> {
+export async function syncExpenseToSupabase(
+  expense: Expense,
+  options?: SupabaseSyncOptions
+): Promise<void> {
   if (typeof window !== 'undefined' || !expense) return;
 
   const db = getSupabasePgPool();
@@ -1512,7 +1541,7 @@ export async function syncExpenseToSupabase(expense: Expense): Promise<void> {
       client.release();
     }
   } catch (err: unknown) {
-    console.warn(`[SUPABASE EXPENSE SYNC WARN] (${expense.id}):`, err instanceof Error ? err.message : String(err));
+    handleSupabaseWriteError(`SUPABASE EXPENSE SYNC WARN (${expense.id})`, err, options);
   }
 }
 
@@ -2015,7 +2044,10 @@ export async function deleteMaintenanceTicketFromSupabase(id: string): Promise<v
 // 8. CASHBOOK: SHIFTS & TRANSACTIONS SYNCHRONIZATION
 // ==============================================================================
 
-export async function syncCashShiftToSupabase(shift: CashShift): Promise<void> {
+export async function syncCashShiftToSupabase(
+  shift: CashShift,
+  options?: SupabaseSyncOptions
+): Promise<void> {
   if (typeof window !== 'undefined' || !shift) return;
 
   const db = getSupabasePgPool();
@@ -2084,7 +2116,7 @@ export async function syncCashShiftToSupabase(shift: CashShift): Promise<void> {
       client.release();
     }
   } catch (err: unknown) {
-    console.warn(`[SUPABASE CASH SHIFT SYNC WARN] (${shift.id}):`, err instanceof Error ? err.message : String(err));
+    handleSupabaseWriteError(`SUPABASE CASH SHIFT SYNC WARN (${shift.id})`, err, options);
   }
 }
 
@@ -2302,7 +2334,10 @@ export async function executeEmergencyHandoverShiftSupabase(params: {
   }
 }
 
-export async function syncCashTransactionToSupabase(tx: CashTransaction): Promise<void> {
+export async function syncCashTransactionToSupabase(
+  tx: CashTransaction,
+  options?: SupabaseSyncOptions
+): Promise<void> {
   if (typeof window !== 'undefined' || !tx) return;
 
   const db = getSupabasePgPool();
@@ -2374,7 +2409,7 @@ export async function syncCashTransactionToSupabase(tx: CashTransaction): Promis
       client.release();
     }
   } catch (err: unknown) {
-    console.warn(`[SUPABASE CASH TX SYNC WARN] (${tx.id}):`, err instanceof Error ? err.message : String(err));
+    handleSupabaseWriteError(`SUPABASE CASH TX SYNC WARN (${tx.id})`, err, options);
   }
 }
 

@@ -9,6 +9,7 @@ import {
   inferExpenseCategory,
   isExpenseLinkedCashCategory,
   isFolioLinkedCashInCategory,
+  isProtectedCashbookLedgerEntry,
   isSystemLockedCashCategory,
 } from '@/lib/expenses/cashbook-expense-utils';
 import {
@@ -52,6 +53,7 @@ export interface RecordCashbookEntryInput {
   amount: number;
   reason: string;
   bookingReference?: string;
+  unlinkedAdvance?: boolean;
   guestName?: string;
   receiptRef?: string;
   expenseCategory?: ExpenseCategory;
@@ -108,7 +110,7 @@ export async function createExpenseWithCashbookSync(
       status: input.status || 'approved',
     },
     input.actor || input.recorded_by,
-    { syncCashTransaction: shouldDeduct }
+    { syncCashTransaction: shouldDeduct, throwOnError: true }
   );
 }
 
@@ -117,6 +119,7 @@ export async function recordCashbookEntryWithFinancialSync(
 ): Promise<RecordCashbookEntryResult> {
   const numericAmount = Number(input.amount);
   const cleanReason = String(input.reason || '').trim();
+  const cleanReceiptRef = input.receiptRef?.trim() || undefined;
 
   if (
     (input.type !== 'cash_in' && input.type !== 'cash_out') ||
@@ -131,24 +134,58 @@ export async function recordCashbookEntryWithFinancialSync(
     };
   }
 
-  await Promise.all([repo.ensureCashbookLoaded(), repo.ensureExpensesLoaded()]);
-
-  if (input.shiftId) {
-    const targetShift = repo
-      .getCashShifts()
-      .find((s) => s.id === input.shiftId || s.shift_number === input.shiftId);
-    if (targetShift && targetShift.status === 'closed') {
-      return {
-        ok: false,
-        status: 409,
-        error:
-          'Cannot add cash entries to a closed shift. Open an active shift or use Authorize Shift Correction.',
-      };
-    }
+  if (cleanReceiptRef && cleanReceiptRef.length > 55) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Receipt / Voucher reference cannot exceed 55 characters.',
+    };
   }
 
-  // Case 1: Cash-In guest receipts & advances must flow through canonical folio payment pipeline
-  if (isFolioLinkedCashInCategory(input.type, input.category)) {
+  const isFolioCashIn = isFolioLinkedCashInCategory(input.type, input.category);
+  const isOperatingCashOut =
+    input.type === 'cash_out' && isExpenseLinkedCashCategory(input.category);
+
+  await Promise.all([
+    repo.ensureCashbookLoaded(),
+    ...(isOperatingCashOut ? [repo.ensureExpensesLoaded()] : []),
+  ]);
+
+  const activeShift = repo.getActiveCashShift();
+  const targetShift = input.shiftId
+    ? repo
+        .getCashShifts()
+        .find((s) => s.id === input.shiftId || s.shift_number === input.shiftId)
+    : activeShift;
+
+  if (input.shiftId && !targetShift) {
+    return {
+      ok: false,
+      status: 404,
+      error: `Shift "${input.shiftId}" not found. Refresh the Cashbook page and try again.`,
+    };
+  }
+
+  if (targetShift && targetShift.status === 'closed') {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'Cannot add cash entries to a closed shift. Open an active shift or use Authorize Shift Correction.',
+    };
+  }
+
+  if (!targetShift) {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'No active cash drawer shift is open. A Duty Manager must start a shift before recording cash entries.',
+    };
+  }
+
+  // Case 1: Cash-In guest receipts & advances flow through canonical folio payment pipeline
+  if (isFolioCashIn) {
     if (input.performedRole === 'Receptionist') {
       return {
         ok: false,
@@ -158,8 +195,11 @@ export async function recordCashbookEntryWithFinancialSync(
       };
     }
 
-    const bookingRef = String(input.bookingReference || '').trim();
-    if (!bookingRef) {
+    const rawBookingRef = String(input.bookingReference || '').trim();
+    const isUnlinkedPreBookingAdvance =
+      input.category === 'front_desk_advance' && Boolean(input.unlinkedAdvance);
+
+    if (!rawBookingRef && !isUnlinkedPreBookingAdvance) {
       return {
         ok: false,
         status: 400,
@@ -168,14 +208,26 @@ export async function recordCashbookEntryWithFinancialSync(
       };
     }
 
+    const effectiveBookingRef =
+      rawBookingRef ||
+      `ADV-${getISTTodayKey().replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const effectiveGuestName =
+      String(input.guestName || '').trim() ||
+      (isUnlinkedPreBookingAdvance ? cleanReason.slice(0, 80) : undefined);
+
     const payRes = await recordAdminFolioPayment({
-      bookingReference: bookingRef,
-      guestName: input.guestName,
+      bookingReference: effectiveBookingRef,
+      guestName: effectiveGuestName,
       amount: numericAmount,
       paymentMethod: 'cash',
-      paymentReference: input.receiptRef?.trim() || undefined,
+      paymentPurpose: input.category === 'front_desk_advance' ? 'advance' : undefined,
+      cashCategory: input.category,
+      shiftId: targetShift.id,
+      paymentReference: cleanReceiptRef,
       actor: input.performedBy,
-      requireBookingExists: true,
+      requireBookingExists: !isUnlinkedPreBookingAdvance,
+      skipCashbookReload: true,
+      throwOnSyncError: true,
     });
 
     if (!payRes.ok) {
@@ -187,36 +239,37 @@ export async function recordCashbookEntryWithFinancialSync(
       repo.getCashTransactions().find((t) => t.idempotency_key === idemKey) ||
       repo.getCashTransactions()[0];
 
+    const finalRef = payRes.payment.booking_reference || effectiveBookingRef;
     return {
       ok: true,
       transaction: pairedTx,
       syncedPayment: payRes.payment,
       remainingBalance: payRes.remainingBalance,
-      message: `Cash receipt of ₹${numericAmount} recorded on Booking ${bookingRef} & synced to Cash Drawer.`,
+      message: isUnlinkedPreBookingAdvance
+        ? `Pre-booking cash advance of ₹${numericAmount} recorded (${finalRef}) & synced to Payments + Cash Drawer.`
+        : `Cash receipt of ₹${numericAmount} recorded on Booking ${finalRef} & synced to Cash Drawer.`,
     };
   }
 
   // Case 2: Cash-Out operating disbursements auto-create a paired Expense voucher
-  const isOperatingCashOut =
-    input.type === 'cash_out' && isExpenseLinkedCashCategory(input.category);
-
   const resolvedExpenseCategory = isOperatingCashOut
     ? inferExpenseCategory(input.expenseCategory, cleanReason)
     : undefined;
 
   const tx = await repo.recordCashTransactionAndSync(
     {
-      shift_id: input.shiftId,
+      shift_id: targetShift.id,
       type: input.type,
       category: input.category || 'other',
       amount: numericAmount,
       reason: cleanReason,
       booking_reference: input.bookingReference?.trim() || undefined,
-      receipt_ref: input.receiptRef?.trim() || undefined,
+      receipt_ref: cleanReceiptRef,
       performed_by: input.performedBy,
       ...(resolvedExpenseCategory ? { expense_category: resolvedExpenseCategory } : {}),
     },
-    input.performedBy
+    input.performedBy,
+    { throwOnError: true }
   );
 
   if (!isOperatingCashOut || !resolvedExpenseCategory) {
@@ -227,27 +280,35 @@ export async function recordCashbookEntryWithFinancialSync(
     };
   }
 
-  const linkedExpense = await repo.createExpense(
-    {
-      category: resolvedExpenseCategory,
-      title: String(input.expenseTitle || cleanReason).trim(),
-      description: `Cash Drawer disbursement (${input.category})${
-        input.receiptRef ? ` • Ref: ${input.receiptRef.trim()}` : ''
-      }`,
-      amount: numericAmount,
-      payment_method: 'cash',
-      recorded_by: input.performedBy,
-      expense_date: input.expenseDate || getISTTodayKey(),
-      receipt_ref: input.receiptRef?.trim() || undefined,
-      status: 'approved',
-      linked_cash_tx_id: tx.id,
-      idempotency_key: `ctx-${tx.id}`,
-    },
-    input.performedBy,
-    { syncCashTransaction: false }
-  );
+  let linkedExpense: Expense;
+  try {
+    linkedExpense = await repo.createExpense(
+      {
+        category: resolvedExpenseCategory,
+        title: String(input.expenseTitle || cleanReason).trim(),
+        description: `Cash Drawer disbursement (${input.category})${
+          cleanReceiptRef ? ` • Ref: ${cleanReceiptRef}` : ''
+        }`,
+        amount: numericAmount,
+        payment_method: 'cash',
+        recorded_by: input.performedBy,
+        expense_date: input.expenseDate || getISTTodayKey(),
+        receipt_ref: cleanReceiptRef,
+        status: 'approved',
+        linked_cash_tx_id: tx.id,
+        idempotency_key: `ctx-${tx.id}`,
+      },
+      input.performedBy,
+      { syncCashTransaction: false, throwOnError: true }
+    );
 
-  await repo.linkCashTransactionToExpense(tx.id, linkedExpense.id, resolvedExpenseCategory);
+    await repo.linkCashTransactionToExpense(tx.id, linkedExpense.id, resolvedExpenseCategory, {
+      throwOnError: true,
+    });
+  } catch (err) {
+    await repo.deleteCashTransaction(tx.id, input.performedBy).catch(() => {});
+    throw err;
+  }
 
   return {
     ok: true,
@@ -318,7 +379,7 @@ export async function deleteCashTransactionWithCascade(
     };
   }
 
-  if (isSystemLockedCashCategory(tx.category)) {
+  if (isProtectedCashbookLedgerEntry(tx)) {
     return {
       ok: false,
       status: 409,

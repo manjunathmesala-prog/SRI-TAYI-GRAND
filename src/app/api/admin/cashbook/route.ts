@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
     }
 
     // Ensure state is rehydrated from PostgreSQL database
-    await repo.ensureCashbookLoaded();
+    await repo.ensureCashbookLoaded({ force: true });
 
     const { searchParams } = new URL(req.url);
     const shiftId = searchParams.get('shiftId') || undefined;
@@ -47,9 +47,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
     }
 
-    // Rehydrate latest shifts & transactions before mutating
-    await repo.ensureCashbookLoaded();
-
     const body = await req.json();
     const { action } = body;
     const staffName = auth.session?.name || body.performedBy || 'Front Desk Staff';
@@ -61,6 +58,7 @@ export async function POST(req: NextRequest) {
         amount,
         reason,
         bookingReference,
+        unlinkedAdvance,
         guestName,
         receiptRef,
         shiftId,
@@ -76,6 +74,7 @@ export async function POST(req: NextRequest) {
         amount: Number(amount),
         reason,
         bookingReference,
+        unlinkedAdvance: Boolean(unlinkedAdvance),
         guestName,
         receiptRef,
         expenseCategory,
@@ -107,7 +106,10 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Failed to record cash transaction.' },
+      { status: 500 }
+    );
   }
 }
 

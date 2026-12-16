@@ -525,7 +525,7 @@ describe('Cashbook Drawer & Operating Expenses Bidirectional Sync Suite', () => 
     expect(repo.getBookingByReference(booking.booking_reference)?.paid_amount).toBe(1000);
     expect(repo.getCashBalance(shiftId).currentBalance).toBe(balBefore + 1000);
 
-    // System guest_payment row cannot be directly deleted from Cashbook (409)
+    // System guest_payment / advance row cannot be directly deleted from Cashbook (409)
     const sysDelRes = await cashbookDelete(
       makeNextRequest(
         `http://localhost:3000/api/admin/cashbook?txId=${okData.transaction.id}`,
@@ -534,6 +534,166 @@ describe('Cashbook Drawer & Operating Expenses Bidirectional Sync Suite', () => 
       )
     );
     expect(sysDelRes.status).toBe(409);
+
+    await repo.deleteCashShift(shiftId, 'Test Cleanup');
+  });
+
+  it('6. Case-insensitive/trimmed Booking Ref Cash-In canonicalizes ref, preserves front_desk_advance, and avoids GL double-count', async () => {
+    const shiftId = await openIsolatedShift(2500, 'Hari Achari');
+
+    const today = getISTTodayKey();
+    const tomorrow = new Date(Date.now() + 86400_000).toISOString().split('T')[0];
+    const rooms = repo.getRooms();
+    const booking = await repo.createBooking({
+      guest_id: 'guest-test-case',
+      guest_name: 'Case Ref Guest',
+      guest_phone: '9876540001',
+      guest_email: 'case@test.com',
+      category_id: rooms[0]?.category_id || 'cat-deluxe',
+      category_name: 'Deluxe Suite',
+      room_number: rooms[1]?.room_number || '102',
+      check_in_date: today,
+      check_out_date: tomorrow,
+      adults_count: 1,
+      children_count: 0,
+      rooms_count: 1,
+      subtotal_amount: 1905,
+      tax_amount: 95,
+      additional_charges_amount: 0,
+      total_amount: 2000,
+      paid_amount: 0,
+      status: 'confirmed',
+      payment_status: 'pending',
+      payment_method: 'pay_at_hotel',
+    });
+
+    const cashGlBefore = getGlAssetBalance('1010');
+
+    // Submit lowercase + padded booking reference
+    const okRes = await cashbookPost(
+      makeNextRequest('http://localhost:3000/api/admin/cashbook', 'POST', 'Hotel Manager', {
+        action: 'record_transaction',
+        shiftId,
+        type: 'cash_in',
+        category: 'front_desk_advance',
+        amount: 800,
+        reason: 'Trimmed Case Advance',
+        bookingReference: `  ${booking.booking_reference.toLowerCase()}  `,
+      })
+    );
+    const okData = await okRes.json();
+    expect(okRes.status).toBe(200);
+    expect(okData.syncedPayment.booking_reference).toBe(booking.booking_reference);
+    expect(okData.syncedPayment.payment_purpose).toBe('advance');
+    expect(okData.transaction.category).toBe('front_desk_advance');
+    expect(okData.transaction.shift_id).toBe(shiftId);
+    expect(repo.getBookingByReference(booking.booking_reference)?.paid_amount).toBe(800);
+
+    // GL Asset 1010 increases by exactly +800 (zero double count across payments + cashbook)
+    expect(getGlAssetBalance('1010')).toBe(cashGlBefore + 800);
+
+    // Protected from accidental standalone cashbook delete (409)
+    const delRes = await cashbookDelete(
+      makeNextRequest(
+        `http://localhost:3000/api/admin/cashbook?txId=${okData.transaction.id}`,
+        'DELETE',
+        'Super Admin'
+      )
+    );
+    expect(delRes.status).toBe(409);
+
+    await repo.deleteCashShift(shiftId, 'Test Cleanup');
+  });
+
+  it('7. Pre-Booking unlinked Advance saves cleanly without 404, syncs Payments + Cashbook + Daily Closing + Night Audit', async () => {
+    const shiftId = await openIsolatedShift(1500, 'Hari Achari');
+    const balBefore = repo.getCashBalance(shiftId).currentBalance;
+    const closingBefore = repo.getTodayClosingSummary();
+    const cashGlBefore = getGlAssetBalance('1010');
+
+    // Unknown ref without unlinkedAdvance still cleanly rejects with 404
+    const notFoundRes = await cashbookPost(
+      makeNextRequest('http://localhost:3000/api/admin/cashbook', 'POST', 'Front Desk', {
+        action: 'record_transaction',
+        shiftId,
+        type: 'cash_in',
+        category: 'front_desk_advance',
+        amount: 500,
+        reason: 'Wrong ref check',
+        bookingReference: 'DOES-NOT-EXIST-999',
+      })
+    );
+    expect(notFoundRes.status).toBe(404);
+
+    // Explicit unlinked Pre-Booking Advance succeeds
+    const advRes = await cashbookPost(
+      makeNextRequest('http://localhost:3000/api/admin/cashbook', 'POST', 'Front Desk', {
+        action: 'record_transaction',
+        shiftId,
+        type: 'cash_in',
+        category: 'front_desk_advance',
+        amount: 1200,
+        reason: 'Walk-in Enquiry Room Hold Advance',
+        guestName: 'Ramesh Enquiries',
+        unlinkedAdvance: true,
+      })
+    );
+    const advData = await advRes.json();
+    expect(advRes.status).toBe(200);
+    expect(advData.success).toBe(true);
+    expect(advData.syncedPayment.payment_purpose).toBe('advance');
+    expect(advData.syncedPayment.booking_reference).toMatch(/^ADV-\d{8}-\d{4}$/);
+    expect(advData.transaction.category).toBe('front_desk_advance');
+    expect(repo.getCashBalance(shiftId).currentBalance).toBe(balBefore + 1200);
+    expect(getGlAssetBalance('1010')).toBe(cashGlBefore + 1200);
+
+    const closingAfter = repo.getTodayClosingSummary();
+    expect(closingAfter.cashCollected).toBe(closingBefore.cashCollected + 1200);
+
+    const nightAudit = new NightAuditService();
+    const auditToday = await nightAudit.generateAuditData(getISTTodayKey());
+    expect(auditToday.collections.cash).toBeGreaterThanOrEqual(1200);
+
+    await repo.deleteCashShift(shiftId, 'Test Cleanup');
+  });
+
+  it('8. Missing active shift returns 409 and rollback protects cashTransactions when sync throws', async () => {
+    for (const s of repo.getCashShifts().filter((x) => x.status === 'open')) {
+      await repo.deleteCashShift(s.id, 'No-Shift Test Setup');
+    }
+
+    const noShiftRes = await cashbookPost(
+      makeNextRequest('http://localhost:3000/api/admin/cashbook', 'POST', 'Hotel Manager', {
+        action: 'record_transaction',
+        type: 'cash_in',
+        category: 'other',
+        amount: 250,
+        reason: 'Float adjustment without active shift',
+      })
+    );
+    expect(noShiftRes.status).toBe(409);
+
+    const shiftId = await openIsolatedShift(1000, 'Hari Achari');
+    const supaMod = await import('@/lib/db/supabase-sync');
+    const spy = vi.spyOn(supaMod, 'syncCashTransactionToSupabase').mockRejectedValueOnce(new Error('DB write simulated failure'));
+
+    const beforeCount = repo.getCashTransactions(shiftId).length;
+    await expect(
+      repo.recordCashTransactionAndSync(
+        {
+          shift_id: shiftId,
+          type: 'cash_out',
+          category: 'other',
+          amount: 100,
+          reason: 'Should rollback',
+          performed_by: 'Hari Achari',
+        },
+        'Hari Achari',
+        { throwOnError: true }
+      )
+    ).rejects.toThrow(/DB write simulated failure/);
+    expect(repo.getCashTransactions(shiftId).length).toBe(beforeCount);
+    spy.mockRestore();
 
     await repo.deleteCashShift(shiftId, 'Test Cleanup');
   });

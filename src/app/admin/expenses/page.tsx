@@ -23,6 +23,7 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import { InlineModalError } from '@/components/admin/InlineModalError';
 import { authStorage } from '@/lib/auth-storage';
 import { getISTTodayKey } from '@/lib/date-ist';
 
@@ -55,6 +56,7 @@ export default function AdminExpensesPage() {
   const [receiptRef, setReceiptRef] = useState('');
   const [deductFromCashDrawer, setDeductFromCashDrawer] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const showNotification = useCallback((type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
@@ -104,8 +106,9 @@ export default function AdminExpensesPage() {
 
   const handleCreateExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!title.trim() || !amount || amount <= 0) {
-      showNotification('error', 'Please enter a valid title and positive amount.');
+      setModalError('Please enter a valid expense title and positive amount.');
       return;
     }
 
@@ -131,6 +134,7 @@ export default function AdminExpensesPage() {
         cashbookClient.invalidate();
         showNotification('success', data.message || 'Expense successfully recorded.');
         setIsAddModalOpen(false);
+        setModalError(null);
         setTitle('');
         setDescription('');
         setReceiptRef('');
@@ -138,10 +142,10 @@ export default function AdminExpensesPage() {
         setDeductFromCashDrawer(true);
         fetchExpenses();
       } else {
-        showNotification('error', data.error || 'Failed to record expense.');
+        setModalError(data.error || 'Failed to record expense.');
       }
     } catch {
-      showNotification('error', 'Network error logging expense.');
+      setModalError('Network error logging expense. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -446,19 +450,27 @@ export default function AdminExpensesPage() {
 
       {/* MODAL: Record Expense */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div role="dialog" aria-modal="true" data-testid="record-expense-modal" className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 overflow-y-auto">
+          <div role="dialog" aria-modal="true" data-testid="record-expense-modal" className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <h3 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                 <Plus className="w-5 h-5 text-[#D8AD56]" />
                 <span>Record New Hotel Operating Expense</span>
               </h3>
-              <button onClick={() => setIsAddModalOpen(false)} className="text-gray-400 hover:text-gray-600">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddModalOpen(false);
+                  setModalError(null);
+                }}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateExpense} className="space-y-3.5 text-xs">
+            <form onSubmit={handleCreateExpense} noValidate className="space-y-3.5 text-xs">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-[#241912] mb-1">Expense Category</label>
@@ -576,8 +588,11 @@ export default function AdminExpensesPage() {
               <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE3D6]">
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#EFE3D6] font-semibold text-gray-600 hover:bg-gray-50"
+                  onClick={() => {
+                    setIsAddModalOpen(false);
+                    setModalError(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-[#EFE3D6] font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Cancel
                 </button>

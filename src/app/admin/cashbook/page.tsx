@@ -1,18 +1,20 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { CashShift, CashTransaction, CashTransactionCategory, ExpenseCategory } from '@/types';
+import { Booking, CashShift, CashTransaction, CashTransactionCategory, ExpenseCategory } from '@/types';
 import {
   inferExpenseCategory,
   isExpenseLinkedCashCategory,
   isFolioLinkedCashInCategory,
-  isSystemLockedCashCategory,
+  isProtectedCashbookLedgerEntry,
 } from '@/lib/expenses/cashbook-expense-utils';
 import { useRealtimeSync, cashbookClient } from '@/lib/realtime-client';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
 import { UnifiedShiftControl } from '@/components/admin/UnifiedShiftControl';
+import { InlineModalError } from '@/components/admin/InlineModalError';
+import { BookingRefPicker } from '@/components/admin/BookingRefPicker';
 import { getISTTodayKey } from '@/lib/date-ist';
 import {
   Wallet,
@@ -51,14 +53,23 @@ export default function AdminCashbookPage() {
   const [isAddTxModalOpen, setIsAddTxModalOpen] = useState(false);
   const [selectedShiftForPrint, setSelectedShiftForPrint] = useState<CashShift | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [staffRole, setStaffRole] = useState<string | null>(null);
+
+  // Booking lookup cache for Cash Entry picker
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [bookingsLoading, setBookingsLoading] = useState(false);
+  const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Transaction form states
   const [txType, setTxType] = useState<'cash_in' | 'cash_out'>('cash_in');
   const [txCategory, setTxCategory] = useState<CashTransactionCategory>('guest_payment');
   const [txExpenseCategory, setTxExpenseCategory] = useState<ExpenseCategory>('other');
-  const [txAmount, setTxAmount] = useState<number>(0);
+  const [txAmount, setTxAmount] = useState<string>('');
   const [txReason, setTxReason] = useState('');
   const [txBookingRef, setTxBookingRef] = useState('');
+  const [txGuestName, setTxGuestName] = useState('');
+  const [isUnlinkedAdvance, setIsUnlinkedAdvance] = useState(false);
   const [txReceiptRef, setTxReceiptRef] = useState('');
 
   // Latest closed shift summary (shown clearly on KPI cards when drawer is locked)
@@ -91,34 +102,62 @@ export default function AdminCashbookPage() {
     }, 4500);
   }, []);
 
-  const fetchCashbook = useCallback(async () => {
+  const fetchBookingsForPicker = useCallback(async () => {
     try {
-      setLoading(true);
-      const res = await fetch('/api/admin/cashbook', {
+      setBookingsLoading(true);
+      const res = await fetch('/api/admin/bookings', {
         headers: getAuthHeaders(),
       });
       if (res.ok) {
         const data = await res.json();
-        setActiveShift(data.activeShift);
-        const resolvedBalance = typeof data.balance === 'number' ? data.balance : 0;
-        setBalance(resolvedBalance);
-        cashbookClient.setBalance(resolvedBalance, Boolean(data.activeShift));
-        setOpeningFloat(data.openingFloat || 0);
-        setTotalCashIn(data.totalCashIn || 0);
-        setTotalCashOut(data.totalCashOut || 0);
-        setShifts(data.shifts || []);
-        setTransactions(data.transactions || []);
-      } else {
-        showNotification('error', 'Failed to synchronize front desk cashbook.');
+        if (data.success && Array.isArray(data.bookings)) {
+          setBookings(data.bookings);
+        }
       }
     } catch {
-      showNotification('error', 'Network error connecting to cash drawer API.');
+      // Non-fatal: manual entry remains available
     } finally {
-      setLoading(false);
+      setBookingsLoading(false);
     }
-  }, [getAuthHeaders, showNotification]);
+  }, [getAuthHeaders]);
 
-  // Reactive wakeup on realtime cash events
+  const fetchCashbook = useCallback(
+    async (options?: { silent?: boolean }) => {
+      try {
+        if (!options?.silent) {
+          setLoading(true);
+        }
+        const res = await fetch('/api/admin/cashbook', {
+          headers: getAuthHeaders(),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setActiveShift(data.activeShift);
+          const resolvedBalance = typeof data.balance === 'number' ? data.balance : 0;
+          setBalance(resolvedBalance);
+          cashbookClient.setBalance(resolvedBalance, Boolean(data.activeShift));
+          setOpeningFloat(data.openingFloat || 0);
+          setTotalCashIn(data.totalCashIn || 0);
+          setTotalCashOut(data.totalCashOut || 0);
+          setShifts(data.shifts || []);
+          setTransactions(data.transactions || []);
+        } else if (!options?.silent) {
+          showNotification('error', 'Failed to synchronize front desk cashbook.');
+        }
+      } catch {
+        if (!options?.silent) {
+          showNotification('error', 'Network error connecting to cash drawer API.');
+        }
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [getAuthHeaders, showNotification]
+  );
+
+  // Reactive wakeup on realtime cash events (debounced & silent so UI never locks/flashes)
   useRealtimeSync({
     onEvent: (event) => {
       if (
@@ -128,35 +167,87 @@ export default function AdminCashbookPage() {
         event.eventType === 'cash_transaction_deleted' ||
         event.eventType === 'expense_created' ||
         event.eventType === 'expense_deleted' ||
+        event.eventType === 'payment_recorded' ||
         event.eventType === 'manager_clocked_in' ||
         event.eventType === 'manager_clocked_out' ||
         event.eventType === 'attendance_recorded' ||
         event.eventType === 'shift_lifecycle_changed'
       ) {
         cashbookClient.invalidate();
-        fetchCashbook();
+        if (sseRefreshTimerRef.current) {
+          clearTimeout(sseRefreshTimerRef.current);
+        }
+        sseRefreshTimerRef.current = setTimeout(() => {
+          fetchCashbook({ silent: true });
+        }, 250);
       }
     },
   });
 
   useEffect(() => {
+    setStaffRole(authStorage.getRole());
     cashbookClient.invalidate();
     fetchCashbook();
+    return () => {
+      if (sseRefreshTimerRef.current) {
+        clearTimeout(sseRefreshTimerRef.current);
+      }
+    };
   }, [fetchCashbook]);
+
+  const openAddTxModal = () => {
+    setModalError(null);
+    setIsAddTxModalOpen(true);
+    fetchBookingsForPicker();
+  };
+
+  const closeAddTxModal = () => {
+    setIsAddTxModalOpen(false);
+    setModalError(null);
+  };
 
   const handleRecordTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
+
+    const numericAmt = Number(txAmount);
+    if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+      setModalError('Please enter a valid positive cash amount greater than ₹0.');
+      return;
+    }
+
     if (!txReason.trim()) {
-      showNotification('error', 'Please specify a description / reason.');
+      setModalError('Please specify a description / reason.');
       return;
     }
-    if (isFolioLinkedCashInCategory(txType, txCategory) && !txBookingRef.trim()) {
-      showNotification(
-        'error',
-        'Booking Reference is required for Guest Payment / Advance Cash-In entries so the guest folio stays reconciled.'
-      );
+
+    const isPreBookingAdvance =
+      txType === 'cash_in' && txCategory === 'front_desk_advance' && isUnlinkedAdvance;
+
+    if (isFolioLinkedCashInCategory(txType, txCategory)) {
+      if (staffRole === 'Receptionist') {
+        setModalError(
+          'Receptionist login cannot post folio-linked Cash-In entries in Cashbook. Please use Front Desk / Hotel Manager login or Payments Ledger.'
+        );
+        return;
+      }
+      if (!isPreBookingAdvance && !txBookingRef.trim()) {
+        setModalError(
+          'Select an existing booking from Search / Dropdown, or switch to Pre-Booking Advance.'
+        );
+        return;
+      }
+      if (isPreBookingAdvance && !txGuestName.trim()) {
+        setModalError('Please enter the Guest Name for this Pre-Booking Advance deposit.');
+        return;
+      }
+    }
+
+    if (txReceiptRef.trim().length > 55) {
+      setModalError('Receipt / Voucher reference cannot exceed 55 characters.');
       return;
     }
+
     try {
       setSubmitting(true);
       const staffName = authStorage.getUserName() || 'Front Desk Staff';
@@ -166,11 +257,14 @@ export default function AdminCashbookPage() {
         headers: getAuthHeaders(),
         body: JSON.stringify({
           action: 'record_transaction',
+          shiftId: activeShift?.id,
           type: txType,
           category: txCategory,
-          amount: txAmount,
+          amount: numericAmt,
           reason: txReason.trim(),
-          bookingReference: txBookingRef.trim() || undefined,
+          bookingReference: isPreBookingAdvance ? undefined : txBookingRef.trim() || undefined,
+          unlinkedAdvance: isPreBookingAdvance,
+          guestName: txGuestName.trim() || undefined,
           receiptRef: txReceiptRef.trim() || undefined,
           expenseCategory: isOpCashOut ? txExpenseCategory : undefined,
           performedBy: staffName,
@@ -181,16 +275,20 @@ export default function AdminCashbookPage() {
         cashbookClient.invalidate();
         showNotification('success', data.message);
         setIsAddTxModalOpen(false);
+        setModalError(null);
+        setTxAmount('');
         setTxReason('');
         setTxBookingRef('');
+        setTxGuestName('');
+        setIsUnlinkedAdvance(false);
         setTxReceiptRef('');
         setTxExpenseCategory('other');
-        fetchCashbook();
+        fetchCashbook({ silent: true });
       } else {
-        showNotification('error', data.error || 'Failed to record transaction.');
+        setModalError(data.error || 'Failed to record transaction.');
       }
     } catch {
-      showNotification('error', 'Network error recording transaction.');
+      setModalError('Network error recording transaction. Please check your connection and try again.');
     } finally {
       setSubmitting(false);
     }
@@ -315,7 +413,7 @@ export default function AdminCashbookPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={fetchCashbook}
+            onClick={() => fetchCashbook()}
             disabled={loading}
             className="px-3.5 py-2.5 rounded-xl border border-[#E6D9C5] bg-white hover:bg-[#FAF6EE] text-xs font-semibold text-[#2A1D13] flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-60"
           >
@@ -326,7 +424,7 @@ export default function AdminCashbookPage() {
           {activeShift && (
             <>
               <button
-                onClick={() => setIsAddTxModalOpen(true)}
+                onClick={openAddTxModal}
                 className="px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-[#B18A4A]" />
@@ -596,7 +694,7 @@ export default function AdminCashbookPage() {
                         ? shifts.find((s) => s.id === tx.shift_id || s.shift_number === tx.shift_id)
                         : undefined;
                       const locked =
-                        txShift?.status === 'closed' || isSystemLockedCashCategory(tx.category);
+                        txShift?.status === 'closed' || isProtectedCashbookLedgerEntry(tx);
                       return locked ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-stone-100 text-stone-500 border border-stone-200">
                           Locked
@@ -685,7 +783,7 @@ export default function AdminCashbookPage() {
                           ? shifts.find((s) => s.id === tx.shift_id || s.shift_number === tx.shift_id)
                           : undefined;
                         const locked =
-                          txShift?.status === 'closed' || isSystemLockedCashCategory(tx.category);
+                          txShift?.status === 'closed' || isProtectedCashbookLedgerEntry(tx);
                         return locked ? (
                           <span
                             className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-stone-100 text-stone-500 border border-stone-200"
@@ -898,8 +996,12 @@ export default function AdminCashbookPage() {
 
       {/* MODAL: Record Transaction */}
       {isAddTxModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 overflow-y-auto">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#EFE3D6] animate-scaleUp max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE3D6]">
               <h3 className="font-serif font-bold text-lg text-[#241912] flex items-center gap-2">
                 <Plus className="w-5 h-5 text-[#D8AD56]" />
@@ -907,21 +1009,25 @@ export default function AdminCashbookPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setIsAddTxModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 p-1"
+                onClick={closeAddTxModal}
+                className="text-gray-400 hover:text-gray-600 p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleRecordTransaction} className="space-y-3.5 text-xs">
+            <form onSubmit={handleRecordTransaction} noValidate className="space-y-3.5 text-xs">
+              <InlineModalError message={modalError} onDismiss={() => setModalError(null)} />
+
               {/* Type toggle */}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    setModalError(null);
                     setTxType('cash_in');
                     setTxCategory('guest_payment');
+                    setIsUnlinkedAdvance(false);
                   }}
                   className={`py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     txType === 'cash_in'
@@ -935,8 +1041,10 @@ export default function AdminCashbookPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    setModalError(null);
                     setTxType('cash_out');
                     setTxCategory('vendor_payout');
+                    setIsUnlinkedAdvance(false);
                   }}
                   className={`py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     txType === 'cash_out'
@@ -959,7 +1067,11 @@ export default function AdminCashbookPage() {
                   value={txCategory}
                   onChange={(val) => {
                     const nextCat = val as CashTransactionCategory;
+                    setModalError(null);
                     setTxCategory(nextCat);
+                    if (nextCat !== 'front_desk_advance') {
+                      setIsUnlinkedAdvance(false);
+                    }
                     if (txType === 'cash_out' && isExpenseLinkedCashCategory(nextCat)) {
                       setTxExpenseCategory(inferExpenseCategory(undefined, txReason));
                     }
@@ -992,7 +1104,10 @@ export default function AdminCashbookPage() {
                       size="sm"
                       variant="admin"
                       value={txExpenseCategory}
-                      onChange={(val) => setTxExpenseCategory(val as ExpenseCategory)}
+                      onChange={(val) => {
+                        setModalError(null);
+                        setTxExpenseCategory(val as ExpenseCategory);
+                      }}
                       options={[
                         { value: 'laundry', label: 'Linen & Laundry' },
                         { value: 'maintenance', label: 'Housekeeping & Maintenance' },
@@ -1012,9 +1127,111 @@ export default function AdminCashbookPage() {
               )}
 
               {isFolioLinkedCashInCategory(txType, txCategory) && (
-                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-800 font-medium">
-                  Credits the guest&apos;s Booking Folio, Payments Ledger, and Cash Drawer together (Booking Ref required).
+                <div className="space-y-2.5">
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[10.5px] text-emerald-800 font-medium">
+                    {txCategory === 'front_desk_advance'
+                      ? 'Records an Advance Deposit in Guest Folio / Payments Ledger & updates Cash Drawer.'
+                      : 'Credits the guest\u2019s Booking Folio, Payments Ledger, and Cash Drawer together.'}
+                  </div>
+
+                  {staffRole === 'Receptionist' && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[10.5px] text-amber-900 font-medium">
+                      Receptionist login cannot submit Guest Payment / Advance entries here. Use Front Desk or Manager login, or record in Payments Ledger.
+                    </div>
+                  )}
+
+                  {txCategory === 'front_desk_advance' && (
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#FAF6EE] border border-[#E6D9C5]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalError(null);
+                          setIsUnlinkedAdvance(false);
+                        }}
+                        className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all cursor-pointer ${
+                          !isUnlinkedAdvance
+                            ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
+                            : 'text-[#6D4E21] hover:bg-white/60'
+                        }`}
+                      >
+                        Link to Booking
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalError(null);
+                          setIsUnlinkedAdvance(true);
+                          setTxBookingRef('');
+                        }}
+                        className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all cursor-pointer ${
+                          isUnlinkedAdvance
+                            ? 'bg-[#2A1D13] text-[#FAF6EE] shadow-xs'
+                            : 'text-[#6D4E21] hover:bg-white/60'
+                        }`}
+                      >
+                        Pre-Booking Advance
+                      </button>
+                    </div>
+                  )}
                 </div>
+              )}
+
+              {/* Booking Search / Selector OR Pre-Booking Guest Name */}
+              {isFolioLinkedCashInCategory(txType, txCategory) &&
+              txCategory === 'front_desk_advance' &&
+              isUnlinkedAdvance ? (
+                <div>
+                  <label className="block font-bold text-[#241912] mb-1">
+                    Guest / Payer Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Ramesh Kumar (Advance before booking confirmation)"
+                    value={txGuestName}
+                    onChange={(e) => {
+                      setModalError(null);
+                      setTxGuestName(e.target.value);
+                    }}
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#EFE3D6] text-xs text-[#241912] focus:outline-none focus:ring-1 focus:ring-[#D8AD56]"
+                  />
+                  <p className="text-[10px] text-stone-500 mt-1">
+                    Auto-assigns an <span className="font-mono font-semibold">ADV-...</span> reference in Payments Ledger &amp; Cashbook Drawer.
+                  </p>
+                </div>
+              ) : (
+                <BookingRefPicker
+                  bookings={bookings}
+                  loading={bookingsLoading}
+                  value={txBookingRef}
+                  required={isFolioLinkedCashInCategory(txType, txCategory)}
+                  allowUnmatchedNotice={!isFolioLinkedCashInCategory(txType, txCategory)}
+                  label={
+                    isFolioLinkedCashInCategory(txType, txCategory)
+                      ? 'Booking (Search Guest Name, Room # or TG-FD-...) *'
+                      : isTelugu
+                      ? 'బుకింగ్ రిఫరెన్స్ (ఐచ్ఛికం)'
+                      : 'Booking Ref (Optional)'
+                  }
+                  onChange={(ref, matched) => {
+                    setModalError(null);
+                    setTxBookingRef(ref);
+                    if (matched) {
+                      setTxGuestName(matched.guest_name);
+                      if (!txReason.trim()) {
+                        const roomStr =
+                          matched.assigned_room_number ||
+                          (matched.assigned_room_numbers && matched.assigned_room_numbers[0]) ||
+                          '';
+                        const tag =
+                          txCategory === 'front_desk_advance' ? 'Advance deposit' : 'Stay payment';
+                        setTxReason(
+                          `${tag}${roomStr ? ` - Room ${roomStr}` : ''} (${matched.guest_name})`
+                        );
+                      }
+                    }
+                  }}
+                />
               )}
 
               <div>
@@ -1026,8 +1243,12 @@ export default function AdminCashbookPage() {
                   min="1"
                   step="1"
                   required
+                  placeholder="Enter amount in ₹ (e.g. 1000)"
                   value={txAmount}
-                  onChange={(e) => setTxAmount(Number(e.target.value))}
+                  onChange={(e) => {
+                    setModalError(null);
+                    setTxAmount(e.target.value);
+                  }}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#EFE3D6] text-base font-mono font-bold text-[#241912] focus:outline-none focus:ring-2 focus:ring-[#D8AD56]/20 focus:border-[#D8AD56]"
                 />
               </div>
@@ -1042,50 +1263,40 @@ export default function AdminCashbookPage() {
                   placeholder={
                     isTelugu
                       ? 'ఉదా: రూమ్ 102 వాక్-ఇన్ అడ్వాన్స్ లేదా లాండ్రీ చెల్లింపు'
-                      : 'e.g. Laundry urgent payout, Key deposit refund, Room 102 stay'
+                      : txType === 'cash_in'
+                      ? 'e.g. Room 102 advance deposit, balance stay settlement'
+                      : 'e.g. Linen laundry batch payout, generator diesel 20L'
                   }
                   value={txReason}
-                  onChange={(e) => setTxReason(e.target.value)}
+                  onChange={(e) => {
+                    setModalError(null);
+                    setTxReason(e.target.value);
+                  }}
                   className="w-full px-3.5 py-2 rounded-xl border border-[#EFE3D6] text-xs text-[#241912] focus:outline-none focus:ring-1 focus:ring-[#D8AD56]"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold text-gray-600 mb-1">
-                    {isFolioLinkedCashInCategory(txType, txCategory)
-                      ? 'Booking Ref * (Required)'
-                      : isTelugu
-                      ? 'బుకింగ్ రిఫరెన్స్'
-                      : 'Booking Ref (Optional)'}
-                  </label>
-                  <input
-                    type="text"
-                    required={isFolioLinkedCashInCategory(txType, txCategory)}
-                    placeholder="e.g. STG-2026-904"
-                    value={txBookingRef}
-                    onChange={(e) => setTxBookingRef(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-[#EFE3D6] text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-gray-600 mb-1">
-                    {isTelugu ? 'రసీదు / వోచర్ #' : 'Receipt # (Optional)'}
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. REC-9821"
-                    value={txReceiptRef}
-                    onChange={(e) => setTxReceiptRef(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-[#EFE3D6] text-xs font-mono"
-                  />
-                </div>
+              <div>
+                <label className="block font-semibold text-gray-600 mb-1">
+                  {isTelugu ? 'రసీదు / వోచర్ #' : 'Receipt # / Voucher (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  maxLength={55}
+                  placeholder="e.g. REC-9821"
+                  value={txReceiptRef}
+                  onChange={(e) => {
+                    setModalError(null);
+                    setTxReceiptRef(e.target.value);
+                  }}
+                  className="w-full px-3 py-1.5 rounded-xl border border-[#EFE3D6] text-xs font-mono"
+                />
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE3D6]">
                 <button
                   type="button"
-                  onClick={() => setIsAddTxModalOpen(false)}
+                  onClick={closeAddTxModal}
                   className="px-4 py-2 rounded-xl border border-[#EFE3D6] font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   {isTelugu ? 'రద్దు' : 'Cancel'}

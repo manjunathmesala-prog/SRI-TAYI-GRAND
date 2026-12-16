@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Check, Search, X } from 'lucide-react';
 
 export interface SelectOption<T extends string | number = string | number> {
@@ -61,12 +62,14 @@ export function LuxurySelect<T extends string | number = string | number>({
   'aria-label': ariaLabel,
 }: LuxurySelectProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [openDirection, setOpenDirection] = useState<'down' | 'up'>('down');
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
 
   // Normalize options to SelectOption[]
   const normalizedOptions: SelectOption<T>[] = useMemo(() => {
@@ -96,19 +99,60 @@ export function LuxurySelect<T extends string | number = string | number>({
   // Enable search automatically if there are many options (e.g. > 10)
   const isSearchEnabled = searchable ?? (normalizedOptions.length > 10);
 
-  // Auto detect up or down placement based on viewport space
-  useEffect(() => {
-    if (isOpen && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      if (spaceBelow < 240 && spaceAbove > spaceBelow) {
-        setOpenDirection('up');
-      } else {
-        setOpenDirection('down');
-      }
+  const updateMenuPosition = useCallback(() => {
+    const anchor = triggerRef.current || containerRef.current;
+    if (!anchor || typeof window === 'undefined') return;
+    const rect = anchor.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const dir: 'down' | 'up' = spaceBelow < 240 && spaceAbove > spaceBelow ? 'up' : 'down';
+    setOpenDirection(dir);
+
+    const maxMenuWidth = Math.max(160, window.innerWidth - 16);
+    const minW = Math.min(Math.max(rect.width, 170), maxMenuWidth);
+
+    const nextStyle: React.CSSProperties = {
+      position: 'fixed',
+      zIndex: 9999,
+      backdropFilter: 'blur(16px)',
+      maxWidth: `${maxMenuWidth}px`,
+      ...(menuWidth === 'w-full' ? { width: `${rect.width}px` } : { minWidth: `${minW}px` }),
+    };
+
+    if (dir === 'up') {
+      nextStyle.bottom = `${Math.max(8, window.innerHeight - rect.top + 6)}px`;
+    } else {
+      nextStyle.top = `${Math.min(window.innerHeight - 60, rect.bottom + 6)}px`;
     }
-  }, [isOpen]);
+
+    if (align === 'right') {
+      nextStyle.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+    } else {
+      nextStyle.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - minW - 8))}px`;
+    }
+
+    setMenuStyle(nextStyle);
+  }, [align, menuWidth]);
+
+  // Auto compute portal position and keep aligned across modal/page scrolls
+  useEffect(() => {
+    if (!isOpen) return;
+    updateMenuPosition();
+
+    const handleViewportChange = (event: Event) => {
+      if (event.type === 'scroll' && listRef.current && listRef.current.contains(event.target as Node)) {
+        return;
+      }
+      updateMenuPosition();
+    };
+
+    window.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
+    return () => {
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [isOpen, updateMenuPosition]);
 
   // Focus search input when opened
   useEffect(() => {
@@ -121,10 +165,15 @@ export function LuxurySelect<T extends string | number = string | number>({
     }
   }, [isOpen, isSearchEnabled]);
 
-  // Click outside listener
+  // Click outside listener (handles both trigger wrapper and body-portaled menu)
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!listRef.current || !listRef.current.contains(target))
+      ) {
         setIsOpen(false);
       }
     }
@@ -286,6 +335,7 @@ export function LuxurySelect<T extends string | number = string | number>({
 
       {/* Trigger Button */}
       <button
+        ref={triggerRef}
         type="button"
         id={id}
         disabled={disabled}
@@ -332,20 +382,21 @@ export function LuxurySelect<T extends string | number = string | number>({
       {/* Hidden input for form support */}
       {name && <input type="hidden" name={name} value={value !== null && value !== undefined ? String(value) : ''} />}
 
-      {/* Custom Luxury Dropdown Popover */}
-      {isOpen && (
-        <div
-          role="listbox"
-          ref={listRef}
-          className={`absolute ${
-            openDirection === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-          } ${
-            align === 'right' ? 'right-0' : 'left-0'
-          } ${menuWidth} min-w-full sm:min-w-[170px] max-w-[calc(100vw-2rem)] z-[70] rounded-xl border py-1.5 max-h-64 overflow-y-auto animate-in fade-in zoom-in-95 duration-150 select-none ${
-            variantClasses.popover
-          } ${dropdownClassName} ${menuClassName}`}
-          style={{ backdropFilter: 'blur(16px)' }}
-        >
+      {/* Custom Luxury Dropdown Popover (Portaled above overflow-y-auto modal containers) */}
+      {isOpen && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="listbox"
+            ref={listRef}
+            onKeyDown={handleKeyDown}
+            data-direction={openDirection}
+            className={`${
+              menuWidth !== 'w-full' ? menuWidth : ''
+            } rounded-xl border py-1.5 max-h-64 overflow-y-auto animate-in fade-in zoom-in-95 duration-150 select-none ${
+              variantClasses.popover
+            } ${dropdownClassName} ${menuClassName}`}
+            style={menuStyle}
+          >
           {/* Search box if enabled */}
           {isSearchEnabled && (
             <div className="px-2 pb-1.5 pt-0.5 border-b border-stone-100 sticky top-0 bg-white/95 backdrop-blur-md z-10">
@@ -442,8 +493,9 @@ export function LuxurySelect<T extends string | number = string | number>({
               );
             })
           )}
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

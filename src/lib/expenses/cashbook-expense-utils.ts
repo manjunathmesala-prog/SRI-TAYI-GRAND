@@ -36,6 +36,16 @@ export function isSystemLockedCashCategory(category?: string): boolean {
   return (SYSTEM_LOCKED_CASH_CATEGORIES as readonly string[]).includes(String(category || ''));
 }
 
+export function isProtectedCashbookLedgerEntry(entry: {
+  category?: string;
+  idempotency_key?: string;
+}): boolean {
+  if (isSystemLockedCashCategory(entry.category)) {
+    return true;
+  }
+  return Boolean(entry.idempotency_key && entry.idempotency_key.startsWith('pay-'));
+}
+
 export function isFolioLinkedCashInCategory(
   type: 'cash_in' | 'cash_out' | string,
   category?: string

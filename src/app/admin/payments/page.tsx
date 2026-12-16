@@ -38,6 +38,8 @@ import {
 import { useRealtimeSync, adminOperations, cashbookClient, getAdminHeaders } from '@/lib/realtime-client';
 import { getBookingAdvanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import { BookingRefPicker } from '@/components/admin/BookingRefPicker';
+import { InlineModalError } from '@/components/admin/InlineModalError';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
 import { getISTTodayKey } from '@/lib/date-ist';
@@ -121,6 +123,9 @@ export default function PaymentsAdminPage() {
   const [recNotes, setRecNotes] = useState<string>('');
   const [savingOtaReconcile, setSavingOtaReconcile] = useState(false);
   const [savingPlatforms, setSavingPlatforms] = useState(false);
+  const [paymentModalError, setPaymentModalError] = useState<string | null>(null);
+  const [otaModalError, setOtaModalError] = useState<string | null>(null);
+  const [platformModalError, setPlatformModalError] = useState<string | null>(null);
 
   // Reconciliation state
   const [isReconciling, setIsReconciling] = useState(false);
@@ -218,6 +223,7 @@ export default function PaymentsAdminPage() {
   }, []);
 
   const handleOpenOtaReconcile = (item: OtaSettlementItem) => {
+    setOtaModalError(null);
     setReconcileOtaTarget(item);
     setRecGrossAmount(String(item.gross_booking_amount ?? 0));
     setRecCommissionAmount(String(item.commission_amount ?? 0));
@@ -243,8 +249,9 @@ export default function PaymentsAdminPage() {
   const handleSubmitOtaReconcile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reconcileOtaTarget) return;
+    setOtaModalError(null);
     if (!recSettlementReference.trim()) {
-      showToast('error', 'Bank UTR / OTA payout reference is required to reconcile.');
+      setOtaModalError('Bank UTR / OTA payout reference is required to reconcile.');
       return;
     }
 
@@ -272,16 +279,18 @@ export default function PaymentsAdminPage() {
         throw new Error(data.error || 'Failed to save OTA settlement reconciliation');
       }
       showToast('success', `OTA settlement reconciled for ${reconcileOtaTarget.booking_reference}.`);
+      setOtaModalError(null);
       setReconcileOtaTarget(null);
       await fetchFinancials();
     } catch (err: any) {
-      showToast('error', err.message || 'Error reconciling OTA settlement');
+      setOtaModalError(err.message || 'Error reconciling OTA settlement');
     } finally {
       setSavingOtaReconcile(false);
     }
   };
 
   const handleSaveOtaPlatforms = async () => {
+    setPlatformModalError(null);
     setSavingPlatforms(true);
     try {
       const res = await fetch('/api/admin/reservations/ota', {
@@ -298,9 +307,10 @@ export default function PaymentsAdminPage() {
       }
       if (Array.isArray(data.platforms)) setOtaPlatforms(data.platforms);
       showToast('success', 'Supported OTA platforms updated.');
+      setPlatformModalError(null);
       setShowPlatformConfigModal(false);
     } catch (err: any) {
-      showToast('error', err.message || 'Super Admin privileges required to modify OTA platforms');
+      setPlatformModalError(err.message || 'Super Admin privileges required to modify OTA platforms');
     } finally {
       setSavingPlatforms(false);
     }
@@ -490,7 +500,15 @@ export default function PaymentsAdminPage() {
   // Create Manual Payment Submit
   const handleCreatePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!paymentBookingRef || paymentAmount <= 0) return;
+    setPaymentModalError(null);
+    if (!paymentBookingRef.trim()) {
+      setPaymentModalError('Please enter or select a Booking Reference.');
+      return;
+    }
+    if (!Number.isFinite(Number(paymentAmount)) || Number(paymentAmount) <= 0) {
+      setPaymentModalError('Please enter a positive payment amount.');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -498,8 +516,8 @@ export default function PaymentsAdminPage() {
         method: 'POST',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          bookingReference: paymentBookingRef,
-          guestName: paymentGuestName || 'Hotel Guest',
+          bookingReference: paymentBookingRef.trim(),
+          guestName: paymentGuestName.trim() || 'Hotel Guest',
           amount: Number(paymentAmount),
           paymentMethod,
           paymentPurpose: paymentPurposeInput,
@@ -508,9 +526,10 @@ export default function PaymentsAdminPage() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to record payment');
+      if (!res.ok || !data.success) throw new Error(data.error || 'Failed to record payment');
 
       setShowPaymentModal(false);
+      setPaymentModalError(null);
       setPaymentBookingRef('');
       setPaymentGuestName('');
       setPaymentAmount(2000);
@@ -518,7 +537,7 @@ export default function PaymentsAdminPage() {
       showToast('success', `Payment of ₹${Number(paymentAmount).toLocaleString('en-IN')} recorded successfully.`);
       await fetchFinancials();
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to record payment');
+      setPaymentModalError(err.message || 'Failed to record payment');
     } finally {
       setSubmitting(false);
     }
@@ -645,6 +664,7 @@ export default function PaymentsAdminPage() {
 
   const openCollectForBooking = (b: Booking, dueAmount: number) => {
     const bal = getBookingAdvanceBreakdown(b, payments);
+    setPaymentModalError(null);
     setPaymentBookingRef(b.booking_reference);
     setPaymentGuestName(b.guest_name);
     setPaymentAmount(dueAmount);
@@ -662,7 +682,7 @@ export default function PaymentsAdminPage() {
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
+          className={`fixed top-16 sm:top-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-[100] px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 transition-all animate-in slide-in-from-top-2 ${
             toast.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : 'bg-rose-50 text-rose-900 border-rose-200'
@@ -737,7 +757,10 @@ export default function PaymentsAdminPage() {
           </Link>
 
           <button
-            onClick={() => setShowPaymentModal(true)}
+            onClick={() => {
+              setPaymentModalError(null);
+              setShowPaymentModal(true);
+            }}
             className="px-4 py-2.5 rounded-xl bg-[#2A1D13] hover:bg-black text-[#FAF6EE] text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5 text-[#B18A4A]" />
@@ -1907,8 +1930,8 @@ export default function PaymentsAdminPage() {
 
       {/* MODAL: PROCESS IN-APP REFUND */}
       {showRefundModal && selectedPaymentForRefund && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-rose-300 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 overflow-y-auto">
+          <div role="dialog" aria-modal="true" className="bg-white rounded-2xl border border-rose-300 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div className="flex items-center gap-2 text-rose-700">
                 <RotateCcw className="w-5 h-5" />
@@ -2067,8 +2090,8 @@ export default function PaymentsAdminPage() {
 
       {/* RECORD PAYMENT MODAL */}
       {showPaymentModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 overflow-y-auto">
+          <div role="dialog" aria-modal="true" className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <h3 className="font-serif text-lg font-bold text-[#241912]">Record Customer Payment</h3>
               <button onClick={() => setShowPaymentModal(false)} className="text-gray-400 hover:text-gray-600">
@@ -2076,37 +2099,37 @@ export default function PaymentsAdminPage() {
               </button>
             </div>
 
-            <form onSubmit={handleCreatePayment} className="space-y-3.5">
-              <div>
-                <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
-                  Booking Reference *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={paymentBookingRef}
-                  onChange={(e) => setPaymentBookingRef(e.target.value)}
-                  placeholder="e.g. STG-20261106-1234"
-                  className="w-full text-xs p-2.5 rounded-lg border border-[#EFE3D6]"
-                />
-                {modalMatchedBooking && modalBookingBreakdown && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-[#FAF6EE] border border-[#E6D9C5] text-[11px] grid grid-cols-2 gap-1.5 text-[#382216]">
-                    <div>
-                      <span className="text-[#786B61]">Guest:</span>{' '}
-                      <span className="font-semibold">{modalMatchedBooking.guest_name}</span>
-                    </div>
-                    <div className="text-right font-mono">
-                      Total: ₹{modalBookingBreakdown.total.toLocaleString('en-IN')}
-                    </div>
-                    <div className="text-amber-800 font-mono font-semibold">
-                      Advance: ₹{modalBookingBreakdown.advancePaid.toLocaleString('en-IN')}
-                    </div>
-                    <div className="text-right font-mono font-bold text-[#382216]">
-                      Due: ₹{modalBookingBreakdown.balanceDue.toLocaleString('en-IN')}
-                    </div>
-                  </div>
-                )}
-              </div>
+            <form onSubmit={handleCreatePayment} noValidate className="space-y-3.5">
+              <InlineModalError
+                message={paymentModalError}
+                onDismiss={() => setPaymentModalError(null)}
+              />
+
+              <BookingRefPicker
+                bookings={bookings}
+                payments={payments}
+                value={paymentBookingRef}
+                required
+                allowUnmatchedNotice
+                label={
+                  <span className="text-[11px] font-bold text-[#786B61] uppercase">
+                    Booking Reference *
+                  </span>
+                }
+                placeholder="Search Guest Name, Room # or TG-FD-..."
+                onChange={(ref, matched) => {
+                  setPaymentModalError(null);
+                  setPaymentBookingRef(ref);
+                  if (matched) {
+                    setPaymentGuestName(matched.guest_name);
+                    const bal = getBookingAdvanceBreakdown(matched, payments);
+                    if (bal.balanceDue > 0) {
+                      setPaymentAmount(bal.balanceDue);
+                      setPaymentPurposeInput(bal.paid > 0 ? 'balance' : 'advance');
+                    }
+                  }
+                }}
+              />
 
               <div>
                 <label className="block text-[11px] font-bold text-[#786B61] uppercase mb-1">
@@ -2206,8 +2229,8 @@ export default function PaymentsAdminPage() {
 
       {/* MODAL: RECONCILE OTA BANK STATEMENT SETTLEMENT */}
       {reconcileOtaTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 overflow-y-auto">
+          <div role="dialog" aria-modal="true" className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">
@@ -2229,7 +2252,8 @@ export default function PaymentsAdminPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmitOtaReconcile} className="space-y-3 text-xs">
+            <form onSubmit={handleSubmitOtaReconcile} noValidate className="space-y-3 text-xs">
+              <InlineModalError message={otaModalError} onDismiss={() => setOtaModalError(null)} />
               <div className="p-3 rounded-xl bg-[#FAF6EE] border border-[#E6D9C5] text-[11px] text-[#6D4E21]">
                 Enter the exact figures from the OTA payout / bank credit statement. No assumed commission percentage is applied automatically.
               </div>
@@ -2412,8 +2436,8 @@ export default function PaymentsAdminPage() {
 
       {/* MODAL: SUPER ADMIN MANAGE SUPPORTED OTA PLATFORMS */}
       {showPlatformConfigModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto my-auto">
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 pb-20 sm:p-4 overflow-y-auto">
+          <div role="dialog" aria-modal="true" className="bg-white rounded-2xl border border-[#D8AD56]/40 p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[85dvh] sm:max-h-[90dvh] overflow-y-auto my-auto">
             <div className="flex items-center justify-between border-b border-[#EFE3D6] pb-3">
               <div>
                 <span className="text-[10px] uppercase tracking-widest text-[#8D672F] font-bold">
@@ -2429,6 +2453,11 @@ export default function PaymentsAdminPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            <InlineModalError
+              message={platformModalError}
+              onDismiss={() => setPlatformModalError(null)}
+            />
 
             <p className="text-xs text-[#786B61]">
               Enable or disable OTA platforms shown to Front Desk staff when recording OTA vouchers. Historical records for disabled platforms remain intact.

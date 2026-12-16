@@ -1,5 +1,10 @@
 import { repo } from '@/lib/db/repository';
-import { PaymentMethod, PaymentRecord, PaymentStatus } from '@/types';
+import {
+  CashTransactionCategory,
+  PaymentMethod,
+  PaymentRecord,
+  PaymentStatus,
+} from '@/types';
 
 export interface RecordAdminPaymentParams {
   bookingReference: string;
@@ -8,9 +13,13 @@ export interface RecordAdminPaymentParams {
   paymentMethod?: PaymentMethod;
   paymentReference?: string;
   paymentPurpose?: 'advance' | 'balance' | 'full';
+  cashCategory?: CashTransactionCategory;
+  shiftId?: string;
   status?: PaymentStatus;
   actor: string;
   requireBookingExists?: boolean;
+  skipCashbookReload?: boolean;
+  throwOnSyncError?: boolean;
 }
 
 export type RecordAdminPaymentResult =
@@ -35,10 +44,23 @@ export async function recordAdminFolioPayment(
     };
   }
 
+  const trimmedPayRef =
+    typeof params.paymentReference === 'string' && params.paymentReference.trim()
+      ? params.paymentReference.trim()
+      : undefined;
+
+  if (trimmedPayRef && trimmedPayRef.length > 55) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Receipt / Payment reference must be 55 characters or less.',
+    };
+  }
+
   await Promise.all([
     repo.ensureBookingsLoaded(),
     repo.ensurePaymentsLoaded(),
-    repo.ensureCashbookLoaded(),
+    ...(params.skipCashbookReload ? [] : [repo.ensureCashbookLoaded()]),
   ]);
 
   const booking = repo.getBookingByReference(ref);
@@ -46,14 +68,11 @@ export async function recordAdminFolioPayment(
     return {
       ok: false,
       status: 404,
-      error: `Booking ${ref} not found.`,
+      error: `Booking "${ref}" not found.`,
     };
   }
 
-  const trimmedPayRef =
-    typeof params.paymentReference === 'string' && params.paymentReference.trim()
-      ? params.paymentReference.trim()
-      : undefined;
+  const canonicalRef = booking?.booking_reference || ref;
 
   const validPurpose =
     params.paymentPurpose === 'advance' || params.paymentPurpose === 'balance' || params.paymentPurpose === 'full'
@@ -62,8 +81,8 @@ export async function recordAdminFolioPayment(
 
   const payment = await repo.recordPayment(
     {
-      booking_reference: ref,
-      guest_name: params.guestName || booking?.guest_name || 'Walk-in / Direct Guest',
+      booking_reference: canonicalRef,
+      guest_name: params.guestName?.trim() || booking?.guest_name || 'Walk-in / Direct Guest',
       amount: numericAmount,
       currency: 'INR',
       payment_method: (params.paymentMethod || 'cash') as PaymentMethod,
@@ -72,10 +91,16 @@ export async function recordAdminFolioPayment(
       status: (params.status || 'successful') as PaymentStatus,
       paid_at: new Date().toISOString(),
     },
-    params.actor || 'Front Desk'
+    params.actor || 'Front Desk',
+    {
+      cashCategory: params.cashCategory,
+      shiftId: params.shiftId,
+      skipCashbookReload: params.skipCashbookReload,
+      throwOnError: params.throwOnSyncError ?? true,
+    }
   );
 
-  const refreshed = repo.getBookingByReference(ref);
+  const refreshed = repo.getBookingByReference(canonicalRef);
   const remainingBalance = refreshed
     ? Math.max(0, Math.round((refreshed.total_amount - (refreshed.paid_amount || 0)) * 100) / 100)
     : 0;

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import {
+  CashTransactionCategory,
   RoomCategory,
   PhysicalRoom,
   Booking,
@@ -230,6 +231,47 @@ export class HotelRepository {
   private eventCounter: number = 0;
   private eventHistory: RealtimeMessage[] = [];
   private eventListeners: Set<(msg: RealtimeMessage) => void> = new Set();
+
+  // Short-window in-flight coalescing & freshness guard for Supabase rehydration
+  private loaderInFlight: Map<string, Promise<void>> = new Map();
+  private loaderLastLoadedAt: Map<string, number> = new Map();
+  private static readonly LOADER_FRESHNESS_MS = 1200;
+
+  private async runCoalescedLoader(
+    key: string,
+    loaderFn: () => Promise<void>,
+    options?: { force?: boolean }
+  ): Promise<void> {
+    const now = Date.now();
+    if (!options?.force) {
+      const lastAt = this.loaderLastLoadedAt.get(key) || 0;
+      if (now - lastAt < HotelRepository.LOADER_FRESHNESS_MS) {
+        return;
+      }
+      const pending = this.loaderInFlight.get(key);
+      if (pending) {
+        return pending;
+      }
+    }
+
+    const promise = (async () => {
+      try {
+        await loaderFn();
+        this.loaderLastLoadedAt.set(key, Date.now());
+      } finally {
+        this.loaderInFlight.delete(key);
+      }
+    })();
+
+    this.loaderInFlight.set(key, promise);
+    return promise;
+  }
+
+  private invalidateLoaderCache(...keys: string[]): void {
+    for (const key of keys) {
+      this.loaderLastLoadedAt.delete(key);
+    }
+  }
 
   constructor() {
     // 1. Synchronous disk-backed persistence hydration (ensures zero-downtime durability across process restarts)
@@ -1441,8 +1483,12 @@ export class HotelRepository {
 
   getBookingByReference(reference: string): Booking | undefined {
     if (!reference) return undefined;
+    const clean = reference.trim().toLowerCase();
+    if (!clean) return undefined;
     return this.bookings.find(
-      (b) => b.booking_reference.toLowerCase() === reference.toLowerCase()
+      (b) =>
+        b.booking_reference?.trim().toLowerCase() === clean ||
+        b.id?.trim().toLowerCase() === clean
     );
   }
 
@@ -3115,7 +3161,13 @@ export class HotelRepository {
 
   async recordPayment(
     record: Omit<PaymentRecord, 'id' | 'payment_reference' | 'created_at'> & { payment_reference?: string },
-    actor?: string
+    actor?: string,
+    options?: {
+      cashCategory?: CashTransactionCategory;
+      shiftId?: string;
+      skipCashbookReload?: boolean;
+      throwOnError?: boolean;
+    }
   ): Promise<PaymentRecord> {
     if (!record.amount || isNaN(record.amount) || record.amount <= 0) {
       throw new Error(`Payment amount must be a positive number. Received: ${record.amount}`);
@@ -3129,9 +3181,13 @@ export class HotelRepository {
       }
     }
     const existingBooking = this.getBookingByReference(record.booking_reference);
+    const canonicalBookingRef = existingBooking?.booking_reference || record.booking_reference.trim();
+    const prevBookingPaid = existingBooking?.paid_amount;
+    const prevBookingPayStatus = existingBooking?.payment_status;
+
     const previouslyPaid = existingBooking
-      ? Math.max(Number(existingBooking.paid_amount || 0), this.calculateBookingPaidAmount(record.booking_reference))
-      : this.calculateBookingPaidAmount(record.booking_reference);
+      ? Math.max(Number(existingBooking.paid_amount || 0), this.calculateBookingPaidAmount(canonicalBookingRef))
+      : this.calculateBookingPaidAmount(canonicalBookingRef);
     const resolvedPurpose = resolvePaymentPurpose({
       amount: record.amount,
       bookingTotal: existingBooking?.total_amount,
@@ -3140,12 +3196,23 @@ export class HotelRepository {
     });
 
     const rand = Math.floor(100 + Math.random() * 900);
-    let candidateRef = record.payment_reference || `PAY-STG-${Date.now().toString().slice(-6)}-${rand}`;
-    if (this.payments.some((p) => p.payment_reference === candidateRef && p.booking_reference !== record.booking_reference)) {
-      candidateRef = `${candidateRef}-${Date.now().toString().slice(-5)}-${rand}`;
+    let candidateRef = (record.payment_reference || `PAY-STG-${Date.now().toString().slice(-6)}-${rand}`).trim();
+    if (
+      this.payments.some(
+        (p) =>
+          p.payment_reference === candidateRef &&
+          String(p.booking_reference || '').trim().toLowerCase() !== canonicalBookingRef.toLowerCase()
+      )
+    ) {
+      const suffix = `-${Date.now().toString().slice(-5)}-${rand}`;
+      candidateRef = `${candidateRef.slice(0, Math.max(1, 60 - suffix.length))}${suffix}`;
+    } else {
+      candidateRef = candidateRef.slice(0, 60);
     }
+
     const newPayment: PaymentRecord = {
       ...record,
+      booking_reference: canonicalBookingRef,
       payment_purpose: resolvedPurpose,
       id: `pay-${Date.now()}-${rand}`,
       payment_reference: candidateRef,
@@ -3155,9 +3222,9 @@ export class HotelRepository {
     savePersistedData('payments.json', this.payments);
 
     // Update booking paid amount from authoritative financial ledger
-    const booking = this.getBookingByReference(record.booking_reference);
+    const booking = this.getBookingByReference(canonicalBookingRef);
     if (booking) {
-      booking.paid_amount = this.calculateBookingPaidAmount(record.booking_reference);
+      booking.paid_amount = this.calculateBookingPaidAmount(canonicalBookingRef);
       if (booking.paid_amount >= booking.total_amount && booking.total_amount > 0) {
         booking.payment_status = 'successful';
       } else if (booking.paid_amount > 0) {
@@ -3169,44 +3236,74 @@ export class HotelRepository {
       }
     }
 
-    // Auto-record cash in transaction in cashbook if paid in cash
-    if (newPayment.payment_method === 'cash') {
-      try {
-        await this.ensureCashbookLoaded();
-        const idemKey = `pay-${newPayment.payment_reference}`;
-        const existingTx = this.cashTransactions.find(
-          (t) =>
-            t.idempotency_key === idemKey ||
-            t.receipt_ref === newPayment.payment_reference ||
-            (t.booking_reference === newPayment.booking_reference &&
-              t.amount === newPayment.amount &&
-              Math.abs(new Date(t.performed_at).getTime() - Date.now()) < 5000)
-        );
-        if (!existingTx) {
-          await this.recordCashTransactionAndSync(
-            {
-              type: 'cash_in',
-              category: 'guest_payment',
-              amount: newPayment.amount,
-              reason: `${resolvedPurpose === 'advance' ? 'Guest Advance Payment' : 'Guest Payment'}: ${newPayment.guest_name} (${newPayment.booking_reference})`,
-              booking_reference: newPayment.booking_reference,
-              receipt_ref: newPayment.payment_reference,
-              performed_by: actor || 'Front Desk Staff',
-              idempotency_key: idemKey,
-            },
-            actor
-          );
-        }
-      } catch {
-        // non-blocking if shift not open
+    const rollbackPaymentInMemory = () => {
+      this.payments = this.payments.filter((p) => p.id !== newPayment.id);
+      savePersistedData('payments.json', this.payments);
+      if (booking) {
+        booking.paid_amount = prevBookingPaid ?? 0;
+        if (prevBookingPayStatus) booking.payment_status = prevBookingPayStatus;
       }
+    };
+
+    try {
+      await syncPaymentToSupabase(newPayment, { throwOnError: Boolean(options?.throwOnError) });
+      // Persist canonical payment_reference if syncPaymentToSupabase resolved a collision
+      savePersistedData('payments.json', this.payments);
+      if (booking) {
+        await syncBookingToSupabase(booking);
+      }
+
+      // Auto-record cash in transaction in cashbook if paid in cash
+      if (newPayment.payment_method === 'cash') {
+        try {
+          if (!options?.skipCashbookReload) {
+            await this.ensureCashbookLoaded();
+          }
+          const idemKey = `pay-${newPayment.payment_reference}`;
+          const existingTx = this.cashTransactions.find(
+            (t) =>
+              t.idempotency_key === idemKey ||
+              t.receipt_ref === newPayment.payment_reference ||
+              (t.booking_reference === newPayment.booking_reference &&
+                t.amount === newPayment.amount &&
+                Math.abs(new Date(t.performed_at).getTime() - Date.now()) < 5000)
+          );
+          if (!existingTx) {
+            const targetCategory: CashTransactionCategory = options?.cashCategory || 'guest_payment';
+            await this.recordCashTransactionAndSync(
+              {
+                shift_id: options?.shiftId,
+                type: 'cash_in',
+                category: targetCategory,
+                amount: newPayment.amount,
+                reason: `${
+                  targetCategory === 'front_desk_advance' || resolvedPurpose === 'advance'
+                    ? 'Guest Advance Deposit'
+                    : 'Guest Payment'
+                }: ${newPayment.guest_name} (${newPayment.booking_reference})`,
+                booking_reference: newPayment.booking_reference,
+                receipt_ref: newPayment.payment_reference,
+                performed_by: actor || 'Front Desk Staff',
+                idempotency_key: idemKey,
+              },
+              actor,
+              { throwOnError: Boolean(options?.throwOnError) }
+            );
+          }
+        } catch (cashErr) {
+          if (options?.throwOnError) {
+            throw cashErr;
+          }
+          // Non-blocking fallback for callers without strict transaction coupling
+        }
+      }
+    } catch (err) {
+      rollbackPaymentInMemory();
+      this.invalidateLoaderCache('payments', 'bookings', 'cashbook');
+      throw err;
     }
 
-    await syncPaymentToSupabase(newPayment);
-    if (booking) {
-      await syncBookingToSupabase(booking);
-    }
-
+    this.invalidateLoaderCache('payments', 'bookings', 'cashbook');
     this.broadcastEvent('payment_recorded', { payment: newPayment, booking }, actor);
 
     return newPayment;
@@ -3325,7 +3422,7 @@ export class HotelRepository {
   async createExpense(
     data: Omit<Expense, 'id' | 'created_at' | 'status'> & { status?: 'approved' | 'pending' | 'rejected' },
     actor?: string,
-    options?: { syncCashTransaction?: boolean }
+    options?: { syncCashTransaction?: boolean; throwOnError?: boolean }
   ): Promise<Expense> {
     if (!data.amount || isNaN(data.amount) || data.amount <= 0) {
       throw new Error(`Expense amount must be a positive number. Received: ${data.amount}`);
@@ -3339,8 +3436,14 @@ export class HotelRepository {
     };
     this.expenses.unshift(newExpense);
     savePersistedData('expenses.json', this.expenses);
-    await syncExpenseToSupabase(newExpense);
-    this.broadcastEvent('expense_created', newExpense, actor);
+    try {
+      await syncExpenseToSupabase(newExpense, { throwOnError: Boolean(options?.throwOnError) });
+    } catch (err) {
+      this.expenses = this.expenses.filter((e) => e.id !== newExpense.id);
+      savePersistedData('expenses.json', this.expenses);
+      this.invalidateLoaderCache('expenses');
+      throw err;
+    }
 
     // Auto-record cash out transaction in cashbook if paid in cash (unless skipped or back-dated)
     if (newExpense.payment_method === 'cash' && options?.syncCashTransaction !== false) {
@@ -3358,16 +3461,27 @@ export class HotelRepository {
             linked_expense_id: newExpense.id,
             expense_category: newExpense.category,
           },
-          actor
+          actor,
+          { throwOnError: Boolean(options?.throwOnError) }
         );
         newExpense.linked_cash_tx_id = cashTx.id;
         newExpense.idempotency_key = newExpense.idempotency_key || `exp-${newExpense.id}`;
         savePersistedData('expenses.json', this.expenses);
-        await syncExpenseToSupabase(newExpense);
-      } catch {
-        // non-blocking if shift not open
+        await syncExpenseToSupabase(newExpense, { throwOnError: Boolean(options?.throwOnError) });
+      } catch (err) {
+        if (options?.throwOnError) {
+          this.expenses = this.expenses.filter((e) => e.id !== newExpense.id);
+          savePersistedData('expenses.json', this.expenses);
+          deleteExpenseFromSupabase(newExpense.id);
+          this.invalidateLoaderCache('expenses', 'cashbook');
+          throw err;
+        }
+        // non-blocking fallback when strict sync isn't requested
       }
     }
+
+    this.invalidateLoaderCache('expenses', 'cashbook');
+    this.broadcastEvent('expense_created', newExpense, actor);
 
     return newExpense;
   }
@@ -3375,7 +3489,8 @@ export class HotelRepository {
   async linkCashTransactionToExpense(
     cashTxId: string,
     expenseId: string,
-    expenseCategory?: ExpenseCategory
+    expenseCategory?: ExpenseCategory,
+    options?: { throwOnError?: boolean }
   ): Promise<CashTransaction | undefined> {
     const tx = this.cashTransactions.find((t) => t.id === cashTxId);
     if (!tx) return undefined;
@@ -3384,7 +3499,8 @@ export class HotelRepository {
       tx.expense_category = expenseCategory;
     }
     savePersistedData('cash_transactions.json', this.cashTransactions);
-    await syncCashTransactionToSupabase(tx);
+    await syncCashTransactionToSupabase(tx, { throwOnError: Boolean(options?.throwOnError) });
+    this.invalidateLoaderCache('cashbook');
     return tx;
   }
 
@@ -3394,6 +3510,7 @@ export class HotelRepository {
     const removed = this.expenses.splice(index, 1)[0];
     savePersistedData('expenses.json', this.expenses);
     deleteExpenseFromSupabase(id);
+    this.invalidateLoaderCache('expenses');
     this.broadcastEvent('expense_deleted', { id: removed.id, title: removed.title }, actor);
 
     const linkedIndices: number[] = [];
@@ -3727,6 +3844,7 @@ export class HotelRepository {
     this.cashShifts.unshift(newShift);
     savePersistedData('cash_shifts.json', this.cashShifts);
     syncCashShiftToSupabase(newShift);
+    this.invalidateLoaderCache('cashbook');
     this.broadcastEvent('cash_shift_opened', newShift, actor || params.cashierName);
     return newShift;
   }
@@ -3759,6 +3877,7 @@ export class HotelRepository {
 
     savePersistedData('cash_shifts.json', this.cashShifts);
     syncCashShiftToSupabase(shift);
+    this.invalidateLoaderCache('cashbook');
     this.broadcastEvent('cash_shift_closed', shift, actor || params.closedByName);
     return shift;
   }
@@ -3820,6 +3939,7 @@ export class HotelRepository {
     }
     savePersistedData('staff_attendance.json', this.staffAttendance);
     savePersistedData('cash_shifts.json', this.cashShifts);
+    this.invalidateLoaderCache('cashbook');
 
     if (!result.idempotentReplay) {
       // Broadcast synchronization events
@@ -3907,6 +4027,7 @@ export class HotelRepository {
 
     savePersistedData('cash_shifts.json', this.cashShifts);
     savePersistedData('staff_attendance.json', this.staffAttendance);
+    this.invalidateLoaderCache('cashbook');
 
     if (!result.idempotentReplay) {
       // Broadcast synchronization events
@@ -3974,6 +4095,7 @@ export class HotelRepository {
 
     savePersistedData('cash_shifts.json', this.cashShifts);
     savePersistedData('staff_attendance.json', this.staffAttendance);
+    this.invalidateLoaderCache('cashbook');
 
     this.broadcastEvent('cash_shift_closed', result.shift, params.authorizedByName);
     if (result.attendance) {
@@ -4069,6 +4191,7 @@ export class HotelRepository {
     savePersistedData('cash_shifts.json', this.cashShifts);
     savePersistedData('cash_transactions.json', this.cashTransactions);
     await deleteCashShiftFromSupabase(removed.id);
+    this.invalidateLoaderCache('cashbook');
     this.broadcastEvent('cash_shift_deleted', { id: removed.id, shift_number: removed.shift_number }, actor);
     return true;
   }
@@ -4079,6 +4202,7 @@ export class HotelRepository {
     const removed = this.cashTransactions.splice(idx, 1)[0];
     savePersistedData('cash_transactions.json', this.cashTransactions);
     await deleteCashTransactionFromSupabase(removed.id);
+    this.invalidateLoaderCache('cashbook');
     this.broadcastEvent(
       'cash_transaction_deleted',
       { id: removed.id, shift_id: removed.shift_id, linked_expense_id: removed.linked_expense_id },
@@ -4102,7 +4226,8 @@ export class HotelRepository {
 
   private createCashTransactionEntry(
     params: Omit<CashTransaction, 'id' | 'performed_at'>,
-    actor?: string
+    actor?: string,
+    options?: { deferBroadcast?: boolean }
   ): { tx: CashTransaction; isDuplicateReplay: boolean } {
     if (!params.amount || params.amount <= 0) {
       throw new Error('Cash transaction amount must be positive.');
@@ -4125,7 +4250,9 @@ export class HotelRepository {
 
     this.cashTransactions.unshift(newTx);
     savePersistedData('cash_transactions.json', this.cashTransactions);
-    this.broadcastEvent('cash_transaction_created', newTx, actor || params.performed_by);
+    if (!options?.deferBroadcast) {
+      this.broadcastEvent('cash_transaction_created', newTx, actor || params.performed_by);
+    }
     return { tx: newTx, isDuplicateReplay: false };
   }
 
@@ -4137,17 +4264,28 @@ export class HotelRepository {
     if (!isDuplicateReplay) {
       syncCashTransactionToSupabase(tx);
     }
+    this.invalidateLoaderCache('cashbook');
     return tx;
   }
 
   async recordCashTransactionAndSync(
     params: Omit<CashTransaction, 'id' | 'performed_at'>,
-    actor?: string
+    actor?: string,
+    options?: { throwOnError?: boolean }
   ): Promise<CashTransaction> {
-    const { tx, isDuplicateReplay } = this.createCashTransactionEntry(params, actor);
+    const { tx, isDuplicateReplay } = this.createCashTransactionEntry(params, actor, { deferBroadcast: true });
     if (!isDuplicateReplay) {
-      await syncCashTransactionToSupabase(tx);
+      try {
+        await syncCashTransactionToSupabase(tx, { throwOnError: Boolean(options?.throwOnError) });
+      } catch (err) {
+        this.cashTransactions = this.cashTransactions.filter((item) => item.id !== tx.id);
+        savePersistedData('cash_transactions.json', this.cashTransactions);
+        this.invalidateLoaderCache('cashbook');
+        throw err;
+      }
+      this.broadcastEvent('cash_transaction_created', tx, actor || params.performed_by);
     }
+    this.invalidateLoaderCache('cashbook');
     return tx;
   }
 
@@ -4204,23 +4342,29 @@ export class HotelRepository {
     };
   }
 
-  async ensureCashbookLoaded(): Promise<void> {
-    try {
-      const [pgCS, pgCT] = await Promise.all([
-        loadCashShiftsFromSupabase(),
-        loadCashTransactionsFromSupabase(),
-      ]);
-      if (pgCS !== null && Array.isArray(pgCS)) {
-        this.cashShifts = pgCS;
-        savePersistedData('cash_shifts.json', this.cashShifts);
-      }
-      if (pgCT !== null && Array.isArray(pgCT)) {
-        this.cashTransactions = pgCT;
-        savePersistedData('cash_transactions.json', this.cashTransactions);
-      }
-    } catch (err) {
-      console.warn('[ENSURE CASHBOOK LOAD WARN]', err);
-    }
+  async ensureCashbookLoaded(options?: { force?: boolean }): Promise<void> {
+    return this.runCoalescedLoader(
+      'cashbook',
+      async () => {
+        try {
+          const [pgCS, pgCT] = await Promise.all([
+            loadCashShiftsFromSupabase(),
+            loadCashTransactionsFromSupabase(),
+          ]);
+          if (pgCS !== null && Array.isArray(pgCS)) {
+            this.cashShifts = pgCS;
+            savePersistedData('cash_shifts.json', this.cashShifts);
+          }
+          if (pgCT !== null && Array.isArray(pgCT)) {
+            this.cashTransactions = pgCT;
+            savePersistedData('cash_transactions.json', this.cashTransactions);
+          }
+        } catch (err) {
+          console.warn('[ENSURE CASHBOOK LOAD WARN]', err);
+        }
+      },
+      options
+    );
   }
 
   // ==============================================================================
@@ -7303,40 +7447,58 @@ export class HotelRepository {
   // ==============================================================================
 
 
-  async ensureBookingsLoaded(): Promise<void> {
-    try {
-      const pgB = await loadBookingsFromSupabase();
-      if (pgB !== null && Array.isArray(pgB)) {
-        this.bookings = pgB;
-        savePersistedData('bookings.json', this.bookings);
-      }
-    } catch (err) {
-      console.warn('[ENSURE BOOKINGS LOAD WARN]', err);
-    }
+  async ensureBookingsLoaded(options?: { force?: boolean }): Promise<void> {
+    return this.runCoalescedLoader(
+      'bookings',
+      async () => {
+        try {
+          const pgB = await loadBookingsFromSupabase();
+          if (pgB !== null && Array.isArray(pgB)) {
+            this.bookings = pgB;
+            savePersistedData('bookings.json', this.bookings);
+          }
+        } catch (err) {
+          console.warn('[ENSURE BOOKINGS LOAD WARN]', err);
+        }
+      },
+      options
+    );
   }
 
-  async ensurePaymentsLoaded(): Promise<void> {
-    try {
-      const pgP = await loadPaymentsFromSupabase();
-      if (pgP !== null && Array.isArray(pgP)) {
-        this.payments = pgP;
-        savePersistedData('payments.json', this.payments);
-      }
-    } catch (err) {
-      console.warn('[ENSURE PAYMENTS LOAD WARN]', err);
-    }
+  async ensurePaymentsLoaded(options?: { force?: boolean }): Promise<void> {
+    return this.runCoalescedLoader(
+      'payments',
+      async () => {
+        try {
+          const pgP = await loadPaymentsFromSupabase();
+          if (pgP !== null && Array.isArray(pgP)) {
+            this.payments = pgP;
+            savePersistedData('payments.json', this.payments);
+          }
+        } catch (err) {
+          console.warn('[ENSURE PAYMENTS LOAD WARN]', err);
+        }
+      },
+      options
+    );
   }
 
-  async ensureExpensesLoaded(): Promise<void> {
-    try {
-      const pgE = await loadExpensesFromSupabase();
-      if (pgE !== null && Array.isArray(pgE)) {
-        this.expenses = pgE;
-        savePersistedData('expenses.json', this.expenses);
-      }
-    } catch (err) {
-      console.warn('[ENSURE EXPENSES LOAD WARN]', err);
-    }
+  async ensureExpensesLoaded(options?: { force?: boolean }): Promise<void> {
+    return this.runCoalescedLoader(
+      'expenses',
+      async () => {
+        try {
+          const pgE = await loadExpensesFromSupabase();
+          if (pgE !== null && Array.isArray(pgE)) {
+            this.expenses = pgE;
+            savePersistedData('expenses.json', this.expenses);
+          }
+        } catch (err) {
+          console.warn('[ENSURE EXPENSES LOAD WARN]', err);
+        }
+      },
+      options
+    );
   }
 
   async ensureDailyClosingsLoaded(): Promise<void> {
