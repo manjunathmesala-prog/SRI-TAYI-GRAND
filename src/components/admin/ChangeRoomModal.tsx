@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Booking, PhysicalRoom, RoomTransferReasonCategory, RoomTransferRecord } from '@/types';
+import { Booking, MaintenanceTicket, PhysicalRoom, RoomTransferReasonCategory, RoomTransferRecord } from '@/types';
+import { isRoomMaintenanceBlocked } from '@/lib/room-availability';
 import { adminOperations } from '@/lib/realtime-client';
 import {
   issuePhysicalKeycard,
@@ -36,6 +37,7 @@ interface ChangeRoomModalProps {
   onClose: () => void;
   booking: Booking | null;
   rooms: PhysicalRoom[];
+  maintenanceTickets?: MaintenanceTicket[];
   onRoomChanged?: (updatedBooking: Booking, newRoomNumber: string) => void;
 }
 
@@ -109,6 +111,7 @@ export function ChangeRoomModal({
   onClose,
   booking,
   rooms,
+  maintenanceTickets = [],
   onRoomChanged,
 }: ChangeRoomModalProps) {
   const { isTelugu } = useAdminLanguage();
@@ -146,14 +149,15 @@ export function ChangeRoomModal({
     return rooms.find((r) => r.room_number === currentRoomNumber || r.id === booking?.assigned_room_id);
   }, [rooms, currentRoomNumber, booking]);
 
-  // Available clean rooms excluding current room
+  // Available clean rooms excluding current room and maintenance-blocked rooms
   const availableRooms = useMemo(() => {
     return rooms.filter(
       (r) =>
         r.room_number !== currentRoomNumber &&
-        r.operational_status === 'available'
+        r.operational_status === 'available' &&
+        !isRoomMaintenanceBlocked(r, maintenanceTickets)
     );
-  }, [rooms, currentRoomNumber]);
+  }, [rooms, currentRoomNumber, maintenanceTickets]);
 
   // Check hardware bridge online status
   useEffect(() => {

@@ -15,7 +15,8 @@ import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
 import { normalizeCategoryId } from '@/lib/pricing';
 import { adminOperations } from '@/lib/realtime-client';
 import { issuePhysicalKeycard, playChimeSound } from '@/lib/rfid/bridge-client';
-import { Booking, PhysicalRoom } from '@/types';
+import { Booking, MaintenanceTicket, PhysicalRoom } from '@/types';
+import { getRoomBlockReason, isRoomCleanAndAvailable, isRoomMaintenanceBlocked } from '@/lib/room-availability';
 
 const isCategoryMatch = (c1?: string | null, c2?: string | null) => {
   if (!c1 || !c2) return false;
@@ -62,6 +63,7 @@ export interface CheckInModalProps {
   booking: Booking | null;
   rooms: PhysicalRoom[];
   allBookings?: Booking[];
+  maintenanceTickets?: MaintenanceTicket[];
   activeCashShiftOpen?: boolean | null;
   staffActorName?: string;
   showStatutoryDetails?: boolean;
@@ -87,6 +89,7 @@ export function CheckInModal({
   booking,
   rooms,
   allBookings = [],
+  maintenanceTickets = [],
   activeCashShiftOpen = null,
   staffActorName = 'Front Desk Reception',
   showStatutoryDetails = true,
@@ -115,6 +118,7 @@ export function CheckInModal({
 
   const selectableRooms = useMemo(() => {
     return rooms.filter((r) => {
+      if (isRoomMaintenanceBlocked(r, maintenanceTickets)) return false;
       if (r.housekeeping_status !== 'clean') return false;
       if (r.operational_status === 'available') return true;
       if (
@@ -128,7 +132,7 @@ export function CheckInModal({
       }
       return false;
     });
-  }, [rooms, booking]);
+  }, [rooms, booking, maintenanceTickets]);
 
   useEffect(() => {
     if (!booking) return;
@@ -163,14 +167,15 @@ export function CheckInModal({
     const defaultRoom =
       pendingRooms[0] ||
       allRooms[0] ||
-      (preAssigned && preAssigned.housekeeping_status === 'clean' ? preAssigned.room_number : '') ||
+      (preAssigned && preAssigned.housekeeping_status === 'clean' && !isRoomMaintenanceBlocked(preAssigned, maintenanceTickets)
+        ? preAssigned.room_number
+        : '') ||
       rooms.find(
         (r) =>
           isCategoryMatch(r.category_id, booking.category_id) &&
-          r.operational_status === 'available' &&
-          r.housekeeping_status === 'clean'
+          isRoomCleanAndAvailable(r, maintenanceTickets)
       )?.room_number ||
-      rooms.find((r) => r.operational_status === 'available' && r.housekeeping_status === 'clean')?.room_number ||
+      rooms.find((r) => isRoomCleanAndAvailable(r, maintenanceTickets))?.room_number ||
       '';
 
     setSelectedRoomNumber(defaultRoom);
@@ -199,7 +204,7 @@ export function CheckInModal({
     setPaymentAmount(shouldPromptCollect ? balanceDue : 0);
     setPaymentMethod('cash');
     setPaymentReference('');
-  }, [booking, rooms, defaultPrintGrc]);
+  }, [booking, rooms, defaultPrintGrc, maintenanceTickets]);
 
   useEffect(() => {
     if (!booking) return;
@@ -500,13 +505,18 @@ export function CheckInModal({
                         { value: '', label: '-- Choose Clean Physical Room --' },
                         ...roomList.map((pr) => {
                           const conflict = allBookings.length > 0 ? findConflictingRoomBooking(pr.room_number, booking, allBookings) : null;
+                          const maintBlocked = isRoomMaintenanceBlocked(pr, maintenanceTickets);
                           return {
                             value: pr.room_number,
                             label: `Room #${pr.room_number} (Floor ${pr.floor_number}) — ${
-                              conflict
+                              maintBlocked
+                                ? 'Blocked (Maintenance OOO)'
+                                : conflict
                                 ? `Blocked (${conflict.booking_reference})`
                                 : pr.operational_status === 'available'
-                                ? 'Available Clean'
+                                ? pr.housekeeping_status === 'clean'
+                                  ? 'Available Clean'
+                                  : `Dirty (${pr.housekeeping_status})`
                                 : pr.operational_status
                             }`,
                           };
@@ -535,6 +545,13 @@ export function CheckInModal({
                   { value: '', label: '-- Choose Clean Physical Room --' },
                   ...singleRoomPool.map((pr) => {
                     const conflict = allBookings.length > 0 ? findConflictingRoomBooking(pr.room_number, booking, allBookings) : null;
+                    const blockReason = getRoomBlockReason(pr, {
+                      maintenanceTickets,
+                      bookings: allBookings,
+                      checkInDate: booking.check_in_date,
+                      checkOutDate: booking.check_out_date,
+                      ignoreBookingRef: booking.booking_reference,
+                    });
                     const isPreAssigned =
                       pr.id === booking.assigned_room_id ||
                       pr.room_number === booking.assigned_room_number ||
@@ -543,13 +560,15 @@ export function CheckInModal({
                     return {
                       value: pr.room_number,
                       label: `Room #${pr.room_number} (Floor ${pr.floor_number} - ${pr.category_name})${
-                        isPreAssigned
+                        blockReason.reasonCode === 'maintenance'
+                          ? ' — Maintenance (OOO)'
+                          : isPreAssigned
                           ? ' • Pre-Assigned'
                           : conflict
                           ? ` — Blocked (${conflict.booking_reference})`
-                          : pr.operational_status === 'available'
+                          : pr.operational_status === 'available' && pr.housekeeping_status === 'clean'
                           ? ' — Clean'
-                          : ` — ${pr.operational_status}`
+                          : ` — ${pr.operational_status === 'available' ? pr.housekeeping_status : pr.operational_status}`
                       }`,
                     };
                   }),

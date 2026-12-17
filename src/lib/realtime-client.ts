@@ -26,6 +26,31 @@ type RealtimeListener = {
   filterTypes?: Set<RealtimeEventType>;
 };
 
+let authRedirectScheduled = false;
+
+export function handleExpiredStaffSession(redirectToLogin = true): void {
+  if (typeof window === 'undefined') return;
+  authStorage.clearSession();
+  if (!redirectToLogin || authRedirectScheduled) return;
+  if (window.location.pathname.startsWith('/admin/login')) return;
+  authRedirectScheduled = true;
+  const target = encodeURIComponent(window.location.pathname + window.location.search);
+  window.location.assign(`/admin/login?reason=session_expired&redirect=${target}`);
+}
+
+export async function parseAdminResponseError(res: Response, fallbackMessage: string): Promise<string> {
+  let msg = fallbackMessage;
+  try {
+    const data = await res.clone().json();
+    if (data?.error) msg = String(data.error);
+  } catch {}
+  if (res.status === 401 || msg.toLowerCase().includes('valid staff session required')) {
+    handleExpiredStaffSession(false);
+    return 'Staff session expired. Please sign in again to continue.';
+  }
+  return msg;
+}
+
 class RealtimeSingleton {
   private es: EventSource | null = null;
   private status: ConnectionStatus = 'connecting';
@@ -174,13 +199,29 @@ class RealtimeSingleton {
         try { es.close(); } catch {}
         this.es = null;
 
-        const delay = Math.min(this.backoffMs, 10000);
-        this.backoffMs *= 1.5;
-
-        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(() => {
-          this.ensureConnected();
-        }, delay);
+        // Probe auth once before infinite SSE reconnect loop if session expired
+        fetch('/api/admin/auth', { cache: 'no-store', credentials: 'same-origin' })
+          .then((res) => {
+            if (res.status === 401) {
+              this.setStatus('offline');
+              handleExpiredStaffSession(true);
+              return;
+            }
+            const delay = Math.min(this.backoffMs, 10000);
+            this.backoffMs *= 1.5;
+            if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = setTimeout(() => {
+              this.ensureConnected();
+            }, delay);
+          })
+          .catch(() => {
+            const delay = Math.min(this.backoffMs, 10000);
+            this.backoffMs *= 1.5;
+            if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = setTimeout(() => {
+              this.ensureConnected();
+            }, delay);
+          });
       };
     } catch {
       this.setStatus('offline');
@@ -378,7 +419,10 @@ export const adminOperations = {
         const res = await fetch('/api/admin/operations', {
           headers: getAdminHeaders(),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch authoritative state`);
+        if (!res.ok) {
+          const errMsg = await parseAdminResponseError(res, `HTTP ${res.status}: Failed to fetch authoritative state`);
+          throw new Error(errMsg);
+        }
         const data = await res.json();
         cachedFullState = data;
         cachedFullStateTimestamp = Date.now();
@@ -702,8 +746,11 @@ export const adminOperations = {
       headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ action: 'statutory_walk_in', ...params }),
     });
+    if (!res.ok) {
+      const errMsg = await parseAdminResponseError(res, 'Statutory walk-in registration failed');
+      throw new Error(errMsg);
+    }
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Statutory walk-in registration failed');
     adminOperations.invalidateFullState();
     cashbookClient.invalidate();
     return data;

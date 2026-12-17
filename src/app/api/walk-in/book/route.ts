@@ -3,7 +3,6 @@ import { repo } from '@/lib/db/repository';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
 import { createRazorpayOrder } from '@/lib/razorpay';
 import { notifySuperAdmin } from '@/lib/notifications/engine';
-import { syncBookingToSupabase } from '@/lib/db/supabase-sync';
 import { attachBookingAccessCookie, maskIdProof } from '@/lib/guest-access';
 
 export const dynamic = 'force-dynamic';
@@ -138,6 +137,13 @@ export async function POST(request: Request) {
     const isOnline = rawPayment === 'online' || rawPayment === 'upi' || rawPayment === 'card';
     const nights = parseInt(String(numNights || numberOfNights || number_of_nights || '1'), 10);
 
+    await Promise.all([
+      repo.ensureCategoriesLoaded(),
+      repo.ensureRoomsLoaded(),
+      repo.ensureBookingsLoaded(),
+      repo.ensureMaintenanceLoaded(),
+    ]);
+
     const booking = await repo.createWalkInBooking({
       categoryId: catId,
       guestName: name,
@@ -150,7 +156,6 @@ export async function POST(request: Request) {
       walkInToken,
       specialRequests: specialRequests || special_requests,
     });
-    await syncBookingToSupabase(booking);
 
     // If online payment is requested, generate an authoritative Razorpay order
     let razorpayOrder = null;
@@ -236,6 +241,11 @@ export async function POST(request: Request) {
     return response;
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Walk-in booking creation error';
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    const lower = msg.toLowerCase();
+    const status =
+      lower.includes('no clean available rooms') || lower.includes('conflict') || lower.includes('occupied')
+        ? 409
+        : 500;
+    return NextResponse.json({ success: false, error: msg }, { status });
   }
 }

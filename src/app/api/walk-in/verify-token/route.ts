@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limiter';
+import { normalizeCategoryId } from '@/lib/pricing';
+import { isRoomCleanAndAvailable } from '@/lib/room-availability';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,12 +38,26 @@ export async function GET(request: Request) {
       );
     }
 
+    await Promise.all([
+      repo.ensureCategoriesLoaded(),
+      repo.ensureRoomsLoaded(),
+      repo.ensureBookingsLoaded(),
+      repo.ensureMaintenanceLoaded(),
+    ]);
+
     const categories = repo.getCategories().filter((c) => c.is_active);
-    const availableRooms = repo.getAvailableCleanRooms();
+    const maintenanceTickets = repo.getMaintenanceTickets();
+    const availableRooms = repo
+      .getAvailableCleanRooms()
+      .filter((r) => isRoomCleanAndAvailable(r, maintenanceTickets));
 
     const categoryList = categories.map((cat) => {
+      const normalizedCatId = normalizeCategoryId(cat.id || cat.slug);
       const cleanCount = availableRooms.filter(
-        (r) => r.category_id === cat.id || r.category_id === cat.slug
+        (r) =>
+          r.category_id === cat.id ||
+          r.category_id === cat.slug ||
+          normalizeCategoryId(r.category_id) === normalizedCatId
       ).length;
 
       const gallery =

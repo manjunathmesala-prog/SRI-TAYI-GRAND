@@ -149,7 +149,8 @@ export function checkCategoryAvailability(
   const maintenanceCount = allCategoryRooms.filter(
     (r) =>
       r.operational_status === 'maintenance' ||
-      r.operational_status === 'out_of_service'
+      r.operational_status === 'out_of_service' ||
+      repo.hasBlockingMaintenance(r.room_number)
   ).length;
 
   // 3. Count overlapping active bookings for this category

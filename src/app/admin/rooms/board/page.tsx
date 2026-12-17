@@ -2,8 +2,9 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
-import { PhysicalRoom, Booking, RoomCategory, FolioCharge, PaymentRecord } from '@/types';
+import { PhysicalRoom, Booking, MaintenanceTicket, RoomCategory, FolioCharge, PaymentRecord } from '@/types';
 import { useRealtimeSync, adminOperations } from '@/lib/realtime-client';
+import { isRoomCleanAndAvailable, isRoomMaintenanceBlocked } from '@/lib/room-availability';
 import {
   CalendarRange,
   ChevronLeft,
@@ -62,6 +63,7 @@ export default function RoomTapeChartPage() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [categories, setCategories] = useState<RoomCategory[]>([]);
+  const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>([]);
   const [rfidAuditRoom, setRfidAuditRoom] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -135,6 +137,7 @@ export default function RoomTapeChartPage() {
         setBookings(data.bookings || []);
         setPayments(data.payments || []);
         setCategories(data.categories || []);
+        setMaintenanceTickets(Array.isArray(data.maintenanceTickets) ? data.maintenanceTickets : []);
         if (data.cashBalance !== undefined) {
           setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
         }
@@ -298,17 +301,15 @@ export default function RoomTapeChartPage() {
     const total = rooms.length || 25;
     const occupied = rooms.filter((r) => r.operational_status === 'occupied').length;
     const reserved = rooms.filter((r) => r.operational_status === 'reserved').length;
-    const availableClean = rooms.filter(
-      (r) => r.operational_status === 'available' && r.housekeeping_status === 'clean'
-    ).length;
+    const availableClean = rooms.filter((r) => isRoomCleanAndAvailable(r, maintenanceTickets)).length;
     const cleaningDirty = rooms.filter(
       (r) => r.housekeeping_status === 'dirty' || r.operational_status === 'cleaning'
     ).length;
-    const maintenance = rooms.filter((r) => r.operational_status === 'maintenance').length;
+    const maintenance = rooms.filter((r) => isRoomMaintenanceBlocked(r, maintenanceTickets)).length;
     const occupancyRate = total > 0 ? Math.round(((occupied + reserved) / total) * 100) : 0;
 
     return { total, occupied, reserved, availableClean, cleaningDirty, maintenance, occupancyRate };
-  }, [rooms]);
+  }, [rooms, maintenanceTickets]);
 
   // Update room operational or housekeeping status
   const handleUpdateRoomStatus = async (
@@ -1012,7 +1013,7 @@ export default function RoomTapeChartPage() {
                                     {checkoutBooking.guest_name.split(' ')[0]}
                                   </span>
                                 </div>
-                              ) : room.operational_status === 'maintenance' ? (
+                              ) : isRoomMaintenanceBlocked(room, maintenanceTickets) ? (
                                 <div className="w-full h-full rounded bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center text-[10px] font-semibold gap-1">
                                   <Wrench className="w-3 h-3" />
                                   <span>OOO</span>
@@ -1308,7 +1309,7 @@ export default function RoomTapeChartPage() {
                       });
                     }}
                     options={rooms
-                      .filter((r) => r.operational_status === 'available' && r.housekeeping_status === 'clean')
+                      .filter((r) => isRoomCleanAndAvailable(r, maintenanceTickets))
                       .map((r) => ({
                         value: r.room_number,
                         label: `Room ${r.room_number} (Floor ${r.floor_number} • ${r.category_name})`,
@@ -1514,6 +1515,7 @@ export default function RoomTapeChartPage() {
         booking={checkInTarget}
         rooms={rooms}
         allBookings={bookings}
+        maintenanceTickets={maintenanceTickets}
         activeCashShiftOpen={activeCashShiftOpen}
         staffActorName="Front Desk Matrix"
         showStatutoryDetails={false}

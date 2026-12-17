@@ -272,7 +272,11 @@ export class OtaBookingService {
       throw new Error('Number of rooms must be a positive whole number (at least 1).');
     }
 
-    await Promise.all([repo.ensureBookingsLoaded(), repo.ensureRoomsLoaded()]);
+    await Promise.all([
+      repo.ensureBookingsLoaded(),
+      repo.ensureRoomsLoaded(),
+      repo.ensureMaintenanceLoaded(),
+    ]);
 
     const categories = repo.getCategories();
     const normCatId = normalizeCategoryId(params.categoryId);
@@ -640,7 +644,15 @@ export class OtaBookingService {
           if (grpCatUuid) {
             const physRes = await client.query(
               `SELECT COUNT(*)::int as total_phys,
-                      COUNT(*) FILTER (WHERE operational_status IN ('maintenance', 'out_of_service'))::int as maint_cnt
+                      COUNT(*) FILTER (
+                        WHERE operational_status IN ('maintenance', 'out_of_service')
+                           OR EXISTS (
+                             SELECT 1 FROM public.room_maintenance rm
+                             WHERE rm.room_number = public.rooms.room_number
+                               AND rm.room_blocked = true
+                               AND COALESCE(rm.status, 'open') NOT IN ('resolved', 'cancelled')
+                           )
+                      )::int as maint_cnt
                FROM public.rooms WHERE category_id = $1 AND is_active = true;`,
               [grpCatUuid]
             );

@@ -40,10 +40,12 @@ import {
 } from 'lucide-react';
 import { ReceptionStandeeModal } from '@/components/admin/ReceptionStandeeModal';
 import { OtaBookingFields } from '@/components/admin/OtaBookingFields';
+import { InlineModalError } from '@/components/admin/InlineModalError';
 import LuxuryDateRangePicker from '@/components/anantha/LuxuryDateRangePicker';
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
 import {
   Booking,
+  MaintenanceTicket,
   OtaPaymentResponsibility,
   OtaPlatformConfig,
   PhysicalRoom,
@@ -65,10 +67,11 @@ import {
   checkoutPhysicalCard,
   playChimeSound,
 } from '@/lib/rfid/bridge-client';
-import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
+import { useRealtimeSync, adminOperations, getAdminHeaders, handleExpiredStaffSession } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { normalizeCategoryId } from '@/lib/pricing';
 import { getISTTodayKey } from '@/lib/date-ist';
+import { getRoomBlockReason, isRoomCleanAndAvailable } from '@/lib/room-availability';
 
 const isCategoryMatch = (roomCatId?: string | null, targetCatId?: string | null) => {
   if (!roomCatId || !targetCatId) return false;
@@ -109,6 +112,7 @@ export default function SriTayiWalkInPage() {
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [physicalRooms, setPhysicalRooms] = useState<PhysicalRoom[]>([]);
   const [allBookings, setAllBookings] = useState<Booking[]>([]);
+  const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>([]);
   const [services] = useState<AdditionalServiceItem[]>(DEFAULT_ADDITIONAL_SERVICES);
   const [loadingInitial, setLoadingInitial] = useState(true);
 
@@ -160,6 +164,10 @@ export default function SriTayiWalkInPage() {
   const prevIsFutureRef = useRef<boolean>(false);
   const prefillAppliedRef = useRef<boolean>(false);
   const keepPreselectedRoomRef = useRef<boolean>(false);
+  const guestNameInputRef = useRef<HTMLInputElement | null>(null);
+  const guestPhoneInputRef = useRef<HTMLInputElement | null>(null);
+  const guestIdInputRef = useRef<HTMLInputElement | null>(null);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
 
   // Payment & check-in
   const [instantCheckIn, setInstantCheckIn] = useState(true);
@@ -288,12 +296,25 @@ export default function SriTayiWalkInPage() {
       const res = await fetch('/api/admin/operations?action=get_full_state', {
         headers: getAdminHeaders(),
       });
+      if (res.status === 401 || res.status === 403) {
+        const authErr = await res.json().catch(() => ({}));
+        const msg = String(authErr?.error || '');
+        if (res.status === 401 || msg.toLowerCase().includes('valid staff session required')) {
+          setError('Staff session expired. Redirecting to login...');
+          handleExpiredStaffSession(true);
+          return;
+        }
+        setError(msg || 'Unauthorized access to Walk-In Desk.');
+        return;
+      }
       const data = await res.json();
       if (data.success) {
         const cats: RoomCategory[] = data.categories || [];
         const rms: PhysicalRoom[] = data.rooms || [];
+        const tickets: MaintenanceTicket[] = Array.isArray(data.maintenanceTickets) ? data.maintenanceTickets : [];
         setCategories(cats);
         setPhysicalRooms(rms);
+        setMaintenanceTickets(tickets);
         if (Array.isArray(data.bookings)) {
           setAllBookings(data.bookings);
         }
@@ -306,7 +327,7 @@ export default function SriTayiWalkInPage() {
             if (prev) return prev;
             const initialCat = cats[0].id;
             const availPhys = rms.filter(
-              (pr) => isCategoryMatch(pr.category_id, initialCat) && pr.operational_status === 'available' && pr.housekeeping_status === 'clean'
+              (pr) => isCategoryMatch(pr.category_id, initialCat) && isRoomCleanAndAvailable(pr, tickets)
             );
             if (availPhys.length > 0) {
               setSelectedRoomNumber(availPhys[0].room_number);
@@ -324,6 +345,8 @@ export default function SriTayiWalkInPage() {
             return initialCat;
           });
         }
+      } else if (data?.error) {
+        setError(data.error);
       }
     } catch {
       setError('Failed to load room inventory data.');
@@ -443,34 +466,29 @@ export default function SriTayiWalkInPage() {
   const effectiveAssignRoomLater = isFutureStay && assignRoomLater;
   const requiresCounterPayment = !(channelMode === 'ota' && otaPaymentResponsibility === 'prepaid_by_ota');
 
-  // Helper: check if room is free for currently selected [checkInDate, checkOutDate]
+  // Helper: evaluate room availability for [checkInDate, checkOutDate] including maintenance tickets
+  const getWalkInRoomAssessment = useCallback(
+    (room: PhysicalRoom, requireClean = true) =>
+      getRoomBlockReason(room, {
+        maintenanceTickets,
+        bookings: allBookings,
+        checkInDate,
+        checkOutDate,
+        isFutureStay,
+        requireClean,
+      }),
+    [maintenanceTickets, allBookings, checkInDate, checkOutDate, isFutureStay]
+  );
+
   const isRoomBlockedForDates = useCallback(
-    (room: PhysicalRoom) => {
-      if (!room.is_active || room.operational_status === 'maintenance' || room.operational_status === 'out_of_service') {
-        return true;
-      }
-      if (!isFutureStay && room.operational_status === 'occupied') {
-        return true;
-      }
-      if (checkInDate && checkOutDate && allBookings.length > 0) {
-        return allBookings.some((b) => {
-          if (b.status === 'cancelled' || b.status === 'checked_out') return false;
-          const matches =
-            b.assigned_room_id === room.id ||
-            b.assigned_room_number === room.room_number ||
-            (b.assigned_room_numbers && b.assigned_room_numbers.includes(room.room_number));
-          if (!matches) return false;
-          return b.check_in_date < checkOutDate && b.check_out_date > checkInDate;
-        });
-      }
-      return false;
-    },
-    [allBookings, checkInDate, checkOutDate, isFutureStay]
+    (room: PhysicalRoom) => getWalkInRoomAssessment(room, false).blocked,
+    [getWalkInRoomAssessment]
   );
 
   // When room category changes, pick first available physical room (or retain multi-selection)
   const handleRoomTypeChange = (catId: string) => {
     setSelectedCategoryId(catId);
+    setError(null);
     setHasManualAmountPaid(false);
     setHasManualCashTendered(false);
     if (!multiRoomMode || selectedRooms.length <= 1) {
@@ -502,9 +520,12 @@ export default function SriTayiWalkInPage() {
 
   // Toggle selection of a physical room in single or multi-room mode
   const handleToggleRoomSelection = (room: PhysicalRoom) => {
-    if (isRoomBlockedForDates(room) || (!isFutureStay && room.housekeeping_status !== 'clean')) {
+    const assessment = getWalkInRoomAssessment(room, true);
+    if (!assessment.selectable) {
+      setError(assessment.detail || `Room ${room.room_number} cannot be selected right now.`);
       return;
     }
+    setError(null);
 
     const roomCat =
       categories.find((c) => isCategoryMatch(c.id, room.category_id)) ||
@@ -719,45 +740,55 @@ export default function SriTayiWalkInPage() {
     );
   };
 
+  const showValidationError = (msg: string, focusRef?: React.RefObject<HTMLInputElement | null>) => {
+    setError(msg);
+    if (focusRef?.current) {
+      focusRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => focusRef.current?.focus(), 200);
+    } else if (errorAlertRef.current) {
+      errorAlertRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
   // Submit Handler: Creates walk-in booking and records payment
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (!effectiveAssignRoomLater && selectedRooms.length === 0 && !selectedRoomNumber) {
-      setError('Please select at least one available physical room number (or enable "Assign Room Later" for future dates).');
+      showValidationError('Please select at least one available physical room number (or enable "Assign Room Later" for future dates).');
       return;
     }
     if (!guestName.trim()) {
-      setError('Guest full name is required.');
+      showValidationError('Guest full name is required.', guestNameInputRef);
       return;
     }
     if (!guestPhone.trim()) {
-      setError('Guest mobile number is required.');
+      showValidationError('Guest mobile number is required.', guestPhoneInputRef);
       return;
     }
 
     if (channelMode === 'ota') {
       if (!selectedOtaPlatform) {
-        setError('Please select an OTA platform.');
+        showValidationError('Please select an OTA platform.');
         return;
       }
       if (selectedOtaPlatform === 'other_ota' && !customOtaPlatformName.trim()) {
-        setError('Please enter the custom OTA / travel agent name.');
+        showValidationError('Please enter the custom OTA / travel agent name.');
         return;
       }
       if (selectedOtaPlatform !== 'other_ota' && !otaVoucherId.trim()) {
-        setError('Please enter the OTA Booking / Voucher ID.');
+        showValidationError('Please enter the OTA Booking / Voucher ID.');
         return;
       }
       if (duplicateOtaBooking) {
-        setError(
+        showValidationError(
           `Voucher '${otaVoucherId.trim()}' already exists on Booking ${duplicateOtaBooking.booking_reference} (${duplicateOtaBooking.guest_name}).`
         );
         return;
       }
       if (otaPriceNum <= 0) {
-        setError('Please enter the OTA booking amount (₹).');
+        showValidationError('Please enter the OTA booking amount (₹).');
         return;
       }
     }
@@ -765,23 +796,23 @@ export default function SriTayiWalkInPage() {
     const cleanManualId = guestIdProofNumber.trim().replace(/\s+/g, '').toUpperCase();
     const idIsMandatoryNow = !isFutureStay;
     if (idIsMandatoryNow && !cleanManualId) {
-      setError('Government ID Proof Number is mandatory for same-day check-in compliance.');
+      showValidationError('Government ID Proof Number is mandatory for same-day check-in compliance.', guestIdInputRef);
       return;
     }
     if (cleanManualId) {
       if (guestIdProofType.toLowerCase().includes('aadhaar')) {
         const numericAadhaar = cleanManualId.replace(/\D/g, '');
         if (numericAadhaar.length !== 12) {
-          setError('Please enter the full 12-digit Aadhaar Card number.');
+          showValidationError('Please enter the full 12-digit Aadhaar Card number.', guestIdInputRef);
           return;
         }
       } else if (guestIdProofType.toLowerCase().includes('pan')) {
         if (cleanManualId.length !== 10) {
-          setError('PAN Card number must be exactly 10 alphanumeric characters.');
+          showValidationError('PAN Card number must be exactly 10 alphanumeric characters.', guestIdInputRef);
           return;
         }
       } else if (cleanManualId.length < 6) {
-        setError('Please enter the complete full Government ID number.');
+        showValidationError('Please enter the complete full Government ID number.', guestIdInputRef);
         return;
       }
     }
@@ -1317,10 +1348,12 @@ export default function SriTayiWalkInPage() {
                   onClick={() => {
                     setSelectedQueueItem(item);
                     const matchRooms = physicalRooms.filter(
-                      (pr) => isCategoryMatch(pr.category_id, item.category_id) && pr.operational_status === 'available' && pr.housekeeping_status === 'clean'
+                      (pr) => isCategoryMatch(pr.category_id, item.category_id) && isRoomCleanAndAvailable(pr, maintenanceTickets)
                     );
                     if (matchRooms.length > 0) {
                       setAssignRoomNumber(matchRooms[0].room_number);
+                    } else {
+                      setAssignRoomNumber('');
                     }
                   }}
                   className="w-full py-2 rounded-xl bg-[#2A1D13] hover:bg-[#3D2B1D] text-[#EAD8B8] text-xs font-medium flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
@@ -1336,9 +1369,23 @@ export default function SriTayiWalkInPage() {
 
       {/* Error Alert */}
       {error && (
-        <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl flex items-center space-x-3 text-rose-800 text-xs sm:text-sm shadow-xs">
-          <AlertTriangle className="w-5 h-5 shrink-0 text-rose-600" />
-          <span>{error}</span>
+        <div
+          ref={errorAlertRef}
+          role="alert"
+          className="p-4 bg-rose-50 border border-rose-200 rounded-2xl flex items-center justify-between gap-3 text-rose-800 text-xs sm:text-sm shadow-xs"
+        >
+          <div className="flex items-center space-x-3">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-rose-600" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="text-rose-500 hover:text-rose-800 p-1 rounded cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -1795,7 +1842,7 @@ export default function SriTayiWalkInPage() {
 
       {/* Main Terminal Grid (Shown when creating a new walk-in) */}
       {!createdReservation && (
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
+        <form onSubmit={handleSubmit} noValidate className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
           {/* Left Column: Channel Switcher, OTA & Guest/Room Form (8 cols) */}
           <div className="lg:col-span-8 space-y-6">
             {/* Booking Channel Switcher: Direct Walk-In vs OTA Booking */}
@@ -2147,31 +2194,43 @@ export default function SriTayiWalkInPage() {
                   <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
                     {availableRoomsForType.map((pr) => {
                       const isSelected = selectedRooms.some((r) => r.roomNumber === pr.room_number) || selectedRoomNumber === pr.room_number;
-                      const isDirty = !isFutureStay && (pr.housekeeping_status === 'dirty' || pr.housekeeping_status === 'in_progress');
-                      const isBlocked = isRoomBlockedForDates(pr);
+                      const assessment = getWalkInRoomAssessment(pr, true);
+                      const isMaint = assessment.reasonCode === 'maintenance';
+                      const isDirty = assessment.reasonCode === 'dirty';
+                      const isBlocked = assessment.blocked;
 
                       return (
                         <button
                           key={pr.id}
                           type="button"
-                          disabled={isBlocked}
+                          title={assessment.detail || `Room #${pr.room_number} (Floor ${pr.floor_number})`}
                           onClick={() => handleToggleRoomSelection(pr)}
-                          className={`p-2.5 rounded-xl border text-center transition-all min-h-[46px] flex flex-col justify-center items-center cursor-pointer ${
+                          className={`p-2.5 rounded-xl border text-center transition-all min-h-[46px] flex flex-col justify-center items-center ${
                             isSelected
-                              ? 'bg-[#21180F] text-white border-black shadow-md font-bold ring-2 ring-[#D8AD56]'
+                              ? 'bg-[#21180F] text-white border-black shadow-md font-bold ring-2 ring-[#D8AD56] cursor-pointer'
+                              : isMaint
+                              ? 'bg-rose-50/80 border-rose-200 text-rose-700 cursor-not-allowed opacity-75'
                               : isBlocked
-                              ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed opacity-50'
+                              ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed opacity-60'
                               : isDirty
-                              ? 'bg-amber-50/70 border-amber-200 text-amber-900 hover:bg-amber-100'
-                              : 'bg-emerald-50/70 border-emerald-200 text-emerald-900 hover:bg-emerald-100 font-medium'
+                              ? 'bg-amber-50/70 border-amber-200 text-amber-900 hover:bg-amber-100 cursor-pointer'
+                              : 'bg-emerald-50/70 border-emerald-200 text-emerald-900 hover:bg-emerald-100 font-medium cursor-pointer'
                           }`}
                         >
                           <div className="text-xs font-bold flex items-center gap-1">
                             {isSelected && <Check className="w-3 h-3 text-[#D8AD56]" />}
                             <span>#{pr.room_number}</span>
                           </div>
-                          <div className="text-[9px] uppercase tracking-wider opacity-80">
-                            {isBlocked ? 'Booked' : isDirty ? 'Dirty' : `Fl. ${pr.floor_number}`}
+                          <div className="text-[9px] uppercase tracking-wider opacity-85">
+                            {isMaint
+                              ? 'Maint (OOO)'
+                              : assessment.reasonCode === 'overlap' || assessment.reasonCode === 'reserved'
+                              ? 'Booked'
+                              : assessment.reasonCode === 'occupied'
+                              ? 'Occupied'
+                              : isDirty
+                              ? 'Dirty'
+                              : `Fl. ${pr.floor_number}`}
                           </div>
                         </button>
                       );
@@ -2227,6 +2286,7 @@ export default function SriTayiWalkInPage() {
                   <div className="relative">
                     <User className="w-4 h-4 text-[#B18A4A] absolute left-3 top-3" />
                     <input
+                      ref={guestNameInputRef}
                       type="text"
                       value={guestName}
                       onChange={(e) => setGuestName(e.target.value)}
@@ -2242,6 +2302,7 @@ export default function SriTayiWalkInPage() {
                   <div className="relative">
                     <Phone className="w-4 h-4 text-[#B18A4A] absolute left-3 top-3" />
                     <input
+                      ref={guestPhoneInputRef}
                       type="tel"
                       value={guestPhone}
                       onChange={(e) => setGuestPhone(e.target.value)}
@@ -2321,6 +2382,7 @@ export default function SriTayiWalkInPage() {
                       ID Proof Number / Document Ref {isFutureStay ? '(Optional)' : '*'}
                     </label>
                     <input
+                      ref={guestIdInputRef}
                       type="text"
                       value={guestIdProofNumber}
                       onChange={(e) => setGuestIdProofNumber(e.target.value.toUpperCase())}
@@ -3017,6 +3079,15 @@ export default function SriTayiWalkInPage() {
                   </label>
                 </div>
 
+                {/* Inline Error directly above Submit CTA so desktop staff never miss failures */}
+                <InlineModalError message={error} onDismiss={() => setError(null)} />
+
+                {!effectiveAssignRoomLater && !selectedRoomNumber && selectedRooms.length === 0 && (
+                  <p className="text-[11px] text-amber-200/90 bg-amber-950/50 border border-amber-500/30 rounded-xl px-3 py-2 text-center">
+                    Select an available clean physical room in the left panel (or choose &quot;Assign Room Later&quot; for future check-in dates).
+                  </p>
+                )}
+
                 {/* Submit CTA */}
                 <button
                   type="submit"
@@ -3051,7 +3122,12 @@ export default function SriTayiWalkInPage() {
 
       {/* Sticky Mobile Reception Action Bar (< md) */}
       {!createdReservation && (
-        <div className="md:hidden fixed bottom-[calc(3.625rem+env(safe-area-inset-bottom,0px))] left-0 right-0 z-30 bg-[#21180F]/95 backdrop-blur-md border-t border-[#3a2c1f] px-4 py-2.5 shadow-2xl">
+        <div className="md:hidden fixed bottom-[calc(3.625rem+env(safe-area-inset-bottom,0px))] left-0 right-0 z-30 bg-[#21180F]/95 backdrop-blur-md border-t border-[#3a2c1f] px-4 py-2.5 shadow-2xl space-y-2">
+          {error && (
+            <div className="max-w-md mx-auto">
+              <InlineModalError message={error} onDismiss={() => setError(null)} className="py-2" />
+            </div>
+          )}
           <div className="flex items-center justify-between gap-3 max-w-md mx-auto">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-[#B18A4A] font-semibold">Total Folio</div>
@@ -3163,7 +3239,7 @@ export default function SriTayiWalkInPage() {
                 >
                   <option value="">-- Choose Physical Room --</option>
                   {physicalRooms
-                    .filter((pr) => pr.operational_status === 'available' && pr.housekeeping_status === 'clean')
+                    .filter((pr) => isRoomCleanAndAvailable(pr, maintenanceTickets))
                     .map((pr) => (
                       <option key={pr.id} value={pr.room_number}>
                         Room {pr.room_number} (Floor {pr.floor_number} - {categories.find((c) => isCategoryMatch(c.id, pr.category_id))?.name || 'AC Room'})

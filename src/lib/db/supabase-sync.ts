@@ -110,11 +110,37 @@ function isUndefinedColumnError(err: unknown): boolean {
   );
 }
 
+export interface SupabaseSyncOptions {
+  throwOnError?: boolean;
+}
+
+function handleSupabaseWriteError(
+  context: string,
+  err: unknown,
+  options?: SupabaseSyncOptions
+): void {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.warn(`[${context}]`, msg);
+  if (options?.throwOnError) {
+    throw err instanceof Error ? err : new Error(msg);
+  }
+}
+
+function clampVarchar(val: string | null | undefined, maxLen: number): string | null {
+  if (val === null || val === undefined) return null;
+  const trimmed = String(val).trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
 // ==============================================================================
 // 1. BOOKINGS SYNCHRONIZATION
 // ==============================================================================
 
-export async function syncBookingToSupabase(booking: Booking): Promise<void> {
+export async function syncBookingToSupabase(
+  booking: Booking,
+  options?: SupabaseSyncOptions
+): Promise<void> {
   if (typeof window !== 'undefined' || !booking) return;
 
   const db = getSupabasePgPool();
@@ -125,9 +151,11 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
     try {
       // 1. Upsert Guest record
       let guestId: string | null = null;
-      const guestPhone = booking.guest_phone || '';
-      const guestEmail = booking.guest_email || null;
-      const guestName = booking.guest_name || 'Guest';
+      const guestPhone = clampVarchar(booking.guest_phone || '', 25) || '';
+      const guestEmail = clampVarchar(booking.guest_email || null, 120);
+      const guestName = clampVarchar(booking.guest_name || 'Guest', 150) || 'Guest';
+      const clampedGuestIdType = clampVarchar(booking.id_proof_type || null, 50);
+      const clampedGuestIdNumber = clampVarchar(booking.id_proof_number || null, 100);
 
       if (guestPhone || guestEmail) {
         const existingGuest = await client.query(
@@ -145,7 +173,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
                  id_number = COALESCE($3, id_number),
                  updated_at = NOW()
              WHERE id = $4;`,
-            [guestName, booking.id_proof_type || null, booking.id_proof_number || null, guestId]
+            [guestName, clampedGuestIdType, clampedGuestIdNumber, guestId]
           );
         } else {
           const newGuest = await client.query(
@@ -156,8 +184,8 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
               guestName,
               guestPhone,
               guestEmail,
-              booking.id_proof_type || null,
-              booking.id_proof_number || null,
+              clampedGuestIdType,
+              clampedGuestIdNumber,
             ]
           );
           if (newGuest.rows.length > 0) {
@@ -280,7 +308,7 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
           updated_at = NOW()
         RETURNING id;`,
         [
-          booking.booking_reference,
+          clampVarchar(booking.booking_reference, 50) || booking.booking_reference,
           guestId,
           checkInDate,
           checkOutDate,
@@ -296,17 +324,17 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
             if (ps === 'paid' || ps === 'completed') return 'successful';
             return ['pending', 'partial', 'successful', 'failed', 'refunded', 'partially_refunded', 'pay_at_hotel'].includes(ps) ? ps : 'pending';
           })(),
-          booking.payment_method || 'online',
+          clampVarchar(booking.payment_method || 'online', 50) || 'online',
           Number(booking.subtotal_amount ?? booking.total_amount ?? 0),
           Number(booking.tax_amount || 0),
           Number(booking.total_amount || 0),
           Number(booking.paid_amount || 0),
-          booking.booking_source || (booking.walk_in_token ? 'walk_in' : 'online'),
-          booking.walk_in_token || null,
-          booking.pickup_code || null,
-          booking.room_assigned_by || null,
-          booking.id_proof_type || null,
-          booking.id_proof_number || null,
+          clampVarchar(booking.booking_source || (booking.walk_in_token ? 'walk_in' : 'online'), 32) || 'online',
+          clampVarchar(booking.walk_in_token || null, 64),
+          clampVarchar(booking.pickup_code || null, 16),
+          clampVarchar(booking.room_assigned_by || null, 64),
+          clampVarchar(booking.id_proof_type || null, 32),
+          clampVarchar(booking.id_proof_number || null, 64),
           booking.special_requests || null,
           booking.internal_notes || null,
           booking.cancelled_at || (booking.status === 'cancelled' ? new Date().toISOString() : null),
@@ -320,18 +348,18 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
             : (booking.assigned_room_number ? [booking.assigned_room_number] : null),
           booking.category_id || null,
           booking.category_name || null,
-          booking.keycard_uid || null,
-          booking.ota_platform || null,
-          booking.ota_platform_name || null,
-          booking.ota_voucher_id || null,
-          booking.ota_external_confirmation_no || null,
+          clampVarchar(booking.keycard_uid || null, 64),
+          clampVarchar(booking.ota_platform || null, 64),
+          clampVarchar(booking.ota_platform_name || null, 128),
+          clampVarchar(booking.ota_voucher_id || null, 128),
+          clampVarchar(booking.ota_external_confirmation_no || null, 128),
           booking.ota_booking_date || null,
-          booking.ota_payment_responsibility || null,
-          booking.ota_payment_reference || null,
-          booking.ota_currency || 'INR',
+          clampVarchar(booking.ota_payment_responsibility || null, 32),
+          clampVarchar(booking.ota_payment_reference || null, 128),
+          clampVarchar(booking.ota_currency || 'INR', 12) || 'INR',
           Boolean(booking.ota_tax_supplied),
-          booking.ota_settlement_status || 'not_applicable',
-          booking.idempotency_key || null,
+          clampVarchar(booking.ota_settlement_status || 'not_applicable', 32) || 'not_applicable',
+          clampVarchar(booking.idempotency_key || null, 128),
           booking.room_preference || null,
           booking.created_at || null,
           Number(booking.additional_charges_amount || 0),
@@ -660,15 +688,19 @@ export async function syncBookingToSupabase(booking: Booking): Promise<void> {
       client.release();
     }
   } catch (err: unknown) {
-    console.warn(
-      `[SUPABASE BOOKING SYNC WARN] (${booking.booking_reference}):`,
-      err instanceof Error ? err.message : String(err)
-    );
     const code = (err as any)?.code;
     const msg = String((err as any)?.message || '').toLowerCase();
-    if (code === '23P01' || code === '23505' || msg.includes('exclusion constraint') || msg.includes('violates exclusion') || msg.includes('conflict')) {
+    if (
+      code === '23P01' ||
+      code === '23505' ||
+      msg.includes('exclusion constraint') ||
+      msg.includes('violates exclusion') ||
+      msg.includes('conflict')
+    ) {
+      console.warn(`[SUPABASE BOOKING SYNC WARN] (${booking.booking_reference}):`, (err as any)?.message || err);
       throw err;
     }
+    handleSupabaseWriteError(`SUPABASE BOOKING SYNC WARN (${booking.booking_reference})`, err, options);
   }
 }
 
@@ -1027,22 +1059,6 @@ export async function getBookingFromSupabase(code?: string, ref?: string): Promi
 // ==============================================================================
 // 2. PAYMENTS SYNCHRONIZATION
 // ==============================================================================
-
-export interface SupabaseSyncOptions {
-  throwOnError?: boolean;
-}
-
-function handleSupabaseWriteError(
-  context: string,
-  err: unknown,
-  options?: SupabaseSyncOptions
-): void {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.warn(`[${context}]`, msg);
-  if (options?.throwOnError) {
-    throw err instanceof Error ? err : new Error(msg);
-  }
-}
 
 export async function syncPaymentToSupabase(
   payment: PaymentRecord,
@@ -3828,11 +3844,22 @@ export async function loadJournalEntriesFromSupabase(): Promise<JournalEntry[]> 
 }
 
 
-export async function syncGuestToSupabase(guest: Partial<Guest>): Promise<void> {
+export async function syncGuestToSupabase(
+  guest: Partial<Guest>,
+  options?: SupabaseSyncOptions
+): Promise<void> {
   const db = getSupabasePgPool();
   if (!db) return;
   const client = await db.connect();
   try {
+    const safeName = clampVarchar(guest.full_name || null, 150);
+    const safePhone = clampVarchar(guest.phone || null, 25);
+    const safeEmail = clampVarchar(guest.email || null, 120);
+    const safeCity = clampVarchar(guest.city || null, 100);
+    const safeState = clampVarchar(guest.state || null, 100);
+    const safeIdType = clampVarchar(guest.id_type || null, 50);
+    const safeIdNumber = clampVarchar(guest.id_number || null, 100);
+
     const isUuid = guest.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(guest.id);
     if (isUuid) {
       await client.query(
@@ -3849,14 +3876,14 @@ export async function syncGuestToSupabase(guest: Partial<Guest>): Promise<void> 
              updated_at = NOW()
          WHERE id = $10;`,
         [
-          guest.full_name || null,
-          guest.phone || null,
-          guest.email || null,
+          safeName,
+          safePhone,
+          safeEmail,
           guest.address || null,
-          guest.city || null,
-          guest.state || null,
-          guest.id_type || null,
-          guest.id_number || null,
+          safeCity,
+          safeState,
+          safeIdType,
+          safeIdNumber,
           guest.notes || null,
           guest.id,
         ]
@@ -3867,14 +3894,14 @@ export async function syncGuestToSupabase(guest: Partial<Guest>): Promise<void> 
          VALUES ($1, $2, $3, $4, $5, $6, 'India', $7, $8, 0, $9)
          RETURNING id;`,
         [
-          guest.full_name || 'Guest',
-          guest.phone || null,
-          guest.email || null,
+          safeName || 'Guest',
+          safePhone || '',
+          safeEmail,
           guest.address || null,
-          guest.city || null,
-          guest.state || null,
-          guest.id_type || null,
-          guest.id_number || null,
+          safeCity,
+          safeState,
+          safeIdType,
+          safeIdNumber,
           guest.notes || null,
         ]
       );
@@ -3882,8 +3909,8 @@ export async function syncGuestToSupabase(guest: Partial<Guest>): Promise<void> 
         guest.id = res.rows[0].id;
       }
     }
-  } catch (err: any) {
-    console.warn('[SUPABASE GUEST SYNC WARN]:', err.message);
+  } catch (err: unknown) {
+    handleSupabaseWriteError('SUPABASE GUEST SYNC WARN', err, options);
   } finally {
     client.release();
   }

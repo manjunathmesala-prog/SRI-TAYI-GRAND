@@ -10,7 +10,8 @@ import { ChangeRoomModal } from '@/components/admin/ChangeRoomModal';
 import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
 import { CheckInModal } from '@/components/admin/CheckInModal';
 import { CheckOutModal } from '@/components/admin/CheckOutModal';
-import { Booking, PhysicalRoom, RoomCategory, PaymentRecord } from '@/types';
+import { Booking, MaintenanceTicket, PhysicalRoom, RoomCategory, PaymentRecord } from '@/types';
+import { isRoomCleanAndAvailable } from '@/lib/room-availability';
 import {
   issuePhysicalKeycard,
   playChimeSound,
@@ -59,6 +60,7 @@ export default function FrontDeskPage() {
   const [rooms, setRooms] = useState<PhysicalRoom[]>([]);
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   // Modals state
@@ -116,6 +118,7 @@ export default function FrontDeskPage() {
         setRooms(data.rooms || []);
         if (data.categories) setCategories(data.categories);
         if (data.payments) setPayments(data.payments);
+        setMaintenanceTickets(Array.isArray(data.maintenanceTickets) ? data.maintenanceTickets : []);
         if (data.cashBalance !== undefined) {
           setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
         }
@@ -305,8 +308,8 @@ export default function FrontDeskPage() {
   }, [bookings, todayStr]);
 
   const availableCleanRooms = useMemo(() => {
-    return rooms.filter((r) => r.operational_status === 'available' && r.housekeeping_status === 'clean');
-  }, [rooms]);
+    return rooms.filter((r) => isRoomCleanAndAvailable(r, maintenanceTickets));
+  }, [rooms, maintenanceTickets]);
 
   const todayCollections = useMemo(() => {
     return payments
@@ -1085,6 +1088,7 @@ export default function FrontDeskPage() {
         booking={checkInModalBooking}
         rooms={rooms}
         allBookings={bookings}
+        maintenanceTickets={maintenanceTickets}
         activeCashShiftOpen={activeCashShiftOpen}
         staffActorName="Front Desk Receptionist"
         showStatutoryDetails={true}
@@ -1176,6 +1180,7 @@ export default function FrontDeskPage() {
         onClose={() => setChangeRoomModalBooking(null)}
         booking={changeRoomModalBooking}
         rooms={rooms}
+        maintenanceTickets={maintenanceTickets}
         onRoomChanged={async () => {
           await fetchLiveState();
         }}

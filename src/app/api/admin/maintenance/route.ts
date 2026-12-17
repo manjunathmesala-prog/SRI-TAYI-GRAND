@@ -122,6 +122,7 @@ export async function PATCH(req: NextRequest) {
       'resolution_notes',
       'category',
       'resolved_at',
+      'room_blocked',
     ];
     const sanitizedUpdates: Record<string, any> = {};
     if (updates && typeof updates === 'object') {

@@ -48,6 +48,7 @@ import {
 import TayiBrandIcon from '@/components/anantha/TayiBrandIcon';
 const LotusBrandIcon = TayiBrandIcon;
 import { LuxurySelect } from '@/components/ui/LuxurySelect';
+import { InlineModalError } from '@/components/admin/InlineModalError';
 import { ChangeRoomModal } from '@/components/admin/ChangeRoomModal';
 import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
 import { GuestFolioModal } from '@/components/admin/GuestFolioModal';
@@ -56,11 +57,12 @@ import { RfidHistoryTable } from '@/components/admin/RfidHistoryTable';
 import { CheckInModal } from '@/components/admin/CheckInModal';
 import { CheckOutModal } from '@/components/admin/CheckOutModal';
 import { useRealtimeSync, adminOperations, getAdminHeaders } from '@/lib/realtime-client';
-import { Booking, BookingStatus, PhysicalRoom, RoomCategory, FolioCharge } from '@/types';
+import { Booking, BookingStatus, MaintenanceTicket, PhysicalRoom, RoomCategory, FolioCharge } from '@/types';
 import { toast } from '@/components/ui/Toast';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { getAuthoritativeTariff, normalizeCategoryId } from '@/lib/pricing';
 import { getBookingBalanceBreakdown } from '@/lib/walk-in-ota-helpers';
+import { isRoomMaintenanceBlocked } from '@/lib/room-availability';
 
 const isCategoryMatch = (c1?: string | null, c2?: string | null) => {
   if (!c1 || !c2) return false;
@@ -131,6 +133,7 @@ export default function BookingsAdminPage() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [physicalRooms, setPhysicalRooms] = useState<PhysicalRoom[]>([]);
   const [categories, setCategories] = useState<RoomCategory[]>([]);
+  const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -159,6 +162,7 @@ export default function BookingsAdminPage() {
   const [assignRoomTarget, setAssignRoomTarget] = useState<Booking | null>(null);
   const [selectedAssignRoomId, setSelectedAssignRoomId] = useState('');
   const [selectedAssignRoomIds, setSelectedAssignRoomIds] = useState<string[]>([]);
+  const [assignRoomError, setAssignRoomError] = useState<string | null>(null);
   const [activeCashShiftOpen, setActiveCashShiftOpen] = useState<boolean | null>(null);
 
   // Add Extra Room modal
@@ -200,6 +204,7 @@ export default function BookingsAdminPage() {
         setBookings(data.bookings || []);
         setPhysicalRooms(data.rooms || []);
         setCategories(data.categories || []);
+        setMaintenanceTickets(Array.isArray(data.maintenanceTickets) ? data.maintenanceTickets : []);
         if (data.cashBalance !== undefined) {
           setActiveCashShiftOpen(Boolean(data.cashBalance?.activeShift));
         }
@@ -653,6 +658,7 @@ export default function BookingsAdminPage() {
   // Action: Confirm Room Assignment (single or multi-room advance allocation)
   const handleConfirmAssignRoom = async () => {
     if (!assignRoomTarget) return;
+    setAssignRoomError(null);
     const expectedCount = Math.max(1, Number(assignRoomTarget.rooms_count || 1), assignRoomTarget.booking_rooms?.length || 0);
     const isMultiUnassigned = expectedCount > 1;
     const roomsList = isMultiUnassigned
@@ -662,15 +668,17 @@ export default function BookingsAdminPage() {
       : [];
 
     if (isMultiUnassigned ? roomsList.length < expectedCount : roomsList.length === 0) {
-      toast.warning(
-        isMultiUnassigned
-          ? `Please select all ${expectedCount} clean physical room numbers.`
-          : 'Please select a clean physical room to assign.'
-      );
+      const msg = isMultiUnassigned
+        ? `Please select all ${expectedCount} clean physical room numbers.`
+        : 'Please select a clean physical room to assign.';
+      setAssignRoomError(msg);
+      toast.warning(msg);
       return;
     }
     if (new Set(roomsList).size !== roomsList.length) {
-      toast.warning('Duplicate room numbers selected. Each room in the reservation must be unique.');
+      const msg = 'Duplicate room numbers selected. Each room in the reservation must be unique.';
+      setAssignRoomError(msg);
+      toast.warning(msg);
       return;
     }
 
@@ -693,12 +701,17 @@ export default function BookingsAdminPage() {
         setAssignRoomTarget(null);
         setSelectedAssignRoomId('');
         setSelectedAssignRoomIds([]);
+        setAssignRoomError(null);
         await fetchBookings();
       } else {
-        toast.error(res.error || 'Failed to assign room');
+        const msg = res.error || 'Failed to assign room';
+        setAssignRoomError(msg);
+        toast.error(msg);
       }
     } catch (err: any) {
-      toast.error(err.message || 'Network error while assigning room');
+      const msg = err.message || 'Network error while assigning room';
+      setAssignRoomError(msg);
+      toast.error(msg);
     } finally {
       setActionLoading(false);
     }
@@ -1487,6 +1500,7 @@ export default function BookingsAdminPage() {
         booking={checkInTarget}
         rooms={physicalRooms}
         allBookings={bookings}
+        maintenanceTickets={maintenanceTickets}
         activeCashShiftOpen={activeCashShiftOpen}
         staffActorName="Front Desk Duty Officer"
         showStatutoryDetails={false}
@@ -1592,13 +1606,14 @@ export default function BookingsAdminPage() {
                             ...physicalRooms
                               .filter(
                                 (pr) =>
-                                  isCategoryMatch(pr.category_id, slotCatId) ||
-                                  pr.operational_status === 'available'
+                                  !isRoomMaintenanceBlocked(pr, maintenanceTickets) &&
+                                  (isCategoryMatch(pr.category_id, slotCatId) ||
+                                    pr.operational_status === 'available')
                               )
                               .map((pr) => {
                                 const exactCat = isCategoryMatch(pr.category_id, slotCatId);
                                 const conflict = findConflictingRoomBooking(pr.room_number, assignRoomTarget, bookings);
-                                const isAvailable = pr.operational_status === 'available';
+                                const isAvailable = pr.operational_status === 'available' && pr.housekeeping_status === 'clean';
                                 const statusTag = conflict
                                   ? `Blocked (${conflict.booking_reference})`
                                   : isAvailable
@@ -1631,14 +1646,15 @@ export default function BookingsAdminPage() {
                       ...physicalRooms
                         .filter(
                           (pr) =>
-                            isCategoryMatch(pr.category_id, assignRoomTarget.category_id) ||
-                            pr.room_number === assignRoomTarget.assigned_room_number ||
-                            pr.operational_status === 'available'
+                            !isRoomMaintenanceBlocked(pr, maintenanceTickets) &&
+                            (isCategoryMatch(pr.category_id, assignRoomTarget.category_id) ||
+                              pr.room_number === assignRoomTarget.assigned_room_number ||
+                              pr.operational_status === 'available')
                         )
                         .map((pr) => {
                           const exactCat = isCategoryMatch(pr.category_id, assignRoomTarget.category_id);
                           const conflict = findConflictingRoomBooking(pr.room_number, assignRoomTarget, bookings);
-                          const isAvailable = pr.operational_status === 'available';
+                          const isAvailable = pr.operational_status === 'available' && pr.housekeeping_status === 'clean';
                           const statusTag = conflict
                             ? `Blocked (${conflict.booking_reference})`
                             : isAvailable
@@ -1660,10 +1676,15 @@ export default function BookingsAdminPage() {
                 Allocating room(s) locks the physical door keys for the reservation. Once assigned, front desk staff can directly issue physical RFID keycards or check in the arrival.
               </div>
 
+              <InlineModalError message={assignRoomError} onDismiss={() => setAssignRoomError(null)} />
+
               <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#E6D9C5]">
                 <button
                   type="button"
-                  onClick={() => setAssignRoomTarget(null)}
+                  onClick={() => {
+                    setAssignRoomTarget(null);
+                    setAssignRoomError(null);
+                  }}
                   className="px-4 py-2 rounded-xl border border-[#E6D9C5] text-xs text-[#786A5B] hover:bg-[#F8F3E9] cursor-pointer"
                 >
                   Cancel
@@ -1701,8 +1722,7 @@ export default function BookingsAdminPage() {
         const currentRooms = addExtraRoomTarget.assigned_room_numbers || (addExtraRoomTarget.assigned_room_number ? [addExtraRoomTarget.assigned_room_number] : []);
 
         const selectableRooms = physicalRooms.filter((pr) => {
-          if (!pr.is_active) return false;
-          if (pr.operational_status === 'maintenance' || pr.operational_status === 'out_of_service') return false;
+          if (isRoomMaintenanceBlocked(pr, maintenanceTickets)) return false;
           if (currentRooms.includes(pr.room_number)) return false;
 
           // Check overlap with other active bookings
@@ -2499,6 +2519,7 @@ export default function BookingsAdminPage() {
         onClose={() => setChangeRoomTarget(null)}
         booking={changeRoomTarget}
         rooms={physicalRooms}
+        maintenanceTickets={maintenanceTickets}
         onRoomChanged={async () => {
           await fetchBookings();
         }}

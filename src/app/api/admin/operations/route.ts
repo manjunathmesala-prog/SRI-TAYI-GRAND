@@ -11,6 +11,56 @@ import { recordAdminFolioPayment } from '@/lib/services/admin-payment-service';
 import { createAdminBookingWithDeposit } from '@/lib/services/admin-booking-service';
 import { updateRoomOperationalState } from '@/lib/services/room-status-service';
 
+function classifyWalkInErrorStatus(err: unknown): number {
+  const code = String((err as { code?: unknown })?.code || '');
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+
+  // Fatal / infrastructure SQL errors (relation missing, connection loss, syntax/type bugs) -> 500
+  if (code.startsWith('42') || code.startsWith('08') || code.startsWith('5')) {
+    return 500;
+  }
+
+  // Domain booking/inventory/duplicate/room-block conflicts -> 409
+  if (
+    code === '23P01' ||
+    code === '23505' ||
+    msg.includes('overbooking') ||
+    msg.includes('conflict') ||
+    msg.includes('occupied') ||
+    msg.includes('maintenance') ||
+    msg.includes('out of service') ||
+    msg.includes('already booked') ||
+    msg.includes('already exists') ||
+    msg.includes('duplicate') ||
+    msg.includes('insufficient') ||
+    msg.includes('capacity exceeded') ||
+    msg.includes('cannot assign') ||
+    msg.includes('already reserved') ||
+    msg.includes('already checked')
+  ) {
+    return 409;
+  }
+
+  // Missing physical room or booking record -> 404
+  if (msg.includes('does not exist') || msg.includes('not found')) {
+    return 404;
+  }
+
+  // Validation / constraint input errors -> 400
+  if (
+    code === '23514' ||
+    code === '22001' ||
+    code === '23503' ||
+    msg.includes('required') ||
+    msg.includes('must be') ||
+    msg.includes('invalid')
+  ) {
+    return 400;
+  }
+
+  return 500;
+}
+
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
@@ -1012,7 +1062,10 @@ export async function POST(req: NextRequest) {
       case 'statutory_walk_in': {
         const auth = verifyStaffRole(req, ['Super Admin', 'Hotel Manager', 'Front Desk', 'Receptionist']);
         if (!auth.authorized || !auth.session) {
-          return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
+          return NextResponse.json(
+            { success: false, error: auth.error || 'Unauthorized: Staff session required' },
+            { status: auth.session ? 403 : 401 }
+          );
         }
 
         const {
@@ -1177,7 +1230,10 @@ export async function POST(req: NextRequest) {
                 { status: 409 }
               );
             }
-            return NextResponse.json({ success: false, error: otaErr.message }, { status: 409 });
+            return NextResponse.json(
+              { success: false, error: otaErr.message || 'OTA booking registration failed' },
+              { status: classifyWalkInErrorStatus(otaErr) }
+            );
           }
         }
 
@@ -1232,7 +1288,10 @@ export async function POST(req: NextRequest) {
             ...result,
           });
         } catch (err: any) {
-          return NextResponse.json({ success: false, error: err.message }, { status: 409 });
+          return NextResponse.json(
+            { success: false, error: err?.message || 'Walk-in registration failed' },
+            { status: classifyWalkInErrorStatus(err) }
+          );
         }
       }
 

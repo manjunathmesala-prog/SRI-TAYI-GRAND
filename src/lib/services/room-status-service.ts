@@ -47,7 +47,7 @@ export async function updateRoomOperationalState(params: {
     };
   }
 
-  await repo.ensureRoomsLoaded();
+  await Promise.all([repo.ensureRoomsLoaded(), repo.ensureMaintenanceLoaded()]);
   const room = repo.getRoomById(roomId);
   if (!room) {
     return { ok: false, status: 404, error: `Room with identifier '${roomId}' was not found.` };
@@ -72,6 +72,8 @@ export async function updateRoomOperationalState(params: {
   let targetOpStatus: OperationalStatus = room.operational_status;
   if (hasActiveStay) {
     targetOpStatus = 'occupied';
+  } else if (repo.hasBlockingMaintenance(room.room_number)) {
+    targetOpStatus = 'maintenance';
   } else if (params.operationalStatus) {
     targetOpStatus = params.operationalStatus as OperationalStatus;
   } else if (targetHkStatus === 'clean' || targetHkStatus === 'inspected') {
