@@ -3,7 +3,7 @@
 import React from 'react';
 import NextLink from 'next/link';
 import Image from 'next/image';
-import { ArrowUp, MapPin, Mail, Phone, ShieldCheck, Smartphone } from 'lucide-react';
+import { ArrowUp, Heart, MapPin, Mail, Phone, ShieldCheck, Smartphone } from 'lucide-react';
 
 export function Footer() {
   const scrollToTop = () => {
@@ -200,7 +200,23 @@ export function Footer() {
 
         {/* Bottom Strip */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between text-xs text-[#E6D9C5]/60 gap-4">
-          <p>© {new Date().getFullYear()} Sri Tayi Grand Hotel. All rights reserved.</p>
+          <div className="flex flex-col items-center sm:items-start gap-1">
+            <p>© {new Date().getFullYear()} Sri Tayi Grand Hotel. All rights reserved.</p>
+            <p className="inline-flex items-center gap-1">
+              <span>Developed with</span>
+              <Heart className="w-3 h-3 text-rose-400 fill-rose-400 shrink-0" aria-hidden="true" />
+              <span className="sr-only">love</span>
+              <span>by</span>
+              <a
+                href="https://byvaynex.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#B18A4A] hover:text-white font-medium transition-colors"
+              >
+                byvaynex.com
+              </a>
+            </p>
+          </div>
           
           <div className="flex items-center gap-4 sm:gap-6 flex-wrap justify-center">
             <NextLink href="/policies#terms" className="hover:text-[#B18A4A] transition-colors">
