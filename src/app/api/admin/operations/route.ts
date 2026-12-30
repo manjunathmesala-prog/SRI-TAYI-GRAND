@@ -6,6 +6,7 @@ import { BookingStatus, HousekeepingStatus, OperationalStatus, PaymentMethod, Pa
 import { resolvePaymentPurpose } from '@/lib/walk-in-ota-helpers';
 import { syncBookingToSupabase } from '@/lib/db/supabase-sync';
 import { getISTTodayKey } from '@/lib/date-ist';
+import { detectSuspiciousDiscountReason } from '@/lib/room-availability';
 import { OtaBookingService, DuplicateOtaVoucherError } from '@/lib/services/ota-booking-service';
 import { recordAdminFolioPayment } from '@/lib/services/admin-payment-service';
 import { createAdminBookingWithDeposit } from '@/lib/services/admin-booking-service';
@@ -1242,6 +1243,42 @@ export async function POST(req: NextRequest) {
             { success: false, error: 'Manager justification note is required when tariff is overridden' },
             { status: 400 }
           );
+        }
+
+        const parsedDiscount = discountAmount !== undefined ? Number(discountAmount) : 0;
+        if (Number.isFinite(parsedDiscount) && parsedDiscount > 0) {
+          const stayNights = Math.max(
+            1,
+            Math.round(
+              (new Date(`${resolvedCheckOut}T00:00:00Z`).getTime() -
+                new Date(`${resolvedCheckIn}T00:00:00Z`).getTime()) /
+                (1000 * 60 * 60 * 24)
+            ) || 1
+          );
+          const roomCountForDiscount = hasRoomsList ? body.rooms.length : 1;
+          const catObj = repo.getCategories().find((c) => c.id === primaryCat);
+          const unitRate =
+            hasRoomsList && body.rooms.every((r: any) => Number(r?.customRate) > 0)
+              ? body.rooms.reduce((s: number, r: any) => s + Number(r.customRate), 0) / roomCountForDiscount
+              : Number(baseTariff) > 0
+              ? Number(baseTariff)
+              : Number(catObj?.base_price_per_night || 1800);
+          const estimatedBaseTotal = unitRate * roomCountForDiscount * stayNights + Math.max(0, Number(addOnChargesAmount || 0));
+          const guardrail = detectSuspiciousDiscountReason({
+            discountAmount: parsedDiscount,
+            discountReason,
+            baseTotal: estimatedBaseTotal,
+          });
+          if (guardrail.blocking && (guardrail.category !== 'full_waiver' || body.confirmFullDiscount !== true)) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: `DISCOUNT_${(guardrail.category || 'BLOCKED').toUpperCase()}`,
+                error: guardrail.message || 'Discount misused — please use Partial Advance or OTA Booking mode.',
+              },
+              { status: 400 }
+            );
+          }
         }
 
         try {

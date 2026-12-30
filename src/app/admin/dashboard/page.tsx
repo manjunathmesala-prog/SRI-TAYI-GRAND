@@ -32,8 +32,9 @@ import {
   Layers,
   FileText,
 } from 'lucide-react';
-import { PhysicalRoom, Booking, PaymentRecord, RoomCategory, Expense } from '@/types';
+import { PhysicalRoom, Booking, PaymentRecord, RoomCategory, Expense, MaintenanceTicket } from '@/types';
 import { getISTDateKey, getISTTodayKey, getISTDaysAgoKey } from '@/lib/date-ist';
+import { getEffectiveRoomStateForDate } from '@/lib/room-availability';
 import { useRealtimeSync, adminOperations, cashbookClient } from '@/lib/realtime-client';
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { authStorage } from '@/lib/auth-storage';
@@ -60,6 +61,7 @@ export default function AdminDashboardPage() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [maintenanceTickets, setMaintenanceTickets] = useState<MaintenanceTicket[]>([]);
   const [cashBalance, setCashBalance] = useState<number | null>(null);
   const [hasActiveCashShift, setHasActiveCashShift] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
@@ -113,6 +115,7 @@ export default function AdminDashboardPage() {
         setBookings(state.bookings || []);
         setPayments(state.payments || []);
         setExpenses(state.expenses || []);
+        setMaintenanceTickets(Array.isArray(state.maintenanceTickets) ? state.maintenanceTickets : []);
         if (state.cashBalance && typeof state.cashBalance.currentBalance === 'number') {
           setCashBalance(state.cashBalance.currentBalance);
           setHasActiveCashShift(Boolean(state.cashBalance.activeShift));
@@ -250,13 +253,46 @@ export default function AdminDashboardPage() {
     return active;
   }, [expenses, filterPeriod, todayStr]);
 
-  // Operational Room Metrics
+  // Operational Room Metrics (derived from canonical live stays + today's reservations + maintenance)
+  const roomStateMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getEffectiveRoomStateForDate>>();
+    rooms.forEach((r) => {
+      map.set(
+        r.room_number,
+        getEffectiveRoomStateForDate(r, {
+          bookings,
+          maintenanceTickets,
+          dateKey: todayStr,
+        })
+      );
+    });
+    return map;
+  }, [rooms, bookings, maintenanceTickets, todayStr]);
+
   const totalRooms = rooms.length || 25;
-  const occupiedRooms = rooms.filter((r) => r.operational_status === 'occupied').length;
-  const reservedRooms = rooms.filter((r) => r.operational_status === 'reserved').length;
-  const availableRooms = rooms.filter((r) => r.operational_status === 'available').length;
-  const cleaningRooms = rooms.filter((r) => r.operational_status === 'cleaning').length;
-  const maintenanceRooms = rooms.filter((r) => r.operational_status === 'maintenance').length;
+  const occupiedRooms = rooms.filter((r) => roomStateMap.get(r.room_number)?.effectiveStatus === 'occupied').length;
+  const reservedRooms = rooms.filter((r) => roomStateMap.get(r.room_number)?.effectiveStatus === 'reserved').length;
+  const availableRooms = rooms.filter((r) => roomStateMap.get(r.room_number)?.isWalkInSellable).length;
+  const cleaningRooms = rooms.filter((r) => roomStateMap.get(r.room_number)?.effectiveStatus === 'cleaning').length;
+  const maintenanceRooms = rooms.filter((r) => roomStateMap.get(r.room_number)?.effectiveStatus === 'maintenance').length;
+  const overdueInHouseCount = useMemo(
+    () =>
+      bookings.filter(
+        (b) =>
+          (b.status === 'checked_in' || b.status === 'partially_checked_in') &&
+          String(b.check_out_date || '').slice(0, 10) < todayStr
+      ).length,
+    [bookings, todayStr]
+  );
+  const staleConfirmedCount = useMemo(
+    () =>
+      bookings.filter(
+        (b) =>
+          (b.status === 'pending' || b.status === 'confirmed') &&
+          String(b.check_out_date || '').slice(0, 10) <= todayStr
+      ).length,
+    [bookings, todayStr]
+  );
 
   const occupancyRate =
     totalRooms > 0 ? Math.round(((occupiedRooms + reservedRooms) / totalRooms) * 100) : 0;
@@ -705,9 +741,25 @@ export default function AdminDashboardPage() {
             </span>
           </div>
           <p className="text-[11px] text-[#786A5B] mt-2 font-medium">
+            {reservedRooms > 0 && (
+              <span className="text-blue-700 font-semibold">{reservedRooms} {isTelugu ? 'రిజర్వ్' : 'reserved'} &bull; </span>
+            )}
             {cleaningRooms} {isTelugu ? 'శుభ్రత' : 'cleaning'} &bull; {maintenanceRooms}{' '}
             {isTelugu ? 'మరమ్మతు' : 'maintenance'}
           </p>
+          {(overdueInHouseCount > 0 || staleConfirmedCount > 0) && (
+            <NextLink
+              href="/admin/bookings"
+              className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 hover:underline"
+            >
+              <AlertTriangle className="w-3 h-3 text-amber-600" />
+              <span>
+                {overdueInHouseCount > 0 ? `${overdueInHouseCount} overdue checkout` : ''}
+                {overdueInHouseCount > 0 && staleConfirmedCount > 0 ? ' • ' : ''}
+                {staleConfirmedCount > 0 ? `${staleConfirmedCount} stale booking` : ''}
+              </span>
+            </NextLink>
+          )}
         </div>
       </div>
 
@@ -737,23 +789,28 @@ export default function AdminDashboardPage() {
           <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5 sm:gap-3">
             {rooms.map((r) => {
               const status = r.operational_status || 'available';
-              const isOccupied = status === 'occupied';
-              const isAvailable = status === 'available';
-              const isCleaning = status === 'cleaning';
-              const isReserved = status === 'reserved';
-              const isMaintenance = status === 'maintenance';
+              const effective = roomStateMap.get(r.room_number);
+              const effStatus = effective?.effectiveStatus || status;
+              const isOccupied = effStatus === 'occupied';
+              const isAvailable = effStatus === 'available';
+              const isCleaning = effStatus === 'cleaning';
+              const isReserved = effStatus === 'reserved';
+              const isMaintenance = effStatus === 'maintenance';
+              const resGuest = effective?.reservationToday?.guest_name || r.reserved_today_guest_name;
+              const resRef = effective?.reservationToday?.booking_reference || r.reserved_today_booking_ref;
 
               // Localized clean status text without clipping ellipsis
               const getBadgeText = () => {
                 if (isTelugu) {
                   if (isAvailable) return 'సిద్ధం';
-                  if (isOccupied) return 'బుక్ అయింది';
+                  if (isOccupied) return effective?.isOverdueInHouse ? 'ఓవర్‌డ్యూ' : 'బుక్ అయింది';
                   if (isCleaning) return 'శుభ్రత';
                   if (isReserved) return 'రిజర్వ్';
                   if (isMaintenance) return 'మరమ్మతు';
                   return 'సిద్ధం';
                 }
-                return translateStatus(status);
+                if (isOccupied && effective?.isOverdueInHouse) return 'Overdue';
+                return translateStatus(effStatus);
               };
 
               return (
@@ -772,7 +829,11 @@ export default function AdminDashboardPage() {
                       ? 'bg-blue-50/70 border-blue-200/80 hover:border-blue-300 text-blue-950'
                       : 'bg-stone-50 border-stone-200 hover:border-stone-300 text-stone-800'
                   }`}
-                  title={`Room ${r.room_number} • ${r.category_name || 'Room'}`}
+                  title={
+                    isReserved && resRef
+                      ? `Room ${r.room_number} • Reserved Today for ${resGuest || 'Guest'} (${resRef})`
+                      : `Room ${r.room_number} • ${r.category_name || 'Room'}`
+                  }
                 >
                   <div className="flex items-center justify-between w-full">
                     <span className="font-mono text-sm font-bold text-[#2A1D13]">
@@ -816,6 +877,10 @@ export default function AdminDashboardPage() {
               <span className="flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-rose-500" />
                 <span className="text-[11px] font-medium text-[#786A5B]">{isTelugu ? 'బసలో ఉన్నారు' : 'Occupied'}</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-blue-500" />
+                <span className="text-[11px] font-medium text-[#786A5B]">{isTelugu ? 'రిజర్వ్ (నేడు)' : 'Reserved Today'}</span>
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-amber-500" />
@@ -1126,8 +1191,46 @@ export default function AdminDashboardPage() {
                 );
               })()}
 
+              {/* If Reserved Today: Do NOT show "Clean & Ready for Walk-In" */}
+              {(() => {
+                const eff = roomStateMap.get(selectedRoom.room_number);
+                const effStatus = eff?.effectiveStatus || selectedRoom.operational_status;
+                if (effStatus !== 'reserved') return null;
+                const res = eff?.reservationToday;
+                const resGuest = res?.guest_name || selectedRoom.reserved_today_guest_name || selectedRoom.current_guest_name || 'Guest';
+                const resRef = res?.booking_reference || selectedRoom.reserved_today_booking_ref || selectedRoom.current_booking_ref;
+                return (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950">
+                      <p className="font-bold flex items-center gap-1.5 text-blue-900">
+                        <Calendar className="w-4 h-4 text-blue-600" />
+                        <span>{isTelugu ? 'నేటి రాక కోసం రిజర్వ్ చేయబడింది' : 'Reserved for Today\'s Arrival'}</span>
+                      </p>
+                      <p className="text-[11px] text-blue-900 mt-1">
+                        Held by <strong>{resGuest}</strong>{resRef ? ` (${resRef})` : ''}.
+                        {res?.check_in_date && res?.check_out_date ? ` Stay: ${res.check_in_date} → ${res.check_out_date}.` : ''}
+                        {' '}Do <strong>not</strong> sell to another walk-in.
+                      </p>
+                      {!eff?.isClean && (
+                        <p className="text-[11px] text-amber-800 mt-1 font-semibold">
+                          Housekeeping status: {selectedRoom.housekeeping_status} (needs cleaning before check-in).
+                        </p>
+                      )}
+                    </div>
+                    <NextLink
+                      href="/admin/bookings"
+                      onClick={() => setSelectedRoom(null)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold transition-all flex items-center justify-center gap-2"
+                    >
+                      <CalendarCheck className="w-4 h-4" />
+                      <span>{isTelugu ? 'బుకింగ్స్ లో చెక్-ఇన్ చేయండి' : 'Open Bookings to Check In Guest'}</span>
+                    </NextLink>
+                  </div>
+                );
+              })()}
+
               {/* If Available: Fast Check-In / Walk-In */}
-              {selectedRoom.operational_status === 'available' && (
+              {(roomStateMap.get(selectedRoom.room_number)?.effectiveStatus || selectedRoom.operational_status) === 'available' && (
                 <div className="space-y-4">
                   <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
                     <p className="font-bold flex items-center gap-1.5 text-emerald-800">

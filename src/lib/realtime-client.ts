@@ -729,6 +729,7 @@ export const adminOperations = {
     tariffOverrideReason?: string;
     discountAmount?: number;
     discountReason?: string;
+    confirmFullDiscount?: boolean;
     addOnChargesAmount?: number;
     paymentMethod: string;
     pricingMode?: string;

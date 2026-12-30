@@ -148,15 +148,24 @@ export default function HousekeepingAdminPage() {
         inspection_notes: inspectionNotes,
       };
 
-      await adminOperations.completeHousekeepingTurnaround({
+      const res = await adminOperations.completeHousekeepingTurnaround({
         roomId: inspectionRoom.id,
         checklist: checklistPayload,
         inspectedBy: inspectorName,
       });
 
       const rNum = inspectionRoom.room_number;
+      const reservedGuest = res?.room?.reserved_today_guest_name || inspectionRoom.reserved_today_guest_name;
+      const reservedRef = res?.room?.reserved_today_booking_ref || inspectionRoom.reserved_today_booking_ref;
       setInspectionRoom(null);
-      showToast('success', `Room ${rNum} inspection passed! Certified Clean & Ready for Guest Check-In.`);
+      if (reservedRef) {
+        showToast(
+          'success',
+          `Room ${rNum} certified Clean! Reserved today for ${reservedGuest || 'Guest'} (${reservedRef}) — NOT free for walk-ins.`
+        );
+      } else {
+        showToast('success', `Room ${rNum} inspection passed! Certified Clean & Ready for Guest Check-In.`);
+      }
       await fetchHousekeepingData();
     } catch (err: any) {
       showToast('error', err.message || 'Error completing inspection');
@@ -261,7 +270,7 @@ export default function HousekeepingAdminPage() {
     () =>
       filteredRooms.filter(
         (r) =>
-          r.operational_status === 'available' &&
+          (r.operational_status === 'available' || r.operational_status === 'reserved') &&
           (r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected')
       ),
     [filteredRooms]
@@ -273,16 +282,22 @@ export default function HousekeepingAdminPage() {
     const dirty = rooms.filter((r) => r.housekeeping_status === 'dirty').length;
     const inProg = rooms.filter((r) => r.housekeeping_status === 'in_progress').length;
     const cleanSanitized = rooms.filter((r) => r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected').length;
+    const reservedTodayClean = rooms.filter(
+      (r) =>
+        Boolean(r.reserved_today_booking_ref || r.operational_status === 'reserved') &&
+        (r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected')
+    ).length;
     const clean = rooms.filter(
       (r) =>
         r.operational_status === 'available' &&
+        !r.reserved_today_booking_ref &&
         (r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected')
     ).length;
     const inspected = rooms.filter((r) => Boolean(r.turnaround_checklist)).length;
     const readyRate = total > 0 ? Math.round((cleanSanitized / total) * 100) : 0;
     const staffCount = staffList.length;
 
-    return { total, dirty, inProg, clean, cleanSanitized, inspected, readyRate, staffCount };
+    return { total, dirty, inProg, clean, reservedTodayClean, cleanSanitized, inspected, readyRate, staffCount };
   }, [rooms, staffList]);
 
   return (
@@ -396,9 +411,13 @@ export default function HousekeepingAdminPage() {
 
         <div className="bg-white rounded-2xl p-4 border border-[#E6D9C5]/80 shadow-[0_4px_20px_rgba(33,24,15,0.03)] hover:border-[#8D672F]/50 transition-all flex items-center justify-between">
           <div>
-            <span className="text-[10px] font-semibold text-[#786A5B] block">Clean &amp; Ready</span>
+            <span className="text-[10px] font-semibold text-[#786A5B] block">Walk-In Ready</span>
             <span className="text-2xl font-serif font-bold text-[#2A1D13] mt-1 block">{metrics.clean}</span>
-            <span className="text-[10px] text-emerald-700 font-medium">For Walk-Ins</span>
+            <span className={`text-[10px] font-medium ${metrics.reservedTodayClean > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+              {metrics.reservedTodayClean > 0
+                ? `${metrics.reservedTodayClean} Reserved Today`
+                : 'Free for Walk-Ins'}
+            </span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center justify-center font-bold">
             <Sparkles className="w-5 h-5" />
@@ -650,7 +669,15 @@ export default function HousekeepingAdminPage() {
           <div className="flex items-center justify-between border-b border-emerald-100 pb-3">
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-              <h3 className="font-serif font-bold text-base text-[#241912]">Clean & Certified Ready</h3>
+              <div>
+                <h3 className="font-serif font-bold text-base text-[#241912]">Clean & Certified</h3>
+                {cleanRooms.some((r) => Boolean(r.reserved_today_booking_ref || r.operational_status === 'reserved')) && (
+                  <p className="text-[10px] text-amber-700 font-medium">
+                    {cleanRooms.filter((r) => !r.reserved_today_booking_ref && r.operational_status === 'available').length} free for walk-in ·{' '}
+                    {cleanRooms.filter((r) => Boolean(r.reserved_today_booking_ref || r.operational_status === 'reserved')).length} reserved today
+                  </p>
+                )}
+              </div>
             </div>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
               {cleanRooms.length}
@@ -661,20 +688,39 @@ export default function HousekeepingAdminPage() {
             {cleanRooms.length === 0 ? (
               <div className="py-12 text-center text-xs text-stone-400">No rooms currently certified clean.</div>
             ) : (
-              cleanRooms.map((r) => (
+              cleanRooms.map((r) => {
+                const isReserved = Boolean(r.reserved_today_booking_ref || r.operational_status === 'reserved');
+                return (
                 <div
                   key={r.id}
-                  className="p-3.5 rounded-xl border border-emerald-100 bg-emerald-50/20 space-y-2 text-xs shadow-2xs"
+                  className={`p-3.5 rounded-xl border space-y-2 text-xs shadow-2xs ${
+                    isReserved
+                      ? 'border-amber-300 bg-amber-50/40'
+                      : 'border-emerald-100 bg-emerald-50/20'
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
                       <span className="font-bold text-[#241912] text-sm">Room {r.room_number}</span>
                       <span className="text-[10px] text-stone-500 ml-2">Floor {r.floor_number} · {r.category_name}</span>
                     </div>
-                    <span className="text-[10px] font-bold text-[#2E7D32] bg-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-200 uppercase">
-                      Ready
-                    </span>
+                    {isReserved ? (
+                      <span className="text-[10px] font-bold text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded-full border border-amber-300 uppercase shrink-0">
+                        Reserved Today
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-[#2E7D32] bg-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-200 uppercase shrink-0">
+                        Walk-In Ready
+                      </span>
+                    )}
                   </div>
+
+                  {isReserved && (
+                    <div className="p-2 rounded-lg bg-amber-100/70 border border-amber-300/70 text-[10px] text-amber-950 font-medium">
+                      Clean for arrival: <strong>{r.reserved_today_guest_name || r.current_guest_name || 'Guest'}</strong>
+                      {r.reserved_today_booking_ref ? ` (${r.reserved_today_booking_ref})` : ''} — <strong>Not free for walk-ins</strong>
+                    </div>
+                  )}
 
                   {r.turnaround_checklist ? (
                     <div className="text-[10px] text-stone-500 border-t border-emerald-100/80 pt-1.5 space-y-0.5">
@@ -714,7 +760,8 @@ export default function HousekeepingAdminPage() {
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -756,7 +803,13 @@ export default function HousekeepingAdminPage() {
                 <td className="p-2 border-r border-gray-300 font-bold font-mono">Room {r.room_number}</td>
                 <td className="p-2 border-r border-gray-300">Floor {r.floor_number}</td>
                 <td className="p-2 border-r border-gray-300">{r.category_name}</td>
-                <td className="p-2 border-r border-gray-300 uppercase font-bold text-[10px]">{r.housekeeping_status}</td>
+                <td className="p-2 border-r border-gray-300 uppercase font-bold text-[10px]">
+                  {r.reserved_today_booking_ref
+                    ? `${r.housekeeping_status} / RES (${r.reserved_today_guest_name || 'Guest'})`
+                    : r.overdue_in_house
+                    ? `${r.housekeeping_status} / OVERDUE`
+                    : r.housekeeping_status}
+                </td>
                 <td className="p-2 border-r border-gray-300">{r.assigned_housekeeper_name || '—'}</td>
                 <td className="p-2 border-r border-gray-300 text-center">[ ]</td>
                 <td className="p-2 border-r border-gray-300 text-center">[ ]</td>

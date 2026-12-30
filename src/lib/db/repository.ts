@@ -142,6 +142,8 @@ import {
 } from '@/lib/walk-in-ota-helpers';
 import {
   getActiveBlockingMaintenanceTicket,
+  getActiveReservationForRoomOnDate,
+  getEffectiveRoomStateForDate,
 } from '@/lib/room-availability';
 import {
   getISTDateKey,
@@ -653,11 +655,37 @@ export class HotelRepository {
 
   // --- PHYSICAL ROOMS ---
   getRooms(): PhysicalRoom[] {
+    const todayIST = getISTTodayKey();
     return this.rooms.map((r) => {
       const category = this.categories.find((c) => c.id === r.category_id);
+      const effective = getEffectiveRoomStateForDate(r, {
+        bookings: this.bookings,
+        maintenanceTickets: this.maintenanceTickets,
+        dateKey: todayIST,
+      });
+      const activeStay = effective.activeStay;
+      const resToday = effective.reservationToday;
+
       return {
         ...r,
         category_name: category ? category.name : 'Standard Room',
+        operational_status: effective.effectiveStatus,
+        current_booking_ref:
+          activeStay?.booking_reference ||
+          resToday?.booking_reference ||
+          (effective.effectiveStatus === 'available' || effective.effectiveStatus === 'cleaning' ? undefined : r.current_booking_ref),
+        current_guest_name:
+          activeStay?.guest_name ||
+          resToday?.guest_name ||
+          (effective.effectiveStatus === 'available' || effective.effectiveStatus === 'cleaning' ? undefined : r.current_guest_name),
+        reserved_today_booking_ref: resToday?.booking_reference,
+        reserved_today_guest_name: resToday?.guest_name,
+        reserved_today_check_in: resToday?.check_in_date,
+        reserved_today_check_out: resToday?.check_out_date,
+        reserved_today_status: resToday?.status,
+        overdue_in_house: effective.isOverdueInHouse,
+        active_booking_check_out: activeStay?.check_out_date,
+        is_walkin_sellable: effective.isWalkInSellable,
       };
     });
   }
@@ -1629,6 +1657,72 @@ export class HotelRepository {
     };
   }
 
+  /**
+   * Produces a concise human-readable breakdown of which reservations/holds/maintenance
+   * tickets are blocking a room category across [checkInDate, checkOutDate).
+   */
+  public describeCategoryBlockers(params: {
+    categoryId: string;
+    checkInDate?: string;
+    checkOutDate?: string;
+    excludeBookingReference?: string;
+  }): string {
+    const normalizedCatId = normalizeCategoryId(params.categoryId);
+    const checkIn = params.checkInDate;
+    const checkOut = params.checkOutDate;
+    const parts: string[] = [];
+
+    const catRooms = this.rooms.filter(
+      (r) => (r.category_id === params.categoryId || normalizeCategoryId(r.category_id) === normalizedCatId) && r.is_active
+    );
+    const maintNums = catRooms
+      .filter(
+        (r) =>
+          r.operational_status === 'maintenance' ||
+          r.operational_status === 'out_of_service' ||
+          this.hasBlockingMaintenance(r.room_number)
+      )
+      .map((r) => r.room_number);
+    if (maintNums.length > 0) {
+      parts.push(`OOO Maint: #${maintNums.join(', #')}`);
+    }
+
+    const overlaps = this.bookings.filter((b) => {
+      if (params.excludeBookingReference && b.booking_reference === params.excludeBookingReference) return false;
+      if (b.status === 'cancelled' || b.status === 'no_show' || b.status === 'checked_out') return false;
+      if (normalizeCategoryId(b.category_id) !== normalizedCatId) return false;
+      if (checkIn && checkOut && b.check_in_date && b.check_out_date) {
+        return b.check_in_date < checkOut && b.check_out_date > checkIn;
+      }
+      return true;
+    });
+
+    const reservedSummaries = overlaps
+      .filter((b) => b.status === 'confirmed' || b.status === 'pending' || b.status === 'partially_checked_in')
+      .slice(0, 3)
+      .map((b) => {
+        const nums =
+          Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0
+            ? `#${b.assigned_room_numbers.join(', #')}`
+            : b.assigned_room_number
+            ? `#${b.assigned_room_number}`
+            : `${Math.max(1, Number(b.rooms_count) || 1)} unassigned`;
+        return `${b.guest_name || 'Guest'} [${b.booking_reference}: ${nums}]`;
+      });
+    if (reservedSummaries.length > 0) {
+      parts.push(`Reserved: ${reservedSummaries.join('; ')}`);
+    }
+
+    const unassignedCount = overlaps
+      .filter((b) => !(Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0) && !b.assigned_room_number)
+      .reduce((acc, b) => acc + Math.max(1, Number(b.rooms_count) || 1), 0);
+    if (unassignedCount > 0 && reservedSummaries.every((s) => !s.includes('unassigned'))) {
+      parts.push(`${unassignedCount} unassigned hold(s)`);
+    }
+
+    return parts.join(' | ');
+  }
+
   public upsertBookingCache(booking: Booking, actor?: string): void {
     const idx = this.bookings.findIndex((b) => b.booking_reference === booking.booking_reference);
     if (idx > -1) {
@@ -1638,7 +1732,7 @@ export class HotelRepository {
     }
     savePersistedData('bookings.json', this.bookings);
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getISTTodayKey();
     const isTodayStay = booking.check_in_date <= today && booking.check_out_date > today;
     const assignedNums =
       Array.isArray(booking.assigned_room_numbers) && booking.assigned_room_numbers.length > 0
@@ -1937,8 +2031,13 @@ export class HotelRepository {
         checkOutDate: params.checkOutDate,
       });
       if (avail.availableCount < reqInfo.count) {
+        const blockerDetail = this.describeCategoryBlockers({
+          categoryId: nCat,
+          checkInDate: params.checkInDate,
+          checkOutDate: params.checkOutDate,
+        });
         throw new Error(
-          `Overbooking Prevention: Category '${reqInfo.name}' has only ${avail.availableCount} room(s) available for ${params.checkInDate} to ${params.checkOutDate} (blocked by existing/advance/OTA reservations), but ${reqInfo.count} requested.`
+          `Overbooking Prevention: Category '${reqInfo.name}' has only ${avail.availableCount} room(s) available for ${params.checkInDate} to ${params.checkOutDate}${blockerDetail ? ` (${blockerDetail})` : ' (blocked by existing/advance/OTA reservations)'}, but ${reqInfo.count} requested.`
         );
       }
     }
@@ -2209,8 +2308,13 @@ export class HotelRepository {
     }
 
     if (categoryAvail.availableCount < requestedCount) {
+      const blockerDetail = this.describeCategoryBlockers({
+        categoryId: normalizedCatId,
+        checkInDate: checkIn,
+        checkOutDate: checkOut,
+      });
       throw new Error(
-        `Overbooking Prevention: Category has only ${categoryAvail.availableCount} room(s) available for these dates, but ${requestedCount} was requested.`
+        `Overbooking Prevention: Category has only ${categoryAvail.availableCount} room(s) available for these dates${blockerDetail ? ` (${blockerDetail})` : ''}, but ${requestedCount} was requested.`
       );
     }
 
@@ -6733,12 +6837,23 @@ export class HotelRepository {
             )))
     );
 
+    const todayIST = getISTTodayKey();
+    const reservationToday = !hasActiveStay
+      ? getActiveReservationForRoomOnDate(room, this.bookings, todayIST)
+      : undefined;
+
     room.housekeeping_status = 'clean';
     if (!hasActiveStay) {
       if (this.hasBlockingMaintenance(room.room_number)) {
         room.operational_status = 'maintenance';
-      } else if (room.operational_status === 'cleaning') {
+      } else if (reservationToday) {
+        room.operational_status = 'reserved';
+        room.current_booking_ref = reservationToday.booking_reference;
+        room.current_guest_name = reservationToday.guest_name;
+      } else if (room.operational_status === 'cleaning' || room.operational_status === 'reserved') {
         room.operational_status = 'available';
+        room.current_booking_ref = undefined;
+        room.current_guest_name = undefined;
       }
     }
 
@@ -6761,7 +6876,9 @@ export class HotelRepository {
       action: 'HOUSEKEEPING_INSPECTED',
       entityType: 'room',
       entityId: room.id,
-      details: `Room ${room.room_number} turnaround completed and certified clean by ${inspectedBy || 'Manager'}`,
+      details: reservationToday
+        ? `Room ${room.room_number} turnaround completed and certified clean by ${inspectedBy || 'Manager'} (Reserved today for ${reservationToday.guest_name} [${reservationToday.booking_reference}])`
+        : `Room ${room.room_number} turnaround completed and certified clean by ${inspectedBy || 'Manager'}`,
       newValue: room,
       userId: 'stf-02',
       userName: inspectedBy || 'Manager',

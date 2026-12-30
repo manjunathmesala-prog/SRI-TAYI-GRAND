@@ -71,7 +71,7 @@ import { useRealtimeSync, adminOperations, getAdminHeaders, handleExpiredStaffSe
 import { useAdminLanguage } from '@/i18n/admin/AdminLanguageContext';
 import { normalizeCategoryId } from '@/lib/pricing';
 import { getISTTodayKey } from '@/lib/date-ist';
-import { getRoomBlockReason, isRoomCleanAndAvailable } from '@/lib/room-availability';
+import { detectSuspiciousDiscountReason, getRoomBlockReason, isRoomCleanAndAvailable } from '@/lib/room-availability';
 
 const isCategoryMatch = (roomCatId?: string | null, targetCatId?: string | null) => {
   if (!roomCatId || !targetCatId) return false;
@@ -141,6 +141,7 @@ export default function SriTayiWalkInPage() {
   const [customRate, setCustomRate] = useState<string>('');
   const [discountInr, setDiscountInr] = useState<string>('');
   const [discountReason, setDiscountReason] = useState<string>('');
+  const [confirmFullDiscount, setConfirmFullDiscount] = useState<boolean>(false);
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
   const [pricingMode, setPricingMode] = useState<PricingMode>('gst_exclusive');
 
@@ -680,6 +681,39 @@ export default function SriTayiWalkInPage() {
   const changeToReturn =
     requiresCounterPayment && paymentMethod === 'cash' ? Math.max(0, cashTendered - paidAmountNum) : 0;
 
+  const discountGuardrail = useMemo(
+    () =>
+      channelMode === 'direct'
+        ? detectSuspiciousDiscountReason({
+            discountAmount,
+            discountReason,
+            baseTotal: roomSubtotal + servicesSubtotal,
+          })
+        : { suspicious: false, blocking: false },
+    [channelMode, discountAmount, discountReason, roomSubtotal, servicesSubtotal]
+  );
+
+  const selectedCategoryOverlappingArrivals = useMemo(() => {
+    if (!selectedCategoryId || !checkInDate || !checkOutDate) return [];
+    return allBookings.filter((b) => {
+      if (b.status !== 'confirmed' && b.status !== 'pending' && b.status !== 'partially_checked_in') return false;
+      if (!isCategoryMatch(b.category_id, selectedCategoryId)) return false;
+      const ci = String(b.check_in_date || '').slice(0, 10);
+      const co = String(b.check_out_date || '').slice(0, 10);
+      return Boolean(ci && co && ci < checkOutDate && co > checkInDate);
+    });
+  }, [allBookings, selectedCategoryId, checkInDate, checkOutDate]);
+
+  const unassignedHoldCountForSelectedCategory = useMemo(() => {
+    return selectedCategoryOverlappingArrivals
+      .filter(
+        (b) =>
+          !b.assigned_room_number &&
+          !(Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0)
+      )
+      .reduce((acc, b) => acc + Math.max(1, Number(b.rooms_count || 1)), 0);
+  }, [selectedCategoryOverlappingArrivals]);
+
   const getCategoryAvailableCount = useCallback(
     (catId: string) => {
       const freePhys = physicalRooms.filter(
@@ -817,6 +851,15 @@ export default function SriTayiWalkInPage() {
       }
     }
 
+    if (channelMode === 'direct' && discountGuardrail.blocking) {
+      if (discountGuardrail.category !== 'full_waiver' || !confirmFullDiscount) {
+        showValidationError(
+          discountGuardrail.message || 'Please fix the Discount entry before submitting.'
+        );
+        return;
+      }
+    }
+
     try {
       setSubmitting(true);
 
@@ -921,6 +964,9 @@ export default function SriTayiWalkInPage() {
           ? {
               discountAmount,
               discountReason: discountReason.trim() || 'Front Desk Discount',
+              ...(discountGuardrail.category === 'full_waiver' && confirmFullDiscount
+                ? { confirmFullDiscount: true }
+                : {}),
             }
           : {}),
         ...(channelMode === 'direct' && servicesSubtotal > 0
@@ -1177,6 +1223,7 @@ export default function SriTayiWalkInPage() {
     setCustomRate('');
     setDiscountInr('');
     setDiscountReason('');
+    setConfirmFullDiscount(false);
     setSelectedServices([]);
     setAmountPaid('');
     setHasManualAmountPaid(false);
@@ -2128,10 +2175,62 @@ export default function SriTayiWalkInPage() {
                   </div>
                   <span className="text-[11px] text-[#8D672F]">
                     {multiRoomMode
-                      ? 'Click available rooms to add/remove from party'
-                      : `${availableRoomsForType.filter((pr) => !isRoomBlockedForDates(pr) && (isFutureStay || pr.housekeeping_status === 'clean')).length} available in ${selectedCategory?.name || 'category'}`}
+                      ? `Click available rooms to add/remove (${getCategoryAvailableCount(selectedCategoryId)} sellable)`
+                      : `${getCategoryAvailableCount(selectedCategoryId)} sellable in ${selectedCategory?.name || 'category'}${
+                          unassignedHoldCountForSelectedCategory > 0
+                            ? ` (${unassignedHoldCountForSelectedCategory} held unassigned)`
+                            : ''
+                        }`}
                   </span>
                 </div>
+
+                {/* Duplicate-Prevention Banner: Show existing reservations in this category */}
+                {!isFutureStay && selectedCategoryOverlappingArrivals.length > 0 && (
+                  <div className="p-3 rounded-2xl bg-blue-50/90 border border-blue-200 text-xs text-blue-950 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold text-blue-950">
+                            {selectedCategoryOverlappingArrivals.length} Existing Reservation(s) in {selectedCategory?.name || 'this category'} for {checkInDate}
+                          </div>
+                          <p className="text-[11px] text-blue-900/90">
+                            If this guest already booked in advance, check them in from Bookings — do <strong>not</strong> create a duplicate walk-in.
+                          </p>
+                        </div>
+                      </div>
+                      <Link
+                        href="/admin/bookings"
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-950 text-white text-[10px] font-bold shrink-0 whitespace-nowrap"
+                      >
+                        Open Bookings →
+                      </Link>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedCategoryOverlappingArrivals.slice(0, 4).map((b) => {
+                        const roomTag =
+                          Array.isArray(b.assigned_room_numbers) && b.assigned_room_numbers.length > 0
+                            ? `Rooms #${b.assigned_room_numbers.join(', #')}`
+                            : b.assigned_room_number
+                            ? `Room #${b.assigned_room_number}`
+                            : `${b.rooms_count || 1} unassigned hold`;
+                        return (
+                          <span
+                            key={b.booking_reference}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-blue-200 text-[10px] font-medium text-blue-950"
+                          >
+                            <strong>{b.guest_name}</strong>
+                            <span className="font-mono text-blue-700">{b.booking_reference}</span>
+                            <span className="text-blue-800/80">· {roomTag}</span>
+                            {b.paid_amount > 0 && (
+                              <span className="text-emerald-700 font-semibold">· Paid ₹{b.paid_amount}</span>
+                            )}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Selected Rooms Tray */}
                 {selectedRooms.length > 0 && (
@@ -2225,7 +2324,7 @@ export default function SriTayiWalkInPage() {
                             {isMaint
                               ? 'Maint (OOO)'
                               : assessment.reasonCode === 'overlap' || assessment.reasonCode === 'reserved'
-                              ? 'Booked'
+                              ? 'Reserved'
                               : assessment.reasonCode === 'occupied'
                               ? 'Occupied'
                               : isDirty
@@ -2441,7 +2540,10 @@ export default function SriTayiWalkInPage() {
                   <input
                     type="number"
                     value={discountInr}
-                    onChange={(e) => setDiscountInr(e.target.value)}
+                    onChange={(e) => {
+                      setDiscountInr(e.target.value);
+                      setConfirmFullDiscount(false);
+                    }}
                     placeholder="0"
                     className="w-full p-2.5 rounded-xl border border-[#E6D9C5] bg-[#F8F3E9]/30 text-xs sm:text-sm text-[#33271D] outline-none"
                   />
@@ -2458,6 +2560,61 @@ export default function SriTayiWalkInPage() {
                   />
                 </div>
               </div>
+              )}
+
+              {channelMode === 'direct' && discountGuardrail.suspicious && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-950 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-bold text-rose-900">{discountGuardrail.title}</div>
+                      <p className="text-[11px] leading-relaxed text-rose-900/90">{discountGuardrail.message}</p>
+                    </div>
+                  </div>
+                  {discountGuardrail.category === 'advance_due' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountInr('');
+                        setDiscountReason('');
+                        setConfirmFullDiscount(false);
+                        const el = document.getElementById('walkin-amount-collected-input');
+                        if (el) {
+                          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          setTimeout(() => (el as HTMLInputElement).focus(), 200);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-rose-800 hover:bg-rose-900 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      {discountGuardrail.actionLabel} →
+                    </button>
+                  )}
+                  {discountGuardrail.category === 'ota_channel' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountInr('');
+                        setDiscountReason('');
+                        setConfirmFullDiscount(false);
+                        handleChannelModeChange('ota');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      {discountGuardrail.actionLabel} →
+                    </button>
+                  )}
+                  {discountGuardrail.category === 'full_waiver' && (
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-rose-950 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={confirmFullDiscount}
+                        onChange={(e) => setConfirmFullDiscount(e.target.checked)}
+                        className="w-4 h-4 rounded border-rose-400 accent-rose-700"
+                      />
+                      <span>I confirm this stay is 100% complimentary / ₹0 total (not an advance or OTA booking).</span>
+                    </label>
+                  )}
+                </div>
               )}
 
               {/* Add-ons */}

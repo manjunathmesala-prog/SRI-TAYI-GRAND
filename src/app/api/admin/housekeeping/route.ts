@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { repo } from '@/lib/db/repository';
 import { verifyStaffRole } from '@/lib/auth';
 import { HousekeepingStatus, HousekeepingTurnaroundChecklist } from '@/types';
+import { getISTTodayKey } from '@/lib/date-ist';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,17 +13,38 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: auth.error }, { status: 403 });
     }
 
-    await repo.ensureRoomsLoaded();
+    await Promise.all([
+      repo.ensureRoomsLoaded(),
+      repo.ensureBookingsLoaded(),
+      repo.ensureMaintenanceLoaded(),
+    ]);
+    const todayDate = getISTTodayKey();
     const rooms = repo.getRooms();
     const allStaff = repo.getStaff();
     const housekeepingStaff = allStaff.filter(
       (s) => s.is_active && (s.role === 'Housekeeping' || s.department?.toLowerCase().includes('housekeeping'))
     );
 
+    const summary = {
+      total: rooms.length,
+      dirty: rooms.filter((r) => r.housekeeping_status === 'dirty').length,
+      inProgress: rooms.filter((r) => r.housekeeping_status === 'in_progress').length,
+      cleanAndWalkInFree: rooms.filter((r) => r.is_walkin_sellable).length,
+      reservedToday: rooms.filter(
+        (r) =>
+          Boolean(r.reserved_today_booking_ref) &&
+          (r.housekeeping_status === 'clean' || r.housekeeping_status === 'inspected')
+      ).length,
+      overdueInHouse: rooms.filter((r) => Boolean(r.overdue_in_house)).length,
+      maintenance: rooms.filter((r) => r.operational_status === 'maintenance').length,
+    };
+
     return NextResponse.json({
       success: true,
+      todayDate,
       rooms,
-      housekeepingStaff: housekeepingStaff.length > 0 ? housekeepingStaff : allStaff.filter(s => s.is_active),
+      summary,
+      housekeepingStaff: housekeepingStaff.length > 0 ? housekeepingStaff : allStaff.filter((s) => s.is_active),
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
@@ -88,15 +110,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      await Promise.all([repo.ensureRoomsLoaded(), repo.ensureBookingsLoaded(), repo.ensureMaintenanceLoaded()]);
       const inspector = inspectedBy || auth.session?.name || 'G. Mohan Kumar (Hotel Manager)';
       const ok = await repo.completeHousekeepingTurnaround(roomId, checklist, inspector);
       if (!ok) {
         return NextResponse.json({ success: false, error: 'Failed to complete turnaround. Room not found.' }, { status: 404 });
       }
+      const enriched = repo.getRooms().find((r) => r.id === roomId || r.room_number === roomId);
+      const reservedNote = enriched?.reserved_today_booking_ref
+        ? ` — Reserved today for ${enriched.reserved_today_guest_name || 'Guest'} (${enriched.reserved_today_booking_ref}), not available for walk-ins.`
+        : '';
 
       return NextResponse.json({
         success: true,
-        message: `Turnaround inspection passed for Room ${roomId}`,
+        room: enriched,
+        reservedToday: Boolean(enriched?.reserved_today_booking_ref),
+        message: `Turnaround inspection passed for Room ${enriched?.room_number || roomId}${reservedNote}`,
       });
     }
 

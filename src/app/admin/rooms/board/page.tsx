@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
 import { PhysicalRoom, Booking, MaintenanceTicket, RoomCategory, FolioCharge, PaymentRecord } from '@/types';
 import { useRealtimeSync, adminOperations } from '@/lib/realtime-client';
-import { isRoomCleanAndAvailable, isRoomMaintenanceBlocked } from '@/lib/room-availability';
+import { getEffectiveRoomStateForDate, isRoomCleanAndAvailable, isRoomMaintenanceBlocked } from '@/lib/room-availability';
 import {
   CalendarRange,
   ChevronLeft,
@@ -299,17 +299,29 @@ export default function RoomTapeChartPage() {
 
   const metrics = useMemo(() => {
     const total = rooms.length || 25;
-    const occupied = rooms.filter((r) => r.operational_status === 'occupied').length;
-    const reserved = rooms.filter((r) => r.operational_status === 'reserved').length;
-    const availableClean = rooms.filter((r) => isRoomCleanAndAvailable(r, maintenanceTickets)).length;
-    const cleaningDirty = rooms.filter(
-      (r) => r.housekeeping_status === 'dirty' || r.operational_status === 'cleaning'
-    ).length;
-    const maintenance = rooms.filter((r) => isRoomMaintenanceBlocked(r, maintenanceTickets)).length;
+    let occupied = 0;
+    let reserved = 0;
+    let availableClean = 0;
+    let cleaningDirty = 0;
+    let maintenance = 0;
+
+    rooms.forEach((r) => {
+      const eff = getEffectiveRoomStateForDate(r, {
+        bookings,
+        maintenanceTickets,
+        dateKey: todayIso,
+      });
+      if (eff.isMaintenanceBlocked) maintenance++;
+      else if (eff.effectiveStatus === 'occupied') occupied++;
+      else if (eff.effectiveStatus === 'reserved') reserved++;
+      else if (eff.isWalkInSellable) availableClean++;
+      else cleaningDirty++;
+    });
+
     const occupancyRate = total > 0 ? Math.round(((occupied + reserved) / total) * 100) : 0;
 
     return { total, occupied, reserved, availableClean, cleaningDirty, maintenance, occupancyRate };
-  }, [rooms, maintenanceTickets]);
+  }, [rooms, bookings, maintenanceTickets, todayIso]);
 
   // Update room operational or housekeeping status
   const handleUpdateRoomStatus = async (

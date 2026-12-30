@@ -116,6 +116,14 @@ export interface PhysicalRoom {
   housekeeping_status: HousekeepingStatus;
   current_booking_ref?: string;
   current_guest_name?: string;
+  reserved_today_booking_ref?: string;
+  reserved_today_guest_name?: string;
+  reserved_today_check_in?: string;
+  reserved_today_check_out?: string;
+  reserved_today_status?: string;
+  overdue_in_house?: boolean;
+  active_booking_check_out?: string;
+  is_walkin_sellable?: boolean;
   notes?: string;
   is_active: boolean;
   rfid_device_id?: string;

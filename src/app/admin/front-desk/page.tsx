@@ -11,7 +11,7 @@ import { ExtendStayModal } from '@/components/admin/ExtendStayModal';
 import { CheckInModal } from '@/components/admin/CheckInModal';
 import { CheckOutModal } from '@/components/admin/CheckOutModal';
 import { Booking, MaintenanceTicket, PhysicalRoom, RoomCategory, PaymentRecord } from '@/types';
-import { isRoomCleanAndAvailable } from '@/lib/room-availability';
+import { getEffectiveRoomStateForDate } from '@/lib/room-availability';
 import {
   issuePhysicalKeycard,
   playChimeSound,
@@ -308,8 +308,26 @@ export default function FrontDeskPage() {
   }, [bookings, todayStr]);
 
   const availableCleanRooms = useMemo(() => {
-    return rooms.filter((r) => isRoomCleanAndAvailable(r, maintenanceTickets));
-  }, [rooms, maintenanceTickets]);
+    return rooms.filter(
+      (r) =>
+        getEffectiveRoomStateForDate(r, {
+          bookings,
+          maintenanceTickets,
+          dateKey: todayStr,
+        }).isWalkInSellable
+    );
+  }, [rooms, bookings, maintenanceTickets, todayStr]);
+
+  const reservedTodayRoomsCount = useMemo(() => {
+    return rooms.filter(
+      (r) =>
+        getEffectiveRoomStateForDate(r, {
+          bookings,
+          maintenanceTickets,
+          dateKey: todayStr,
+        }).effectiveStatus === 'reserved'
+    ).length;
+  }, [rooms, bookings, maintenanceTickets, todayStr]);
 
   const todayCollections = useMemo(() => {
     return payments
@@ -442,7 +460,9 @@ export default function FrontDeskPage() {
               {availableCleanRooms.length}
             </span>
             <span className="text-[10px] text-[#786A5B] font-medium">
-              {rooms.length} {isTelugu ? 'మొత్తం గదులు' : 'total rooms'}
+              {reservedTodayRoomsCount > 0
+                ? `${reservedTodayRoomsCount} reserved today • ${rooms.length} total`
+                : `${rooms.length} ${isTelugu ? 'మొత్తం గదులు' : 'total rooms'}`}
             </span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-[#FAF6EE] text-[#8D672F] border border-[#E6D9C5]/60 flex items-center justify-center">
